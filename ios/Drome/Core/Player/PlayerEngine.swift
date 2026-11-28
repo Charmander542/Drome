@@ -3063,7 +3063,7 @@ final class PlayerEngine: ObservableObject {
                       item === self.player.currentItem,
                       let event = item.errorLog()?.events.last else { return }
                 DromeDiagnostics.logPlayer(
-                    "AVPlayerItemNewErrorLogEntry status=\(event.errorStatusCode) domain=\(event.errorDomain ?? "?") comment=\(event.errorComment ?? "") uri=\(event.uri ?? "")")
+                    "AVPlayerItemNewErrorLogEntry status=\(event.errorStatusCode) domain=\(event.errorDomain) comment=\(event.errorComment ?? "") uri=\(event.uri ?? "")")
             }
             .store(in: &cancellables)
 
