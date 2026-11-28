@@ -6,6 +6,7 @@ struct SettingsStreamingView: View {
     @State private var downloadQuality = PlaybackPreferences.downloadQuality
     @State private var wifiOnlyDownloads = PlaybackPreferences.wifiOnlyDownloads
     @State private var confirmRedownload = false
+    @State private var confirmRemoveDownloads = false
 
     var openDownloads: () -> Void
 
@@ -153,7 +154,7 @@ struct SettingsStreamingView: View {
                 }
 
                 Button(role: .destructive) {
-                    downloads.removeAll()
+                    confirmRemoveDownloads = true
                 } label: {
                     HStack {
                         Text("Remove downloads")
@@ -184,6 +185,20 @@ struct SettingsStreamingView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes the current offline files and queues them again. Wi‑Fi recommended.")
+        }
+        .confirmationDialog(
+            downloads.downloadedCount == 1
+                ? "Remove 1 downloaded track?"
+                : "Remove \(downloads.downloadedCount) downloaded tracks?",
+            isPresented: $confirmRemoveDownloads,
+            titleVisibility: .visible
+        ) {
+            Button("Remove Downloads", role: .destructive) {
+                downloads.removeAll()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes offline files from this device. You can download them again later.")
         }
     }
 
