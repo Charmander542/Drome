@@ -27,7 +27,12 @@ struct LyricsView: View {
     @State private var reenableFollowTask: Task<Void, Never>?
     @State private var lastScrolledIndex: Int = -1
     /// How far ahead of a line stamp we start scrolling it into place.
-    private let scrollLeadMs = 320
+    /// Slightly longer than the scroll animation so the ease finishes near the stamp.
+    private let scrollLeadMs = 400
+    /// Auto-scroll ease between lyric lines (not a spring — springs felt late vs vocal).
+    private let lineScrollDuration: Double = 0.34
+    /// Active-line scale / chrome ease when focus moves line → line.
+    private let lineFocusDuration: Double = 0.28
     /// True after a scrub/seek jump — auto-scroll snaps once without animating
     /// through every line between the old and new playhead.
     @State private var scrubSuppressScroll = false
@@ -254,7 +259,8 @@ struct LyricsView: View {
                         KaraokeLine(
                             line: line,
                             state: lineState(index: index, active: activeIndex, synced: document.synced),
-                            userOffsetMs: userOffsetMs
+                            userOffsetMs: userOffsetMs,
+                            focusDuration: lineFocusDuration
                         )
                         .id(line.id)
                         .padding(.vertical, 10)
@@ -472,8 +478,9 @@ struct LyricsView: View {
         lastScrolledIndex = index
         let id = document.lines[index].id
         if animated {
-            // Short ease — long `.smooth` scrolls felt sluggish vs Apple Music.
-            withAnimation(.easeInOut(duration: 0.18)) {
+            // Ease between lines — short enough to stay with the vocal, long
+            // enough that adjacent lines don't snap into place.
+            withAnimation(.easeInOut(duration: lineScrollDuration)) {
                 proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: 0.38))
             }
         } else {
@@ -647,6 +654,7 @@ struct LyricsView: View {
         let line: LRCParser.Line
         let state: LineState
         let userOffsetMs: Int
+        var focusDuration: Double = 0.28
 
         @EnvironmentObject private var player: PlayerEngine
         @Environment(\.scenePhase) private var scenePhase
@@ -672,26 +680,33 @@ struct LyricsView: View {
             .padding(.leading, line.side == .secondary ? 28 : 0)
             .padding(.trailing, line.side == .primary ? 28 : 0)
             // Scale does not affect layout — keeps scroll positions stable.
-            // No spring: spring settle made the active line feel late vs the vocal.
+            // Ease (not spring): spring settle made the active line feel late vs the vocal.
             .scaleEffect(state == .active ? 1.05 : 1.0, anchor: scaleAnchor)
-            .animation(nil, value: state == .active)
+            .animation(.easeOut(duration: focusDuration), value: state)
         }
 
         @ViewBuilder
         private var words: some View {
-            if state == .active, !line.words.isEmpty {
-                // Only this line tracks the display link. Neighbors stay one Text.
-                TimelineView(
-                    .animation(
-                        minimumInterval: 1.0 / 60.0,
-                        paused: scenePhase == .background
-                            || (!player.isPlaying && !player.isSeekInFlight))
-                ) { _ in
-                    wordRun(atMs: LyricsClock.syncMilliseconds(
-                        presentationSeconds: player.karaokeElapsed(),
-                        userOffsetMs: userOffsetMs))
+            if !line.words.isEmpty {
+                if state == .active {
+                    // Only the sung line tracks the display link.
+                    TimelineView(
+                        .animation(
+                            minimumInterval: 1.0 / 60.0,
+                            paused: scenePhase == .background
+                                || (!player.isPlaying && !player.isSeekInFlight))
+                    ) { _ in
+                        wordRun(atMs: LyricsClock.syncMilliseconds(
+                            presentationSeconds: player.karaokeElapsed(),
+                            userOffsetMs: userOffsetMs))
+                            .multilineTextAlignment(textAlignment)
+                            .transaction { $0.animation = nil }
+                    }
+                } else {
+                    // Same word layout as the active run so focus handoff doesn't
+                    // reflow glyphs when leaving / approaching the sung line.
+                    staticWordRun(opacity: state == .past ? 0.58 : LyricsClock.unsungOpacity)
                         .multilineTextAlignment(textAlignment)
-                        .transaction { $0.animation = nil }
                 }
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
@@ -712,6 +727,20 @@ struct LyricsView: View {
                     .font(.system(
                         size: word.marker ? 15 : baseSize,
                         weight: word.marker ? .semibold : .semibold))
+                    .foregroundColor(Color.white.opacity(opacity))
+                return partial + piece
+            }
+        }
+
+        /// Inactive lines keep the per-word Text shape so scale/color ease cleanly.
+        private func staticWordRun(opacity: Double) -> Text {
+            line.words.enumerated().reduce(Text("")) { partial, item in
+                let word = item.element
+                let gap = item.offset == 0 ? "" : " "
+                let piece = Text(gap + word.text)
+                    .font(.system(
+                        size: word.marker ? 15 : baseSize,
+                        weight: .semibold))
                     .foregroundColor(Color.white.opacity(opacity))
                 return partial + piece
             }
