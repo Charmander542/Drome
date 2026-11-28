@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaToolbox
-import Darwin
+import Synchronization
 
 /// Persisted 10-band EQ + ReplayGain + crossfade preferences (Aura-class audio).
 /// Flat faders = EQ off; any non-flat curve = EQ on (no separate toggle).
@@ -421,33 +421,33 @@ final class AudioFXController {
     }
 }
 
-
 // MARK: - Real 10-band EQ (PCM tap on AVPlayerItem)
 
 /// Attaches an `AVAudioMix` processing tap that runs ten peaking EQ bands.
-/// Flat curves skip the tap entirely. Coefficient rebuilds happen off the
-/// audio thread into a double buffer; the render callback is lock-free and
-/// allocation-free after `prepare()`.
+/// Flat curves keep a bypassed tap (wet≈0) so mid-track EQ can engage without
+/// attaching onto an already-playing item. Coefficients live in double-buffered
+/// `UnsafeMutablePointer` banks; the render callback is allocation-free and
+/// uses `Synchronization.Atomic` for the published generation/slot.
 final class EqualizerProcessor {
     static let shared = EqualizerProcessor()
 
-    /// Same centers as `AudioFXPreferences.bandFrequencies` (copied for audio-thread use).
     let bandFrequencies: [Float] = [
         32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
     ]
 
-    /// Double-buffered gain targets. Writers update the inactive slot then
-    /// publish via `publishedSlot`. The audio thread only loads.
-    private var gainSlot0: [Float]
-    private var gainSlot1: [Float]
-    /// 0 or 1 — which gain slot the audio thread should read.
-    private var publishedSlot: Int32 = 0
-    private var generationCounter: Int64 = 0
+    private let bandCount: Int
+    /// Double-buffered gain targets (fixed storage — writers never reallocate).
+    private let gainSlot0: UnsafeMutablePointer<Float>
+    private let gainSlot1: UnsafeMutablePointer<Float>
+    private let publishedSlot = Atomic<Int>(0)
+    private let generation = Atomic<UInt64>(0)
 
     private init() {
-        let bandCount = bandFrequencies.count
-        gainSlot0 = Array(repeating: 0, count: bandCount)
-        gainSlot1 = Array(repeating: 0, count: bandCount)
+        bandCount = bandFrequencies.count
+        gainSlot0 = .allocate(capacity: bandCount)
+        gainSlot1 = .allocate(capacity: bandCount)
+        gainSlot0.initialize(repeating: 0, count: bandCount)
+        gainSlot1.initialize(repeating: 0, count: bandCount)
         if let data = UserDefaults.standard.data(forKey: "drome.eqBands"),
            let decoded = try? JSONDecoder().decode([Float].self, from: data) {
             let seeded: [Float]
@@ -456,81 +456,60 @@ final class EqualizerProcessor {
             } else if decoded.count == 5 {
                 seeded = AudioFXPreferences.migrateFiveBandCurveForProcessor(decoded)
             } else {
-                seeded = gainSlot0
+                seeded = Array(repeating: 0, count: bandCount)
             }
-            gainSlot0 = seeded
-            gainSlot1 = seeded
+            for i in 0..<min(bandCount, seeded.count) {
+                gainSlot0[i] = seeded[i]
+                gainSlot1[i] = seeded[i]
+            }
         }
+    }
+
+    deinit {
+        gainSlot0.deinitialize(count: bandCount)
+        gainSlot1.deinitialize(count: bandCount)
+        gainSlot0.deallocate()
+        gainSlot1.deallocate()
     }
 
     func updateGains(_ bands: [Float]) {
-        let current = Int(OSAtomicAdd32Barrier(0, &publishedSlot)) & 1
+        let current = publishedSlot.load(ordering: .acquiring)
         let write = 1 - current
-        // Element-wise write into the inactive slot (never reassign the array —
-        // audio-thread readers hold the same buffer storage).
-        if write == 0 {
-            for i in 0..<min(bands.count, gainSlot0.count) {
-                gainSlot0[i] = bands[i]
-            }
-        } else {
-            for i in 0..<min(bands.count, gainSlot1.count) {
-                gainSlot1[i] = bands[i]
-            }
+        let dest = write == 0 ? gainSlot0 : gainSlot1
+        for i in 0..<bandCount {
+            dest[i] = i < bands.count ? bands[i] : 0
         }
-        while true {
-            let observed = OSAtomicAdd32Barrier(0, &publishedSlot)
-            if OSAtomicCompareAndSwap32Barrier(observed, Int32(write), &publishedSlot) {
-                break
-            }
-        }
-        OSAtomicIncrement64Barrier(&generationCounter)
+        publishedSlot.store(write, ordering: .releasing)
+        _ = generation.wrappingAdd(1, ordering: .relaxed)
     }
 
     var isActive: Bool {
-        let slot = Int(OSAtomicAdd32Barrier(0, &publishedSlot)) & 1
-        let gains = slot == 0 ? gainSlot0 : gainSlot1
-        return !gains.allSatisfy { abs($0) < 0.05 }
+        let slot = publishedSlot.load(ordering: .acquiring)
+        let src = slot == 0 ? gainSlot0 : gainSlot1
+        for i in 0..<bandCount where abs(src[i]) >= 0.05 { return true }
+        return false
     }
 
     /// Copy published gains into a caller-owned buffer (audio thread — no alloc).
     @discardableResult
-    func copyPublishedGains(into dest: inout [Float]) -> UInt64 {
-        let slot = Int(OSAtomicAdd32Barrier(0, &publishedSlot)) & 1
-        let source = slot == 0 ? gainSlot0 : gainSlot1
-        let n = min(dest.count, source.count)
-        for i in 0..<n {
-            dest[i] = source[i]
-        }
-        return UInt64(bitPattern: OSAtomicAdd64Barrier(0, &generationCounter))
+    func copyPublishedGains(into dest: UnsafeMutablePointer<Float>, count: Int) -> UInt64 {
+        let slot = publishedSlot.load(ordering: .acquiring)
+        let src = slot == 0 ? gainSlot0 : gainSlot1
+        let n = min(count, bandCount)
+        for i in 0..<n { dest[i] = src[i] }
+        return generation.load(ordering: .relaxed)
     }
 
     /// Attach the EQ mix before the item is inserted / played.
-    /// Skips entirely when Flat. Never tears down a mix mid-item — live fader
-    /// moves only update the published gain slots.
-    func attach(to item: AVPlayerItem) {
-        guard isActive else { return }
+    /// Always attaches a tap (Flat stays dry via wet≈0) so enabling EQ mid-track
+    /// only updates published gains — never recreates `audioMix` on a playing item.
+    func attach(to item: AVPlayerItem) async {
         if item.audioMix != nil { return }
-
-        if let mix = makeMixSync(for: item.asset) {
+        guard let mix = await makeMix(for: item.asset) else { return }
+        await MainActor.run {
+            guard item.audioMix == nil else { return }
             item.audioMix = mix
-            return
         }
-        // Remote assets may not expose tracks synchronously yet. Build as soon
-        // as tracks load — still before most first-buffer play() paths.
-        let asset = item.asset
-        Task { [weak item] in
-            let mix = await makeMix(for: asset)
-            await MainActor.run {
-                guard let item, item.audioMix == nil, EqualizerProcessor.shared.isActive else { return }
-                item.audioMix = mix
-            }
-        }
-    }
-
-    private func makeMixSync(for asset: AVAsset) -> AVAudioMix? {
-        let tracks = asset.tracks(withMediaType: .audio)
-        guard let track = tracks.first else { return nil }
-        return buildMix(track: track)
     }
 
     private func makeMix(for asset: AVAsset) async -> AVAudioMix? {
@@ -605,7 +584,6 @@ final class EqualizerProcessor {
 
 // MARK: - Tap DSP
 
-/// Precomputed peaking coefficients (no delay state).
 private struct BiquadCoeffs {
     var b0: Float = 1
     var b1: Float = 0
@@ -652,21 +630,20 @@ private final class TapStorage {
     private var sampleRate: Float = 44_100
     private var channelCount: Int = 2
     private var nonInterleaved = true
+    private var bandCount: Int = 10
 
-    /// Double-buffered coefficient banks. Rebuilt in place — no alloc in process().
-    private var coeffBank0: [[BiquadCoeffs]] = []
-    private var coeffBank1: [[BiquadCoeffs]] = []
+    /// Flat coefficient banks: [channel * bandCount + band]
+    private var coeffBank0: UnsafeMutablePointer<BiquadCoeffs>?
+    private var coeffBank1: UnsafeMutablePointer<BiquadCoeffs>?
     private var activeCoeffSlot: Int = 0
     private var lastAppliedGeneration: UInt64 = .max
-    /// Fixed-size mirror of last applied smoothed gains (no array realloc).
-    private var lastAppliedGains: [Float] = Array(repeating: 0, count: 10)
 
-    /// Per-channel / per-band delay state — allocated once in prepare().
-    private var states: [[BiquadState]] = []
+    private var states: UnsafeMutablePointer<BiquadState>?
+    private var stateCount: Int = 0
 
-    private var smoothedGains: [Float] = Array(repeating: 0, count: 10)
-    /// Scratch buffer for published targets — filled via copyPublishedGains.
-    private var targetGains: [Float] = Array(repeating: 0, count: 10)
+    private var smoothedGains: UnsafeMutablePointer<Float>?
+    private var targetGains: UnsafeMutablePointer<Float>?
+    private var lastAppliedGains: UnsafeMutablePointer<Float>?
     private var wet: Float = 0
 
     private let wetSeconds: Float = 0.12
@@ -676,39 +653,59 @@ private final class TapStorage {
         self.processor = processor
     }
 
+    deinit {
+        freeBuffers()
+    }
+
     func prepare(maxFrames: Int, format: AudioStreamBasicDescription) {
         _ = maxFrames
+        freeBuffers()
         sampleRate = format.mSampleRate > 0 ? Float(format.mSampleRate) : 44_100
         channelCount = max(1, Int(format.mChannelsPerFrame))
         nonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         wet = 0
-        let bandCount = processor?.bandFrequencies.count ?? 10
-        resizeFixed(&smoothedGains, to: bandCount, fill: 0)
-        resizeFixed(&lastAppliedGains, to: bandCount, fill: 0)
-        resizeFixed(&targetGains, to: bandCount, fill: 0)
-        lastAppliedGeneration = .max
-        states = (0..<channelCount).map { _ in
-            Array(repeating: BiquadState(), count: bandCount)
-        }
-        let flat = (0..<channelCount).map { _ in
-            Array(repeating: BiquadCoeffs(), count: bandCount)
-        }
-        coeffBank0 = flat
-        coeffBank1 = flat
+        bandCount = processor?.bandFrequencies.count ?? 10
+        let coeffCount = channelCount * bandCount
+        stateCount = coeffCount
+
+        coeffBank0 = .allocate(capacity: coeffCount)
+        coeffBank1 = .allocate(capacity: coeffCount)
+        coeffBank0!.initialize(repeating: BiquadCoeffs(), count: coeffCount)
+        coeffBank1!.initialize(repeating: BiquadCoeffs(), count: coeffCount)
+
+        states = .allocate(capacity: stateCount)
+        states!.initialize(repeating: BiquadState(), count: stateCount)
+
+        smoothedGains = .allocate(capacity: bandCount)
+        targetGains = .allocate(capacity: bandCount)
+        lastAppliedGains = .allocate(capacity: bandCount)
+        smoothedGains!.initialize(repeating: 0, count: bandCount)
+        targetGains!.initialize(repeating: 0, count: bandCount)
+        lastAppliedGains!.initialize(repeating: 0, count: bandCount)
+
         activeCoeffSlot = 0
-        rebuildCoeffBank(slot: 0, gains: smoothedGains)
+        lastAppliedGeneration = .max
+        rebuildCoeffBank(slot: 0)
     }
 
     func unprepare() {
-        // Keep capacity; just silence.
         wet = 0
     }
 
     func process(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
-        guard frameCount > 0, let processor else { return }
-        let generation = processor.copyPublishedGains(into: &targetGains)
+        guard frameCount > 0,
+              let processor,
+              let smoothedGains,
+              let targetGains,
+              let lastAppliedGains,
+              let states,
+              let coeffBank0,
+              let coeffBank1
+        else { return }
+
+        let generation = processor.copyPublishedGains(into: targetGains, count: bandCount)
         var targetActive = false
-        for g in targetGains where abs(g) >= 0.05 {
+        for i in 0..<bandCount where abs(targetGains[i]) >= 0.05 {
             targetActive = true
             break
         }
@@ -720,8 +717,7 @@ private final class TapStorage {
         wet += (targetWet - wet) * wetAlpha
 
         var gainsMoved = false
-        let count = min(smoothedGains.count, targetGains.count)
-        for i in 0..<count {
+        for i in 0..<bandCount {
             let next = smoothedGains[i] + (targetGains[i] - smoothedGains[i]) * gainAlpha
             if abs(next - smoothedGains[i]) > 0.0001 { gainsMoved = true }
             smoothedGains[i] = next
@@ -729,7 +725,7 @@ private final class TapStorage {
 
         if wet < 0.001, !targetActive {
             var settled = true
-            for g in smoothedGains where abs(g) >= 0.05 {
+            for i in 0..<bandCount where abs(smoothedGains[i]) >= 0.05 {
                 settled = false
                 break
             }
@@ -739,15 +735,15 @@ private final class TapStorage {
             }
         }
 
-        if (gainsMoved && maxAbsDeltaInPlace() > 0.02)
-            || generation != lastAppliedGeneration
-        {
+        var delta: Float = 0
+        for i in 0..<bandCount {
+            delta = max(delta, abs(smoothedGains[i] - lastAppliedGains[i]))
+        }
+        if (gainsMoved && delta > 0.02) || generation != lastAppliedGeneration {
             let writeSlot = 1 - activeCoeffSlot
-            rebuildCoeffBank(slot: writeSlot, gains: smoothedGains)
+            rebuildCoeffBank(slot: writeSlot)
             activeCoeffSlot = writeSlot
-            for i in 0..<min(lastAppliedGains.count, smoothedGains.count) {
-                lastAppliedGains[i] = smoothedGains[i]
-            }
+            for i in 0..<bandCount { lastAppliedGains[i] = smoothedGains[i] }
             lastAppliedGeneration = generation
         }
 
@@ -756,8 +752,7 @@ private final class TapStorage {
         let abl = UnsafeMutableAudioBufferListPointer(bufferList)
         if nonInterleaved {
             for (channel, buffer) in abl.enumerated() {
-                guard channel < states.count,
-                      channel < coeffs.count,
+                guard channel < channelCount,
                       let data = buffer.mData?.assumingMemoryBound(to: Float.self)
                 else { continue }
                 let n = min(frameCount, Int(buffer.mDataByteSize) / MemoryLayout<Float>.size)
@@ -771,7 +766,7 @@ private final class TapStorage {
                 frameCount,
                 Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * max(channelCount, 1)))
             for i in 0..<frames {
-                for ch in 0..<min(channelCount, states.count) {
+                for ch in 0..<channelCount {
                     let idx = i * channelCount + ch
                     data[idx] = blend(dry: data[idx], channel: ch, wet: mix, coeffs: coeffs)
                 }
@@ -780,54 +775,64 @@ private final class TapStorage {
     }
 
     private func blend(
-        dry: Float, channel: Int, wet: Float, coeffs: [[BiquadCoeffs]]
+        dry: Float, channel: Int, wet: Float, coeffs: UnsafeMutablePointer<BiquadCoeffs>
     ) -> Float {
+        guard let states else { return dry }
         var sample = dry
-        guard channel < states.count, channel < coeffs.count else { return dry }
-        let bandCount = min(states[channel].count, coeffs[channel].count)
+        let base = channel * bandCount
         for b in 0..<bandCount {
-            sample = states[channel][b].process(sample, coeffs: coeffs[channel][b])
+            sample = states[base + b].process(sample, coeffs: coeffs[base + b])
         }
         let mixed = dry + wet * (sample - dry)
         return max(-1, min(1, mixed))
     }
 
-    private func rebuildCoeffBank(slot: Int, gains: [Float]) {
-        let freqs = processor?.bandFrequencies ?? [
-            32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
-        ]
-        let channels = slot == 0 ? coeffBank0.count : coeffBank1.count
-        guard channels > 0 else { return }
-        for channel in 0..<channels {
-            let bandCount = min(
-                (slot == 0 ? coeffBank0[channel].count : coeffBank1[channel].count),
-                freqs.count,
-                gains.count)
+    private func rebuildCoeffBank(slot: Int) {
+        guard let processor,
+              let smoothedGains,
+              let bank = (slot == 0 ? coeffBank0 : coeffBank1)
+        else { return }
+        let freqs = processor.bandFrequencies
+        for channel in 0..<channelCount {
+            let base = channel * bandCount
             for b in 0..<bandCount {
-                let next = BiquadCoeffs.peaking(
-                    freq: freqs[b], gainDB: gains[b], sampleRate: sampleRate)
-                if slot == 0 {
-                    coeffBank0[channel][b] = next
-                } else {
-                    coeffBank1[channel][b] = next
-                }
+                let freq = b < freqs.count ? freqs[b] : 1000
+                bank[base + b] = BiquadCoeffs.peaking(
+                    freq: freq, gainDB: smoothedGains[b], sampleRate: sampleRate)
             }
         }
     }
 
-    private func maxAbsDeltaInPlace() -> Float {
-        let n = min(smoothedGains.count, lastAppliedGains.count)
-        guard n > 0 else { return .greatestFiniteMagnitude }
-        var best: Float = 0
-        for i in 0..<n {
-            best = max(best, abs(smoothedGains[i] - lastAppliedGains[i]))
+    private func freeBuffers() {
+        if let p = coeffBank0 {
+            p.deinitialize(count: channelCount * bandCount)
+            p.deallocate()
+            coeffBank0 = nil
         }
-        return best
-    }
-
-    private func resizeFixed(_ array: inout [Float], to count: Int, fill: Float) {
-        while array.count < count { array.append(fill) }
-        if array.count > count { array.removeLast(array.count - count) }
-        for i in 0..<array.count { array[i] = fill }
+        if let p = coeffBank1 {
+            p.deinitialize(count: channelCount * bandCount)
+            p.deallocate()
+            coeffBank1 = nil
+        }
+        if let p = states {
+            p.deinitialize(count: stateCount)
+            p.deallocate()
+            states = nil
+        }
+        if let p = smoothedGains {
+            p.deinitialize(count: bandCount)
+            p.deallocate()
+            smoothedGains = nil
+        }
+        if let p = targetGains {
+            p.deinitialize(count: bandCount)
+            p.deallocate()
+            targetGains = nil
+        }
+        if let p = lastAppliedGains {
+            p.deinitialize(count: bandCount)
+            p.deallocate()
+            lastAppliedGains = nil
+        }
     }
 }

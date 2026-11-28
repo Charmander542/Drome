@@ -26,6 +26,13 @@ struct MiniPlayerBar: View {
             let a11yArtist = center?.artist ?? displayArtist(for: current.song)
 
             HStack(spacing: 4) {
+                if player.isSlowConnection {
+                    Text("Slow connection")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .padding(.horizontal, 6)
+                        .accessibilityIdentifier("drome.music.mini.slowConnection")
+                }
                 chromeStrip
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(1)

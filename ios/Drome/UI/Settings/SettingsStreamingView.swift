@@ -35,6 +35,20 @@ struct SettingsStreamingView: View {
                 }
                 .tint(DromeTheme.accent)
 
+                Toggle(isOn: Binding(
+                    get: { PlaybackPreferences.treatServerAsRemoteVPN },
+                    set: { PlaybackPreferences.treatServerAsRemoteVPN = $0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Treat server as remote (VPN)")
+                        Text("Use resilient streaming when Wi‑Fi is tunnelled to your home library. Also auto-detects utun / IPsec paths.")
+                            .font(.caption)
+                            .foregroundStyle(DromeTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(DromeTheme.accent)
+
                 LabeledContent("Cellular quality") {
                     Text("\(PlaybackPreferences.cellularMaxBitRate) kbps")
                         .foregroundStyle(DromeTheme.accent)
