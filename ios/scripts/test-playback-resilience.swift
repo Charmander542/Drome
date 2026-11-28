@@ -62,8 +62,65 @@ enum PlaybackResilience {
     }
 
     static func recoveryElapsed(accurate: TimeInterval, published: TimeInterval) -> TimeInterval {
-        if accurate < 0.75, published > 2.0 { return published }
+        if accurate >= 0.5 { return accurate }
+        if published > 2.0 { return published }
         return max(0, max(accurate, published))
+    }
+
+    static func replayGainRestoreTarget(
+        currentVolume: Float,
+        replayGainVolume: Float,
+        preserveCrossfade: Bool
+    ) -> Float? {
+        if preserveCrossfade { return nil }
+        guard currentVolume <= 0.001 else { return nil }
+        return min(1.0, max(0.15, replayGainVolume))
+    }
+
+    static func shouldRebuildForLosslessUpgrade(
+        wasCompressed: Bool,
+        nowCompressed: Bool,
+        itemFailed: Bool,
+        stalledOrForcedResilient: Bool
+    ) -> Bool {
+        guard wasCompressed, !nowCompressed else { return false }
+        return itemFailed || stalledOrForcedResilient
+    }
+
+    static func syncedCompressedFlag(
+        currentStreamCompressed: Bool?,
+        routeWantsCompressed: Bool
+    ) -> Bool {
+        currentStreamCompressed ?? routeWantsCompressed
+    }
+
+    static func seekToleranceSeconds(
+        isFileURL: Bool,
+        isRecovery: Bool,
+        targetInsideLoadedRange: Bool
+    ) -> TimeInterval {
+        if isFileURL || isRecovery || targetInsideLoadedRange { return 0 }
+        return 1.0
+    }
+
+    static func shouldPlayWithoutSeek(
+        itemReady: Bool,
+        bufferEmpty: Bool,
+        targetInsideLoadedRange: Bool
+    ) -> Bool {
+        itemReady && !bufferEmpty && targetInsideLoadedRange
+    }
+
+    static func loadedRangesContain(
+        target: TimeInterval,
+        ranges: [(start: TimeInterval, end: TimeInterval)],
+        slack: TimeInterval = 0.25
+    ) -> Bool {
+        for r in ranges {
+            guard r.start.isFinite, r.end.isFinite, r.end > r.start else { continue }
+            if target + slack >= r.start, target <= r.end + slack { return true }
+        }
+        return false
     }
 
     static func shouldAdvanceNearEnd(
@@ -269,6 +326,79 @@ expect(
     abs(PlaybackResilience.reconciledDuration(
         metadata: 0, reported: 210, elapsed: 5, current: 0) - 210) < 0.01,
     "no metadata → trust AV duration")
+
+print("=== ReplayGain restore target ===")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 0, replayGainVolume: 0.5, preserveCrossfade: false) == 0.5,
+    "silence floor restores ReplayGain (~0.5)")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 1.0, replayGainVolume: 0.5, preserveCrossfade: false) == nil,
+    "non-muted volume is left alone (never force 1.0)")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 0, replayGainVolume: 0.5, preserveCrossfade: true) == nil,
+    "crossfade window preserves outgoing fade")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 0, replayGainVolume: 0.05, preserveCrossfade: false) == 0.15,
+    "ReplayGain floor clamps to 0.15")
+
+print("=== defer FLAC upgrade mid-song ===")
+expect(
+    !PlaybackResilience.shouldRebuildForLosslessUpgrade(
+        wasCompressed: true, nowCompressed: false,
+        itemFailed: false, stalledOrForcedResilient: false),
+    "healthy play defers FLAC upgrade to next track")
+expect(
+    PlaybackResilience.shouldRebuildForLosslessUpgrade(
+        wasCompressed: true, nowCompressed: false,
+        itemFailed: false, stalledOrForcedResilient: true),
+    "stalled item may upgrade now")
+expect(
+    !PlaybackResilience.shouldRebuildForLosslessUpgrade(
+        wasCompressed: false, nowCompressed: false,
+        itemFailed: false, stalledOrForcedResilient: false),
+    "already lossless → no upgrade rebuild")
+expect(
+    PlaybackResilience.syncedCompressedFlag(
+        currentStreamCompressed: false, routeWantsCompressed: true) == false,
+    "live FLAC wins over stale cellular sticky flag")
+expect(
+    PlaybackResilience.syncedCompressedFlag(
+        currentStreamCompressed: nil, routeWantsCompressed: true) == true,
+    "unknown format falls back to route preference")
+
+print("=== seek tolerance / play-without-seek ===")
+expect(
+    PlaybackResilience.seekToleranceSeconds(
+        isFileURL: false, isRecovery: true, targetInsideLoadedRange: false) == 0,
+    "recovery seeks use zero tolerance")
+expect(
+    PlaybackResilience.seekToleranceSeconds(
+        isFileURL: false, isRecovery: false, targetInsideLoadedRange: true) == 0,
+    "inside loaded ranges → zero tolerance")
+expect(
+    PlaybackResilience.seekToleranceSeconds(
+        isFileURL: false, isRecovery: false, targetInsideLoadedRange: false) == 1.0,
+    "user scrub into unbuffered gap keeps 1s slack")
+expect(
+    PlaybackResilience.loadedRangesContain(
+        target: 42, ranges: [(40, 50)]),
+    "target inside loaded range")
+expect(
+    !PlaybackResilience.loadedRangesContain(
+        target: 10, ranges: [(40, 50)]),
+    "target outside loaded range")
+expect(
+    PlaybackResilience.shouldPlayWithoutSeek(
+        itemReady: true, bufferEmpty: false, targetInsideLoadedRange: true),
+    "paused+buffered+ready → play() without seek")
+expect(
+    !PlaybackResilience.shouldPlayWithoutSeek(
+        itemReady: true, bufferEmpty: true, targetInsideLoadedRange: true),
+    "empty buffer still needs seek/rebuild")
 
 print("")
 if failures == 0 {

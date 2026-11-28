@@ -342,8 +342,12 @@ final class PlayerEngine: ObservableObject {
         parts.append("stallRebuilds:\(stallRebuildCountForTrack)")
         parts.append("softSeek:\(stallSoftSeekCount)")
         parts.append("forcedMP3:\(stallForcedResilient)")
+        parts.append("lastCellCompressed:\(lastCellularCompressed)")
         parts.append("quiet:\(isInRecoveryQuietPeriod)")
         #endif
+        let rg = AudioFXController.shared.volume(for: song)
+        parts.append("vol:\(String(format: "%.3f", player.volume))")
+        parts.append("rg:\(String(format: "%.3f", rg))")
         return parts.joined(separator: " ")
     }
 
@@ -368,7 +372,8 @@ final class PlayerEngine: ObservableObject {
             "  queues user=\(userQueue.count) context=\(contextQueue.count) history=\(history.count) window=\(window.count) contextLabel=\(context?.label ?? "nil")",
             "  transport rebuild=\(isRebuilding) depth=\(rebuildDepth) handlingEnd=\(isHandlingTrackEnd) pendingNext=\(pendingNextCount) pendingAdvance=\(pendingAdvanceAfterRebuild)",
             "  seek epoch=\(seekEpoch)/applied=\(appliedSeekEpoch)",
-            "  routes airPlay=\(isAirPlayRouteActive) bluetooth=\(isBluetoothRouteActive) resilient=\(shouldUseResilientStream)",
+            "  routes airPlay=\(isAirPlayRouteActive) bluetooth=\(isBluetoothRouteActive) resilient=\(shouldUseResilientStream) lastCellCompressed=\(lastCellularCompressed)",
+            "  volume player=\(String(format: "%.3f", player.volume)) replayGain=\(String(format: "%.3f", AudioFXController.shared.volume(for: song)))",
             "  sharePlay active=\(sharePlayActive) participants=\(sharePlayParticipantCount) synced=\(sharePlayDidSync)",
             "  source kind=\(urlKind) url=\(DromeDiagnostics.redactedURL(assetURL))",
         ]
@@ -541,20 +546,35 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func handlePossibleCellularStreamChange(regained: Bool = false) {
-        let compressed = shouldUseResilientStream
-        if compressed != lastCellularCompressed {
-            let wasCompressed = lastCellularCompressed
-            lastCellularCompressed = compressed
-            if wasCompressed, !compressed {
-                // Upgraded to LAN / Wi‑Fi — rebuild onto FLAC now.
-                DromeDiagnostics.logPlayer("resilient stream → off (LAN/Wi‑Fi) → rebuild FLAC")
+        let routeWantsCompressed = shouldUseResilientStream
+        let currentCompressed = currentStreamIsCompressed()
+        let wasCompressed = lastCellularCompressed
+        // Keep the sticky flag honest so a later path notification cannot invent
+        // a "resilient → off" transition that rebuilds healthy FLAC mid-song.
+        lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
+            currentStreamCompressed: currentCompressed,
+            routeWantsCompressed: routeWantsCompressed)
+        #if !os(tvOS)
+        let itemFailed = player.currentItem?.status == .failed
+        let stalled = stallForcedResilient || stallStartedAt != nil
+        let upgradeNow = PlaybackResilience.shouldRebuildForLosslessUpgrade(
+            wasCompressed: wasCompressed,
+            nowCompressed: routeWantsCompressed,
+            itemFailed: itemFailed,
+            stalledOrForcedResilient: stalled)
+        if wasCompressed != routeWantsCompressed {
+            if upgradeNow {
+                logRebuildReason(
+                    "resilient→off upgrade currentCompressed=\(currentCompressed.map(String.init) ?? "nil") stallForced=\(stallForcedResilient)")
                 scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
-            } else {
+            } else if routeWantsCompressed {
                 // Downgrade to MP3 waits for the next track to avoid mid-song stutter.
-                DromeDiagnostics.logPlayer("resilient stream → \(compressed) (next track)")
+                DromeDiagnostics.logPlayer("resilient stream → on (next track)")
+            } else {
+                // Healthy play: defer FLAC upgrade to the next track (same as downgrade).
+                DromeDiagnostics.logPlayer("resilient stream → off (next track)")
             }
         }
-        #if !os(tvOS)
         if regained, wantsToPlay {
             DromeDiagnostics.logPlayer("network regained → stall check \(diagnosticStateLine())")
             // Pierce quiet period — we may have been mid-rebuild when the path died.
@@ -564,7 +584,38 @@ final class PlayerEngine: ObservableObject {
         if ConnectivityMonitor.lastIsOnline {
             prefetchUpcomingIntoCache()
         }
+        #else
+        if wasCompressed != routeWantsCompressed {
+            if wasCompressed, !routeWantsCompressed {
+                logRebuildReason("resilient→off (tv)")
+                scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
+            } else {
+                DromeDiagnostics.logPlayer("resilient stream → \(routeWantsCompressed) (next track)")
+            }
+        }
         #endif
+    }
+
+    /// Whether the live AVPlayer item is a compressed stream (nil if unknown).
+    private func currentStreamIsCompressed() -> Bool? {
+        guard let url = (player.currentItem?.asset as? AVURLAsset)?.url else { return nil }
+        if url.isFileURL {
+            // Local downloads are typically the original format; stream-cache MP3
+            // files live under DromeStreamCache and count as compressed.
+            return url.path.contains("DromeStreamCache")
+        }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let format = (items.first(where: { $0.name == "format" })?.value ?? "raw").lowercased()
+        if format == "flac" || format == "raw" { return false }
+        if format == "mp3" || format == "aac" || format == "m4a" { return true }
+        let s = url.absoluteString.lowercased()
+        if s.hasSuffix(".flac") { return false }
+        if s.hasSuffix(".mp3") || s.hasSuffix(".m4a") || s.hasSuffix(".aac") { return true }
+        return nil
+    }
+
+    private func logRebuildReason(_ reason: String) {
+        DromeDiagnostics.logPlayer("rebuild reason=\(reason) \(diagnosticStateLine())")
     }
 
     /// User toggled Compress / resilient prefs — rebuild current item once.
@@ -605,7 +656,8 @@ final class PlayerEngine: ObservableObject {
         #if !os(tvOS)
         lastBluetoothRoute = isBluetoothRouteActive
         #endif
-        DromeDiagnostics.logPlayer("stream format rebuild \(diagnosticStateLine())")
+        logRebuildReason(
+            "stream-format resilient=\(shouldUseResilientStream) lastCell=\(lastCellularCompressed)")
         configureAudioSession(force: true)
         let resume = wantsToPlay
         #if !os(tvOS)
@@ -738,7 +790,7 @@ final class PlayerEngine: ObservableObject {
         player.pause()
         player.rate = 0
         if player.volume > 0.001 {
-            player.volume = 0
+            setPlayerVolume(0, reason: "silence+\(reason)")
         }
         for entry in window {
             entry.playerItem.cancelPendingSeeks()
@@ -755,10 +807,35 @@ final class PlayerEngine: ObservableObject {
         DromeDiagnostics.logPlayer("silence+clear (\(reason)) gen=\(playbackGeneration)")
     }
 
+    /// Lift volume only from the muted floor used by `silenceAndClearPlayerQueue`.
+    /// Never force 1.0 — that ignored ReplayGain (~−6 dB / ~0.5 for untagged).
     private func restorePlayerOutputVolume() {
-        if player.volume < 0.999 {
-            player.volume = 1
-        }
+        let rg = AudioFXController.shared.volume(for: current?.song)
+        guard let target = PlaybackResilience.replayGainRestoreTarget(
+            currentVolume: player.volume,
+            replayGainVolume: rg,
+            preserveCrossfade: isInOutgoingCrossfadeWindow()
+        ) else { return }
+        setPlayerVolume(target, reason: "restore-replaygain")
+    }
+
+    /// True while the outgoing mix-transition fade is pulling volume down.
+    private func isInOutgoingCrossfadeWindow() -> Bool {
+        guard let song = current?.song else { return false }
+        let seconds = AudioFXPreferences.resolvedCrossfadeSeconds(for: song)
+        guard seconds > 0 else { return false }
+        let total = duration > 1 ? duration : TimeInterval(song.duration ?? 0)
+        guard total > Double(seconds) + 2 else { return false }
+        let remaining = total - accurateElapsed()
+        return remaining > 0 && remaining <= Double(seconds)
+    }
+
+    private func setPlayerVolume(_ newValue: Float, reason: String) {
+        let old = player.volume
+        guard abs(old - newValue) > 0.001 else { return }
+        DromeDiagnostics.logPlayer(
+            String(format: "volume %.3f→%.3f (%@)", old, newValue, reason))
+        player.volume = newValue
     }
 
     private func observeNetworkStreamChanges() {
@@ -1363,6 +1440,7 @@ final class PlayerEngine: ObservableObject {
             guard generation == playbackGeneration, item === player.currentItem else { return }
             restorePlayerOutputVolume()
             player.play()
+            applyAudioFXVolume(animated: false)
             return
         }
         waitUntilItemReady(item) { [weak self] in
@@ -1387,6 +1465,7 @@ final class PlayerEngine: ObservableObject {
             player.automaticallyWaitsToMinimizeStalling = false
             restorePlayerOutputVolume()
             player.play()
+            applyAudioFXVolume(animated: false)
             return
         }
         player.automaticallyWaitsToMinimizeStalling = true
@@ -1396,6 +1475,7 @@ final class PlayerEngine: ObservableObject {
             guard generation == playbackGeneration, item === player.currentItem else { return }
             restorePlayerOutputVolume()
             player.play()
+            applyAudioFXVolume(animated: false)
             return
         }
         waitUntilItemReadyForPlayback(item, playbackGeneration: generation)
@@ -1418,6 +1498,7 @@ final class PlayerEngine: ObservableObject {
             guard expectedPlayback == playbackGeneration, item === player.currentItem else { return }
             restorePlayerOutputVolume()
             player.play()
+            applyAudioFXVolume(animated: false)
             return
         }
         let solo = current?.song.needsSoloStream == true
@@ -1438,6 +1519,7 @@ final class PlayerEngine: ObservableObject {
                     // readyToPlay with a thin buffer is OK — AVPlayer will wait.
                     self.restorePlayerOutputVolume()
                     self.player.play()
+                    self.applyAudioFXVolume(animated: false)
                 } else {
                     // Do NOT force-play into a totally empty pipe (1s blip → stall loop).
                     DromeDiagnostics.logPlayer("ready-timeout without buffer → stall recover")
@@ -1473,6 +1555,7 @@ final class PlayerEngine: ObservableObject {
                 self.itemReadyCancellable = nil
                 self.restorePlayerOutputVolume()
                 self.player.play()
+                self.applyAudioFXVolume(animated: false)
                 self.flushPendingSharePlaySnapshotIfNeeded()
             }
         }
@@ -1692,7 +1775,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
-        seek(to: time, clampToPartialSeekable: true)
+        seek(to: time, clampToPartialSeekable: true, isRecovery: false)
     }
 
     /// Jump to an exact timestamp (lyric tap, chapter marker, etc.).
@@ -1701,14 +1784,16 @@ final class PlayerEngine: ObservableObject {
     /// that clamp is what made mid-track lyric taps land on a random early
     /// second while karaoke stamps themselves were fine.
     func seekExact(to time: TimeInterval) {
-        seek(to: time, clampToPartialSeekable: false)
+        seek(to: time, clampToPartialSeekable: false, isRecovery: false)
     }
 
     /// - Parameter clampToPartialSeekable: User scrubbing should stay inside the
     ///   currently buffered window. Stall-recovery seeks must NOT — clamping a
     ///   mid/late-track resume to a 5s seekable window is what made songs jump
     ///   back to a "random" early position after a rebuild.
-    private func seek(to time: TimeInterval, clampToPartialSeekable: Bool) {
+    /// - Parameter isRecovery: Recovery seeks use zero tolerance so we don't
+    ///   land ±1 s away from the failure point.
+    private func seek(to time: TimeInterval, clampToPartialSeekable: Bool, isRecovery: Bool = false) {
         #if os(tvOS)
         if tvUsingAudioPlayer {
             let seconds = max(0, time)
@@ -1755,15 +1840,26 @@ final class PlayerEngine: ObservableObject {
             || isPlaying
             || wantsToPlay
 
-        // HTTP streams on the phone need slack or the seek no-ops. Apple TV
-        // playing a local file needs an exact seek — a 1s window plus another
-        // seek (scrub) is what made HDMI audio fall apart (HLS-FASB).
-        let slack: CMTime
-        if let url = (item.asset as? AVURLAsset)?.url, url.isFileURL {
-            slack = .zero
-        } else {
-            slack = CMTime(seconds: 1.0, preferredTimescale: 600)
+        let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
+        let loaded: [(start: TimeInterval, end: TimeInterval)] = item.loadedTimeRanges.compactMap { value in
+            let r = value.timeRangeValue
+            let start = CMTimeGetSeconds(r.start)
+            let end = CMTimeGetSeconds(CMTimeRangeGetEnd(r))
+            guard start.isFinite, end.isFinite else { return nil }
+            return (start, end)
         }
+        let insideLoaded = PlaybackResilience.loadedRangesContain(
+            target: seconds, ranges: loaded)
+        let tolSec = PlaybackResilience.seekToleranceSeconds(
+            isFileURL: isFile,
+            isRecovery: isRecovery,
+            targetInsideLoadedRange: insideLoaded)
+        let slack = CMTime(seconds: tolSec, preferredTimescale: 600)
+        let caller = isRecovery ? "recovery" : (clampToPartialSeekable ? "scrub" : "exact")
+        DromeDiagnostics.logPlayer(
+            String(
+                format: "seek caller=%@ target=%.3f tol=±%.3fs insideLoaded=%@",
+                caller, seconds, tolSec, insideLoaded ? "yes" : "no"))
         player.seek(to: target, toleranceBefore: slack, toleranceAfter: slack) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.seekEpoch == epoch else { return }
@@ -1822,7 +1918,7 @@ final class PlayerEngine: ObservableObject {
                 guard let self else { return }
                 DromeDiagnostics.logPlayer(
                     "recovery seek timeout → force pos=\(Int(target))s")
-                self.seek(to: target, clampToPartialSeekable: false)
+                self.seek(to: target, clampToPartialSeekable: false, isRecovery: true)
                 if thenPlay {
                     self.activateAudioSession()
                     self.playCurrentWhenReady()
@@ -1837,7 +1933,7 @@ final class PlayerEngine: ObservableObject {
         guard let item = player.currentItem, item.status != .failed else { return false }
         let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
         if isFile {
-            seek(to: target, clampToPartialSeekable: false)
+            seek(to: target, clampToPartialSeekable: false, isRecovery: true)
             if thenPlay {
                 activateAudioSession()
                 playCurrentWhenReady()
@@ -1856,7 +1952,7 @@ final class PlayerEngine: ObservableObject {
         guard item.status == .readyToPlay else { return false }
         if !covered, target > 2 { return false }
         guard covered || durationReady else { return false }
-        seek(to: target, clampToPartialSeekable: false)
+        seek(to: target, clampToPartialSeekable: false, isRecovery: true)
         if thenPlay {
             activateAudioSession()
             playCurrentWhenReady()
@@ -2215,6 +2311,9 @@ final class PlayerEngine: ObservableObject {
         #if !os(tvOS)
         clearStallRecoveryState(resetForcedResilient: true)
         #endif
+        // Align sticky compressed flag with the route for the *new* track so a
+        // leftover stallForced MP3 flag can't trigger a mid-song FLAC rebuild.
+        lastCellularCompressed = shouldUseResilientStream
         DromeDiagnostics.logPlayer(
             "setCurrent \(playItem.song.id) «\(playItem.song.title)» play=\(startPlaying) \(diagnosticStateLine())")
         if startPlaying {
@@ -2225,6 +2324,10 @@ final class PlayerEngine: ObservableObject {
         // Play first — session pin / artwork / scrobble used to run before
         // rebuild and added noticeable delay on downloaded taps.
         rebuildWindow(startPlaying: startPlaying)
+        // After insert, prefer the live item format when known.
+        if let live = currentStreamIsCompressed() {
+            lastCellularCompressed = live
+        }
         applyAudioFXVolume(animated: false)
         // Pin playhead at 0 after insert so a crash mid-rebuild doesn't restore
         // the next song at the previous playhead (~⅓).
@@ -2411,16 +2514,16 @@ final class PlayerEngine: ObservableObject {
         // after a Tailscale hop isn't starting from an empty pipe.
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isFile
         item.preferredPeakBitRate = 0
-        // Real 5-band EQ via PCM tap (Flat = bypass). ReplayGain stays on volume.
+        // Attach EQ mix before insert/play when active. Flat skips the tap
+        // entirely so we never async-attach onto an already-playing item.
         EqualizerProcessor.shared.attach(to: item)
         return item
     }
 
-    /// Re-apply EQ mix when faders / presets change without rebuilding the queue.
+    /// Live fader/preset changes only update shared gains — never attach or
+    /// tear down `audioMix` mid-item (that clicks). Mix is set in makePlayerItem.
     private func refreshEqualizerOnWindow() {
-        for entry in window {
-            EqualizerProcessor.shared.attach(to: entry.playerItem)
-        }
+        // no-op: EqualizerProcessor.updateGains already ran from prefs notify
     }
 
     /// Badge for the bytes actually playing (transcoded MP3 vs library FLAC).
@@ -2951,6 +3054,41 @@ final class PlayerEngine: ObservableObject {
                 self.scheduleStallRecovery(reason: "stalled", force: true)
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .AVPlayerItemNewErrorLogEntry)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] notification in
+                guard let self else { return }
+                guard let item = notification.object as? AVPlayerItem,
+                      item === self.player.currentItem,
+                      let event = item.errorLog()?.events.last else { return }
+                DromeDiagnostics.logPlayer(
+                    "AVPlayerItemNewErrorLogEntry status=\(event.errorStatusCode) domain=\(event.errorDomain ?? "?") comment=\(event.errorComment ?? "") uri=\(event.uri ?? "")")
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .AVPlayerItemNewAccessLogEntry)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] notification in
+                guard let self else { return }
+                guard let item = notification.object as? AVPlayerItem,
+                      item === self.player.currentItem,
+                      let event = item.accessLog()?.events.last else { return }
+                // Surface stalls / rebuffers from the access log (indicatedCount
+                // grows when AVPlayer reports a stall indication).
+                let stalls = event.numberOfStalls
+                let indicated = event.indicatedBitrate
+                let observed = event.observedBitrate
+                if stalls > 0 || indicated > 0 {
+                    DromeDiagnostics.logPlayer(
+                        String(
+                            format: "accessLog stalls=%d indicated=%.0f observed=%.0f switch=%d uri=%@",
+                            stalls, indicated, observed,
+                            event.numberOfServerAddressChanges,
+                            event.uri ?? ""))
+                }
+            }
+            .store(in: &cancellables)
         #endif
 
         NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
@@ -3076,20 +3214,24 @@ final class PlayerEngine: ObservableObject {
         if animated, seconds > 0 {
             // Soft rise from ~half level — not near-silence (0.05 felt like cutouts).
             let start = max(0.45, min(player.volume, target) * 0.7)
-            player.volume = start
+            setPlayerVolume(start, reason: "crossfade-in-start")
             let steps = max(6, seconds * 10)
             let stepDuration = Double(seconds) / Double(steps)
             for i in 1...steps {
                 DispatchQueue.main.asyncAfter(deadline: .now() + stepDuration * Double(i)) { [weak self] in
                     guard let self, self.volumeFadeGeneration == fadeID else { return }
                     let t = Float(i) / Float(steps)
-                    self.player.volume = start + (target - start) * t
+                    let next = start + (target - start) * t
+                    // Crossfade steps are frequent — log only the final write.
+                    if i == steps {
+                        self.setPlayerVolume(next, reason: "crossfade-in-end")
+                    } else {
+                        self.player.volume = next
+                    }
                 }
             }
-        } else if abs(player.volume - target) > 0.001 {
-            // Skip no-op writes — assigning volume mid-play can click under
-            // heavy UI (e.g. Search + keyboard) even when the gain is unchanged.
-            player.volume = target
+        } else {
+            setPlayerVolume(target, reason: "replaygain")
         }
     }
 
@@ -3111,7 +3253,13 @@ final class PlayerEngine: ObservableObject {
         let t = Float(remaining / Double(seconds))
         let faded = max(0.05, target * t)
         if abs(player.volume - faded) > 0.02 {
+            // Outgoing fade ticks often — avoid log spam; setPlayerVolume skips no-ops.
+            let old = player.volume
             player.volume = faded
+            if abs(old - faded) > 0.15 {
+                DromeDiagnostics.logPlayer(
+                    String(format: "volume %.3f→%.3f (crossfade-out)", old, faded))
+            }
         }
     }
 
@@ -3912,11 +4060,38 @@ final class PlayerEngine: ObservableObject {
                 reason: reason,
                 hasCachedFile: hasCachedFile)
 
+        // Transport paused / waiting but buffer already covers resume → play()
+        // without a seek (avoids ±tolerance jumps on healthy items).
+        if let item, item.status == .readyToPlay, !item.isPlaybackBufferEmpty {
+            let loaded: [(start: TimeInterval, end: TimeInterval)] = item.loadedTimeRanges.compactMap { value in
+                let r = value.timeRangeValue
+                let start = CMTimeGetSeconds(r.start)
+                let end = CMTimeGetSeconds(CMTimeRangeGetEnd(r))
+                guard start.isFinite, end.isFinite else { return nil }
+                return (start, end)
+            }
+            let inside = PlaybackResilience.loadedRangesContain(
+                target: position, ranges: loaded)
+            if PlaybackResilience.shouldPlayWithoutSeek(
+                itemReady: true,
+                bufferEmpty: false,
+                targetInsideLoadedRange: inside)
+            {
+                beginRecoveryQuietPeriod(2.0)
+                try? AVAudioSession.sharedInstance().setActive(true, options: [])
+                DromeDiagnostics.logPlayer(
+                    String(format: "stall recover play()-only pos=%.2f (no seek)", position))
+                kickPlaybackIfNeeded()
+                armStallRebuildEscalation(position: position, reason: reason)
+                return
+            }
+        }
+
         if canSoftSeek {
             stallSoftSeekCount += 1
             beginRecoveryQuietPeriod(2.5)
             try? AVAudioSession.sharedInstance().setActive(true, options: [])
-            seek(to: position, clampToPartialSeekable: false)
+            seek(to: position, clampToPartialSeekable: false, isRecovery: true)
             playCurrentWhenReady()
             armStallRebuildEscalation(position: position, reason: reason)
             return
@@ -3979,6 +4154,12 @@ final class PlayerEngine: ObservableObject {
             lastPlayheadAdvanceAt = Date()
             recoveryQuietUntil = .distantPast
         }
+        // Always re-sync the compressed sticky flag to the live item (or route)
+        // so a prior stall rebuild's `lastCellularCompressed = true` cannot
+        // invent a FLAC upgrade on the next path notification.
+        lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
+            currentStreamCompressed: currentStreamIsCompressed(),
+            routeWantsCompressed: shouldUseResilientStream)
     }
 
     private var isInRecoveryQuietPeriod: Bool {
@@ -4125,8 +4306,8 @@ final class PlayerEngine: ObservableObject {
         }
         let resumeAt = PlaybackResilience.recoveryElapsed(
             accurate: position, published: elapsed)
-        DromeDiagnostics.logPlayer(
-            "stall rebuild (\(reason)) #\(stallRebuildCountForTrack) pos=\(Int(resumeAt))s")
+        logRebuildReason(
+            "stall (\(reason)) #\(stallRebuildCountForTrack) pos=\(Int(resumeAt))s")
         stallRecoveryTask?.cancel()
         stallRecoveryTask = nil
         stallRebuildTask?.cancel()
