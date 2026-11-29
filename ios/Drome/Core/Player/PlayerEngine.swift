@@ -90,7 +90,10 @@ final class PlayerEngine: ObservableObject {
     /// Captured across AVAudioSession interruptions so only the engine that
     /// was actually playing resumes after Bluetooth connect/disconnect.
     private var resumeAfterInterruption = false
-    private let player = AVQueuePlayer()    /// Parallel bookkeeping of which AVPlayerItem belongs to which queue item.
+    /// Main queue player. Swapped during overlap crossfade so the outgoing
+    /// track can keep playing on `fadingPlayer` (Aura dual-player handoff).
+    private var player = AVQueuePlayer()
+    /// Parallel bookkeeping of which AVPlayerItem belongs to which queue item.
     private var window: [(playerItem: AVPlayerItem, queueItem: QueueItem)] = []
     /// Original (unshuffled) order of the remaining context, for un-shuffling.
     private var originalContextOrder: [QueueItem] = []
@@ -118,6 +121,15 @@ final class PlayerEngine: ObservableObject {
     private var playbackGeneration = 0
     /// Bumped to cancel in-flight ReplayGain / crossfade volume ramps.
     private var volumeFadeGeneration = 0
+    /// Outgoing AVQueuePlayer kept alive during an overlap crossfade.
+    private var fadingPlayer: AVPlayer?
+    private var crossfadeTask: Task<Void, Never>?
+    /// Incoming gain during overlap: 0…1. Multiplies ReplayGain volume.
+    private var fadeInGain: Float = 1
+    /// True while `beginOverlapCrossfade` is swapping players + calling setCurrent.
+    private var overlapHandoffInProgress = false
+    /// KVO / time-observer bindings for the current `player` instance only.
+    private var playerInstanceCancellables = Set<AnyCancellable>()
     private var seekEpoch = 0
     private var appliedSeekEpoch = 0
     /// `CACurrentMediaTime()` when the latest seek callback applied — karaoke
@@ -248,20 +260,14 @@ final class PlayerEngine: ObservableObject {
         // Prefer stalling briefly over underrunning / glitching on hiccups.
         player.automaticallyWaitsToMinimizeStalling = true
         #if os(tvOS)
-        player.allowsExternalPlayback = false
-        player.actionAtItemEnd = .pause
         tvAudio.onFinished = { [weak self] in
             Task { @MainActor in
                 await Task.yield()
                 self?.handleTVTrackEnded()
             }
         }
-        #else
-        // Always pause at end and advance ourselves. AVQueuePlayer `.advance` into
-        // an empty lookahead (typical for remote streams) races rebuildWindow and
-        // was crashing on next / natural end.
-        player.actionAtItemEnd = .pause
         #endif
+        configurePlayerInstance(player)
 
         configureAudioSession()
         configureRemoteCommands()
@@ -276,13 +282,26 @@ final class PlayerEngine: ObservableObject {
         lastCellularCompressed = shouldUseResilientStream
 
         #if os(iOS)
-        player.playbackCoordinator.delegate = sharePlayBridge
         groupStateObserver.$isEligibleForGroupSession
             .receive(on: RunLoop.main)
             .sink { [weak self] eligible in
                 self?.isEligibleForSharePlay = eligible
             }
             .store(in: &cancellables)
+        #endif
+    }
+
+    /// Apply Drome defaults to a (possibly freshly swapped) AVQueuePlayer.
+    private func configurePlayerInstance(_ queuePlayer: AVQueuePlayer) {
+        #if os(tvOS)
+        queuePlayer.allowsExternalPlayback = false
+        #endif
+        // Always pause at end and advance ourselves. AVQueuePlayer `.advance` into
+        // an empty lookahead (typical for remote streams) races rebuildWindow and
+        // was crashing on next / natural end.
+        queuePlayer.actionAtItemEnd = .pause
+        #if os(iOS)
+        queuePlayer.playbackCoordinator.delegate = sharePlayBridge
         #endif
     }
 
@@ -729,6 +748,11 @@ final class PlayerEngine: ObservableObject {
     /// the next item starts, so two songs play at once. Mute first, cancel seeks,
     /// and nil the current item before clearing the queue.
     private func silenceAndClearPlayerQueue(reason: String) {
+        // During overlap handoff the outgoing track lives on `fadingPlayer` —
+        // only tear it down for explicit stops, not the incoming rebuild.
+        if !overlapHandoffInProgress {
+            endOverlapCrossfade()
+        }
         playbackGeneration += 1
         itemReadyGeneration += 1
         itemReadyCancellable?.cancel()
@@ -825,10 +849,7 @@ final class PlayerEngine: ObservableObject {
         #endif
         silenceAndClearPlayerQueue(reason: "shutdown")
         restorePlayerOutputVolume()
-        if let timeObserver {
-            player.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
+        unbindPlayerInstanceObservers()
         cancellables.removeAll()
         nowPlaying.update(song: nil, elapsed: 0, duration: 0, isPlaying: false)
     }
@@ -1063,6 +1084,7 @@ final class PlayerEngine: ObservableObject {
     func pause() {
         setPlaybackIntent(false)
         resumeAfterInterruption = false
+        endOverlapCrossfade()
         #if os(tvOS)
         tvAudio.pause()
         #endif
@@ -1136,6 +1158,7 @@ final class PlayerEngine: ObservableObject {
 
     func next() {
         let keepPlaying = wantsToPlay
+        endOverlapCrossfade()
         // Rapid Next while tearing down AVPlayer crashed — coalesce into one jump.
         if isHandlingTrackEnd || isRebuilding || rebuildDepth > 0 || itemReadyCancellable != nil {
             pendingNextCount += 1
@@ -1251,6 +1274,7 @@ final class PlayerEngine: ObservableObject {
 
     func previous(preferPreviousTrack: Bool = false) {
         let keepPlaying = wantsToPlay
+        endOverlapCrossfade()
         // Hardware / lock-screen previous: restart if we're >3s into the track.
         if !preferPreviousTrack && elapsed > 3 {
             seek(to: 0)
@@ -1273,6 +1297,7 @@ final class PlayerEngine: ObservableObject {
     /// drain / auto-skip (those would land on a different song than the cover).
     func advanceFromArtSwipe(goingNext: Bool) {
         let keepPlaying = wantsToPlay
+        endOverlapCrossfade()
         // Same coalesce as `next()` — never nest removeAllItems / replace while
         // a rebuild is already tearing the queue down (dual-audio on BT).
         if isHandlingTrackEnd || isRebuilding || rebuildDepth > 0 {
@@ -1721,6 +1746,8 @@ final class PlayerEngine: ObservableObject {
             return
         }
         #endif
+        // Seeking abandons an in-flight overlap blend.
+        endOverlapCrossfade()
         guard let item = player.currentItem else {
             setPlayhead(elapsed: max(0, time))
             pushNowPlayingInfo()
@@ -2772,133 +2799,7 @@ final class PlayerEngine: ObservableObject {
     // MARK: - Player observation
 
     private func observePlayer() {
-        player.publisher(for: \.currentItem)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] item in
-                self?.handleCurrentItemChange(item)
-            }
-            .store(in: &cancellables)
-
-        player.publisher(for: \.timeControlStatus)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] status in
-                guard let self else { return }
-                switch status {
-                case .playing:
-                    // Don't flip intent from coordinator/route blips — only
-                    // reflect UI when we already wanted to play (or remote Play
-                    // already set wantsToPlay). Surprise .playing must not
-                    // un-pause the user.
-                    if self.wantsToPlay, !self.isPlaying {
-                        self.isPlaying = true
-                    }
-                    #if !os(tvOS)
-                    // Playhead progress is the health signal — not keepUp, which
-                    // flickers false constantly on HTTP streams and caused 1s
-                    // play→rebuild thrash when we cleared/armed on keepUp alone.
-                    // Do NOT clear stallStartedAt on barren .playing flickers —
-                    // waiting↔playing thrash was resetting the 2.5s stall clock
-                    // forever so recovery never armed.
-                    if self.wantsToPlay, self.playheadRecentlyAdvanced(within: 1.5) {
-                        self.clearStallRecoveryState(resetForcedResilient: false)
-                    }
-                    #endif
-                case .waitingToPlayAtSpecifiedRate:
-                    // Buffering — keep the button on the sticky intent.
-                    if self.isPlaying != self.wantsToPlay {
-                        self.isPlaying = self.wantsToPlay
-                    }
-                    #if !os(tvOS)
-                    // Brief waits after a seek/underrun are normal. Only arm
-                    // recovery when the playhead has actually stopped.
-                    if self.wantsToPlay,
-                       !self.isInRecoveryQuietPeriod,
-                       !self.playheadRecentlyAdvanced(within: 1.25) {
-                        if self.stallStartedAt == nil {
-                            self.stallStartedAt = Date()
-                            self.stallSoftSeekCount = 0
-                            DromeDiagnostics.logPlayer("stall begin \(self.diagnosticStateLine())")
-                        }
-                        self.scheduleStallRecovery(reason: "waiting")
-                    }
-                    #endif
-                case .paused:
-                    #if !os(tvOS)
-                    if !self.isRebuilding, !self.wantsToPlay {
-                        self.clearStallRecoveryState(resetForcedResilient: false)
-                    }
-                    #endif
-                    if self.isRebuilding || self.wantsToPlay {
-                        // Transient pause during skip/rebuild — do not flip UI.
-                        if self.isPlaying != self.wantsToPlay {
-                            self.isPlaying = self.wantsToPlay
-                        }
-                        #if !os(tvOS)
-                        // Sticky play intent with a paused AVPlayer is the
-                        // "isn't playing at all" dead state — re-kick soon.
-                        // Skip while a local file is still opening (precise FLAC
-                        // probes used to trip this and rebuild mid-start).
-                        if !self.isRebuilding, !self.isInRecoveryQuietPeriod {
-                            let loadingLocal: Bool = {
-                                guard let item = self.player.currentItem,
-                                      let url = (item.asset as? AVURLAsset)?.url,
-                                      url.isFileURL else { return false }
-                                return item.status == .unknown
-                            }()
-                            if !loadingLocal {
-                                self.scheduleStallRecovery(reason: "paused-wanting", force: true)
-                            }
-                        }
-                        #endif
-                    } else if self.isPlaying {
-                        self.isPlaying = false
-                    }
-                @unknown default:
-                    break
-                }
-                self.pushNowPlayingInfo()
-            }
-            .store(in: &cancellables)
-
-        // Publish playhead ~2 Hz for UI; karaoke uses accurateElapsed() instead.
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
-            queue: .main
-        ) { [weak self] time in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isRebuilding else { return }
-                #if os(tvOS)
-                if self.tvUsingAudioPlayer { return }
-                #endif
-                guard self.seekEpoch == self.appliedSeekEpoch else { return }
-                let seconds = time.seconds
-                guard seconds.isFinite, seconds >= 0 else { return }
-                // While paused, ignore non-zero AVPlayer times right after a skip —
-                // prefetched items often report a stale playhead until seek settles.
-                if !self.wantsToPlay, seconds > 0.35, self.elapsed < 0.35 {
-                    return
-                }
-                #if !os(tvOS)
-                // Health checks must run even when the playhead is stuck — the
-                // UI throttle below used to skip them, hiding real stalls while
-                // false keepUp flickers during healthy play still fired recovery.
-                self.notePlayheadProgress(seconds)
-                self.checkPlaybackHealth()
-                #endif
-                // Skip tiny updates to cut SwiftUI churn while audio stays smooth.
-                if abs(seconds - self.lastPublishedElapsed) < 0.2,
-                   abs(seconds - self.elapsed) < 0.2 {
-                    return
-                }
-                self.lastPublishedElapsed = seconds
-                let itemDuration = self.player.currentItem?.duration.seconds
-                let reported = (itemDuration?.isFinite == true && (itemDuration ?? 0) > 0)
-                    ? itemDuration : nil
-                self.setPlayhead(elapsed: seconds, duration: reported)
-                self.refreshBufferProgress()
-                self.applyMixTransitionFadeIfNeeded(elapsed: seconds)
-            }
-        }
+        bindPlayerInstanceObservers()
 
         #if os(tvOS)
         Timer.publish(every: 0.25, on: .main, in: .common)
@@ -3067,23 +2968,175 @@ final class PlayerEngine: ObservableObject {
         broadcastSharePlayIfNeeded()
     }
 
-    /// ReplayGain → AVQueuePlayer.volume. EQ is applied in the PCM tap, not here.
+    // MARK: - Player instance observers (rebound on overlap swap)
+
+    /// Bind KVO + periodic time observer to the current `player`. Cleared and
+    /// re-installed when overlap crossfade swaps in a fresh AVQueuePlayer.
+    private func bindPlayerInstanceObservers() {
+        unbindPlayerInstanceObservers()
+
+        player.publisher(for: \.currentItem)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] item in
+                self?.handleCurrentItemChange(item)
+            }
+            .store(in: &playerInstanceCancellables)
+
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                switch status {
+                case .playing:
+                    // Don't flip intent from coordinator/route blips — only
+                    // reflect UI when we already wanted to play (or remote Play
+                    // already set wantsToPlay). Surprise .playing must not
+                    // un-pause the user.
+                    if self.wantsToPlay, !self.isPlaying {
+                        self.isPlaying = true
+                    }
+                    #if !os(tvOS)
+                    // Playhead progress is the health signal — not keepUp, which
+                    // flickers false constantly on HTTP streams and caused 1s
+                    // play→rebuild thrash when we cleared/armed on keepUp alone.
+                    // Do NOT clear stallStartedAt on barren .playing flickers —
+                    // waiting↔playing thrash was resetting the 2.5s stall clock
+                    // forever so recovery never armed.
+                    if self.wantsToPlay, self.playheadRecentlyAdvanced(within: 1.5) {
+                        self.clearStallRecoveryState(resetForcedResilient: false)
+                    }
+                    #endif
+                case .waitingToPlayAtSpecifiedRate:
+                    // Buffering — keep the button on the sticky intent.
+                    if self.isPlaying != self.wantsToPlay {
+                        self.isPlaying = self.wantsToPlay
+                    }
+                    #if !os(tvOS)
+                    // Brief waits after a seek/underrun are normal. Only arm
+                    // recovery when the playhead has actually stopped.
+                    if self.wantsToPlay,
+                       !self.isInRecoveryQuietPeriod,
+                       !self.playheadRecentlyAdvanced(within: 1.25) {
+                        if self.stallStartedAt == nil {
+                            self.stallStartedAt = Date()
+                            self.stallSoftSeekCount = 0
+                            DromeDiagnostics.logPlayer("stall begin \(self.diagnosticStateLine())")
+                        }
+                        self.scheduleStallRecovery(reason: "waiting")
+                    }
+                    #endif
+                case .paused:
+                    #if !os(tvOS)
+                    if !self.isRebuilding, !self.wantsToPlay {
+                        self.clearStallRecoveryState(resetForcedResilient: false)
+                    }
+                    #endif
+                    if self.isRebuilding || self.wantsToPlay {
+                        // Transient pause during skip/rebuild — do not flip UI.
+                        if self.isPlaying != self.wantsToPlay {
+                            self.isPlaying = self.wantsToPlay
+                        }
+                        #if !os(tvOS)
+                        // Sticky play intent with a paused AVPlayer is the
+                        // "isn't playing at all" dead state — re-kick soon.
+                        // Skip while a local file is still opening (precise FLAC
+                        // probes used to trip this and rebuild mid-start).
+                        if !self.isRebuilding, !self.isInRecoveryQuietPeriod {
+                            let loadingLocal: Bool = {
+                                guard let item = self.player.currentItem,
+                                      let url = (item.asset as? AVURLAsset)?.url,
+                                      url.isFileURL else { return false }
+                                return item.status == .unknown
+                            }()
+                            if !loadingLocal {
+                                self.scheduleStallRecovery(reason: "paused-wanting", force: true)
+                            }
+                        }
+                        #endif
+                    } else if self.isPlaying {
+                        self.isPlaying = false
+                    }
+                @unknown default:
+                    break
+                }
+                self.pushNowPlayingInfo()
+            }
+            .store(in: &playerInstanceCancellables)
+
+        // ~4 Hz for mix handoff checks; UI still throttles published elapsed below.
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isRebuilding else { return }
+                #if os(tvOS)
+                if self.tvUsingAudioPlayer { return }
+                #endif
+                guard self.seekEpoch == self.appliedSeekEpoch else { return }
+                let seconds = time.seconds
+                guard seconds.isFinite, seconds >= 0 else { return }
+                // While paused, ignore non-zero AVPlayer times right after a skip —
+                // prefetched items often report a stale playhead until seek settles.
+                if !self.wantsToPlay, seconds > 0.35, self.elapsed < 0.35 {
+                    return
+                }
+                #if !os(tvOS)
+                // Health checks must run even when the playhead is stuck — the
+                // UI throttle below used to skip them, hiding real stalls while
+                // false keepUp flickers during healthy play still fired recovery.
+                self.notePlayheadProgress(seconds)
+                self.checkPlaybackHealth()
+                #endif
+                // Mix fade / overlap handoff must track playhead even when UI is throttled.
+                self.applyMixTransitionFadeIfNeeded(elapsed: seconds)
+                // Skip tiny updates to cut SwiftUI churn while audio stays smooth.
+                if abs(seconds - self.lastPublishedElapsed) < 0.2,
+                   abs(seconds - self.elapsed) < 0.2 {
+                    return
+                }
+                self.lastPublishedElapsed = seconds
+                let itemDuration = self.player.currentItem?.duration.seconds
+                let reported = (itemDuration?.isFinite == true && (itemDuration ?? 0) > 0)
+                    ? itemDuration : nil
+                self.setPlayhead(elapsed: seconds, duration: reported)
+                self.refreshBufferProgress()
+            }
+        }
+    }
+
+    private func unbindPlayerInstanceObservers() {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        playerInstanceCancellables.removeAll()
+    }
+
+    /// ReplayGain → AVQueuePlayer.volume × fadeInGain. EQ is in the PCM tap.
     private func applyAudioFXVolume(animated: Bool = false) {
-        let target = min(1.0, AudioFXController.shared.volume(for: current?.song))
+        let base = min(1.0, AudioFXController.shared.volume(for: current?.song))
+        let target = base * fadeInGain
         volumeFadeGeneration &+= 1
         let fadeID = volumeFadeGeneration
         let seconds = AudioFXPreferences.resolvedCrossfadeSeconds(for: current?.song)
-        if animated, seconds > 0 {
-            // Soft rise from ~half level — not near-silence (0.05 felt like cutouts).
-            let start = max(0.45, min(player.volume, target) * 0.7)
+        let mode = AudioFXPreferences.mixTransitionMode
+        // Overlap crossfade owns the bloom via fadeInGain — skip the post-cut ramp.
+        if animated, fadingPlayer == nil, seconds > 0, mode != .off, fadeInGain >= 0.999 {
+            // Fallback bloom when dual-player handoff could not run (SharePlay, etc.).
+            let start = max(0.12, min(player.volume, target) * 0.28)
             player.volume = start
-            let steps = max(6, seconds * 10)
+            let steps = max(24, seconds * 20)
             let stepDuration = Double(seconds) / Double(steps)
             for i in 1...steps {
                 DispatchQueue.main.asyncAfter(deadline: .now() + stepDuration * Double(i)) { [weak self] in
                     guard let self, self.volumeFadeGeneration == fadeID else { return }
-                    let t = Float(i) / Float(steps)
-                    self.player.volume = start + (target - start) * t
+                    let progress = Float(i) / Float(steps)
+                    let curve = mode == .beatAligned
+                        ? MixTransition.equalPowerIn(progress: progress)
+                        : MixTransition.softIn(progress: progress)
+                    let level = self.fadeInGain * (start + (base - start) * curve)
+                    self.player.volume = level
                 }
             }
         } else if abs(player.volume - target) > 0.001 {
@@ -3093,25 +3146,131 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    /// Soft / beat-aligned mix: fade the outgoing track down before it ends so
-    /// the next track's fade-in overlaps perceptually (AVQueuePlayer can't dual-play).
+    /// Soft / beat-aligned mix: prefer true dual-player overlap (Aura-style);
+    /// fall back to a single-stream fade-out when overlap cannot run.
     private func applyMixTransitionFadeIfNeeded(elapsed: TimeInterval) {
+        guard fadingPlayer == nil, !overlapHandoffInProgress else { return }
         guard wantsToPlay, let song = current?.song else { return }
-        let seconds = AudioFXPreferences.resolvedCrossfadeSeconds(for: song)
-        guard seconds > 0 else { return }
+        let mode = AudioFXPreferences.mixTransitionMode
+        guard mode != .off else { return }
         let total = duration > 1 ? duration : TimeInterval(song.duration ?? 0)
-        guard total > Double(seconds) + 2 else { return }
+        let fadeSeconds = AudioFXPreferences.resolvedFadeOutSeconds(
+            for: song, trackDuration: total)
+        guard fadeSeconds > 0, total > fadeSeconds + 2 else { return }
         let remaining = total - elapsed
-        guard remaining > 0, remaining <= Double(seconds) else { return }
+        guard remaining > 0, remaining <= fadeSeconds else { return }
 
-        let nextSong = peekUpcoming(limit: 1).first?.song
-        if shouldKeepGapless(from: song, to: nextSong) { return }
+        let nextItem = peekUpcoming(limit: 1).first
+        if shouldKeepGapless(from: song, to: nextItem?.song) { return }
 
+        if canBeginOverlapCrossfade(remaining: remaining, total: total) {
+            beginOverlapCrossfade(fadeLength: remaining, mode: mode)
+            return
+        }
+
+        // Fallback: single-stream fade-out (SharePlay / no next / tv audio path).
         let target = min(1.0, AudioFXController.shared.volume(for: song))
-        let t = Float(remaining / Double(seconds))
-        let faded = max(0.05, target * t)
-        if abs(player.volume - faded) > 0.02 {
+        let progress = Float(1 - (remaining / fadeSeconds))
+        let curve = mode == .beatAligned
+            ? MixTransition.equalPowerOut(progress: progress)
+            : MixTransition.softOut(progress: progress)
+        let faded = max(0.02, target * curve)
+        if abs(player.volume - faded) > 0.012 {
             player.volume = faded
+        }
+    }
+
+    /// Whether we can hand the outgoing track to a side player and start the next.
+    private func canBeginOverlapCrossfade(remaining: TimeInterval, total: TimeInterval) -> Bool {
+        #if os(tvOS)
+        if tvUsingAudioPlayer { return false }
+        #endif
+        guard fadingPlayer == nil, !overlapHandoffInProgress else { return false }
+        guard !sharePlayActive else { return false }
+        guard !isRebuilding, rebuildDepth == 0, !isHandlingTrackEnd else { return false }
+        guard seekEpoch == appliedSeekEpoch else { return false }
+        guard wantsToPlay, isPlaying else { return false }
+        guard total > remaining * 2 else { return false }
+        guard peekUpcoming(limit: 1).first != nil else { return false }
+        return true
+    }
+
+    /// Aura-style dual-player handoff: outgoing keeps playing on `fadingPlayer`
+    /// while a new main AVQueuePlayer starts the next track fading in.
+    /// Adapted from Aura `AudioPlayer.crossfadeIfDue` (GPL-3.0) — see NOTICE.
+    private func beginOverlapCrossfade(
+        fadeLength: TimeInterval,
+        mode: AudioFXPreferences.MixTransitionMode
+    ) {
+        guard let next = peekUpcoming(limit: 1).first else { return }
+        guard fadingPlayer == nil, !overlapHandoffInProgress else { return }
+
+        let length = max(1, fadeLength)
+        let outgoing = player
+        let outgoingLevel = outgoing.volume
+        DromeDiagnostics.logPlayer(
+            "overlap crossfade → «\(next.song.title)» length=\(String(format: "%.1f", length))s")
+
+        overlapHandoffInProgress = true
+        volumeFadeGeneration &+= 1
+
+        // Detach observers from the outgoing player so its end does not advance again.
+        unbindPlayerInstanceObservers()
+
+        let incoming = AVQueuePlayer()
+        configurePlayerInstance(incoming)
+        player = incoming
+        bindPlayerInstanceObservers()
+
+        fadeInGain = 0
+        applyAudioFXVolume()
+
+        if let current {
+            history.append(current)
+            scrobbleSubmission(current.song)
+        }
+        consumeFromQueues(next)
+        fadingPlayer = outgoing
+
+        setCurrent(next, startPlaying: true)
+        overlapHandoffInProgress = false
+
+        let beatAligned = mode == .beatAligned
+        crossfadeTask = Task { @MainActor [weak self] in
+            let steps = max(1, Int(length * 20))
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled else { return }
+                let t = Float(step) / Float(steps)
+                let outCurve = beatAligned
+                    ? MixTransition.equalPowerOut(progress: t)
+                    : MixTransition.softOut(progress: t)
+                let inCurve = beatAligned
+                    ? MixTransition.equalPowerIn(progress: t)
+                    : MixTransition.softIn(progress: t)
+                outgoing.volume = outgoingLevel * outCurve
+                self.fadeInGain = inCurve
+                self.applyAudioFXVolume()
+            }
+            self?.endOverlapCrossfade()
+        }
+    }
+
+    /// Stops the outgoing fade player and restores full incoming gain.
+    private func endOverlapCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        if let fading = fadingPlayer {
+            fading.pause()
+            fading.replaceCurrentItem(with: nil)
+            if let queue = fading as? AVQueuePlayer {
+                queue.removeAllItems()
+            }
+        }
+        fadingPlayer = nil
+        if fadeInGain != 1 {
+            fadeInGain = 1
+            applyAudioFXVolume()
         }
     }
 

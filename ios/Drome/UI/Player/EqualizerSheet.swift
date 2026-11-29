@@ -436,7 +436,7 @@ struct EqualizerSheet: View {
                 }
             }
 
-            Text("Same-album stays gapless. Soft/beat-aligned mix fades between unrelated tracks. Flat turns EQ off.")
+            Text("Same-album stays gapless. Soft and beat-aligned overlap two players; beat-aligned also snaps length to an energy-estimated beat grid. Flat turns EQ off.")
                 .font(.caption2)
                 .foregroundStyle(DromeTheme.muted)
         }

@@ -43,6 +43,6 @@ Without a wishlist companion URL, Drome is streaming-only:
 
 1. **Watch standalone audio** — Subsonic client + AVPlayer on watchOS, Wi‑Fi/LTE stream, WatchConnectivity file transfer for a small download cache.
 2. **Chromecast** — Only if/when Google Cast SPM + receiver registration is worth the dependency vs AirPlay/Connect.
-3. **True dual-player overlap crossfade** — Current mix transitions fade out before end + fade in after advance (AVQueuePlayer single stream).
+3. **True dual-player overlap crossfade** — **Done** — Soft / beat-aligned mix transitions hand the outgoing track to a side player and fade the next in on a fresh AVQueuePlayer (Aura-style).
 4. **AutoEq import** — Import published headphone curves into headphone profiles.
 5. **Animated album covers** — Play GIF/WebP cover art in Now Playing when the server provides it.

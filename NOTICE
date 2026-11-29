@@ -36,7 +36,9 @@ Adapted files include (non-exhaustive):
     (current line only redraws on the display link; other lines stay one Text;
      scroll may lead the sung line without advancing word karaoke)
   - ios/Drome/Core/Player/PlayerEngine.swift
-    (bufferProgress / isBuffering publish from Aura progress ideas)
+    (bufferProgress / isBuffering publish from Aura progress ideas;
+     dual-player overlap crossfade handoff from Aura crossfadeIfDue /
+     equal-power cos/sin volume blend — Soft/Beat timing is Drome’s)
   - ios/Drome/UI/Player/NowPlayingView.swift
     (scrubber buffer layer + load pulse + drag thumb from BufferedProgressBar)
   - ios/Drome/UI/Components/SharedViews.swift
