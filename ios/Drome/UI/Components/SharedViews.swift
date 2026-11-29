@@ -29,8 +29,8 @@ struct AlbumCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 RemoteImage(url: session?.artworkURL(id: album.coverArt ?? album.id, size: 300))
                     .aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
                 HStack(spacing: 4) {
                     Text(album.name)
                         .font(.subheadline.weight(.semibold))
@@ -167,14 +167,14 @@ struct HorizontalAlbumRail: View {
     var cardWidth: CGFloat = 148
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             if let title, !title.isEmpty {
                 Text(title)
                     .font(DromeTheme.headlineFont)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, DromeTheme.Space.screen)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
                     ForEach(albums) { album in
                         if showsReleaseMeta {
                             DiscographyAlbumCard(album: album)
@@ -185,7 +185,7 @@ struct HorizontalAlbumRail: View {
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
     }
@@ -212,7 +212,7 @@ struct DiscographyAlbumCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 RemoteImage(url: session?.artworkURL(id: album.coverArt ?? album.id, size: 300))
                     .aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
                 Text(album.name)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
@@ -236,12 +236,12 @@ struct HorizontalArtistRail: View {
     let artists: [Artist]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text(title)
                 .font(DromeTheme.headlineFont)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
+                LazyHStack(alignment: .top, spacing: DromeTheme.Space.lg) {
                     ForEach(artists) { artist in
                         // NavigationLink stacks correctly when already on an artist page
                         // (songNavigator.artistRoute would replace instead of push).
@@ -270,7 +270,7 @@ struct HorizontalArtistRail: View {
                         .hoverEffectDisabled()
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
     }
@@ -285,8 +285,8 @@ struct PlaylistCard: View {
         VStack(alignment: .leading, spacing: 8) {
             cover
                 .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
             HStack(spacing: 4) {
                 Text(playlist.name)
                     .font(.subheadline.weight(.semibold))
@@ -421,12 +421,12 @@ struct HorizontalPlaylistRail: View {
     let playlists: [Playlist]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text(title)
                 .font(DromeTheme.headlineFont)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
+                LazyHStack(spacing: DromeTheme.Space.rail) {
                     ForEach(playlists) { playlist in
                         NavigationLink {
                             PlaylistDetailView(playlistID: playlist.id, placeholder: playlist)
@@ -438,7 +438,7 @@ struct HorizontalPlaylistRail: View {
                         .hoverEffectDisabled()
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
     }
@@ -459,7 +459,7 @@ struct SectionHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DromeTheme.Space.screen)
     }
 }
 
@@ -545,13 +545,17 @@ struct ScrollableEmptyState<Content: View>: View {
 struct LibraryPlayShuffleRow: View {
     var canPlay: Bool
     var songsReady: Bool = true
+    /// Primary button title (e.g. "Start" for Nonstop).
+    var playTitle: String = "Play"
+    var playSystemImage: String = "play.fill"
+    var showsShuffle: Bool = true
     var onPlay: () -> Void
     var onShuffle: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DromeTheme.Space.md) {
             Button(action: onPlay) {
-                Label("Play", systemImage: "play.fill")
+                Label(playTitle, systemImage: playSystemImage)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .font(.subheadline.weight(.semibold))
@@ -564,26 +568,28 @@ struct LibraryPlayShuffleRow: View {
             .buttonStyle(.plain)
             .disabled(!canPlay)
 
-            Button(action: onShuffle) {
-                Group {
-                    if songsReady {
-                        Label("Shuffle", systemImage: "shuffle")
-                    } else {
-                        ProgressView()
+            if showsShuffle {
+                Button(action: onShuffle) {
+                    Group {
+                        if songsReady {
+                            Label("Shuffle", systemImage: "shuffle")
+                        } else {
+                            ProgressView()
+                        }
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(
+                        Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                    .foregroundStyle(.white)
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(
-                    Color.white.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
-                .foregroundStyle(.white)
+                .buttonStyle(.plain)
+                .disabled(!canPlay)
             }
-            .buttonStyle(.plain)
-            .disabled(!canPlay)
         }
     }
 }

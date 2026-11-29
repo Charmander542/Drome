@@ -45,34 +45,18 @@ struct DailyMixDetailView: View {
             Section {
                 header(mix)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(DromeTheme.DetailInsets.header)
 
-                HStack(spacing: 12) {
-                    Button {
-                        play(mix, shuffled: false)
-                    } label: {
-                        Label(isNonstop ? "Start" : "Play", systemImage: isNonstop ? "infinity" : "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DromeTheme.accent)
-                    .foregroundStyle(.white)
-                    .disabled(allSongs.isEmpty)
-
-                    if !isNonstop {
-                        Button {
-                            play(mix, shuffled: true)
-                        } label: {
-                            Label("Shuffle", systemImage: "shuffle")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
-                        .disabled(allSongs.isEmpty)
-                    }
-                }
+                LibraryPlayShuffleRow(
+                    canPlay: !allSongs.isEmpty,
+                    playTitle: isNonstop ? "Start" : "Play",
+                    playSystemImage: isNonstop ? "infinity" : "play.fill",
+                    showsShuffle: !isNonstop,
+                    onPlay: { play(mix, shuffled: false) },
+                    onShuffle: { play(mix, shuffled: true) }
+                )
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .listRowInsets(DromeTheme.DetailInsets.actions)
 
                 if !isNonstop {
                     Button {
@@ -123,7 +107,7 @@ struct DailyMixDetailView: View {
                         play(mix, shuffled: false, startAt: index)
                     }
                     .listRowBackground(DromeTheme.background)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(DromeTheme.DetailInsets.songRow)
                 }
 
                 if visibleSongCount < allSongs.count {
@@ -143,10 +127,11 @@ struct DailyMixDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .accessibilityIdentifier("drome.dailymix.screen")
     }
 
     private func header(_ mix: DailyMix) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: DromeTheme.Space.rail) {
             DailyMixCard(mix: mix)
                 .frame(width: 180)
                 .allowsHitTesting(false)

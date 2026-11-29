@@ -91,7 +91,7 @@ struct AlbumDetailView: View {
                                         label: album.name, kind: .album(id: album.id)))
                             }
                             .listRowBackground(DromeTheme.background)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowInsets(DromeTheme.DetailInsets.songRow)
                         }
                     } header: {
                         if let title = section.header {
@@ -187,10 +187,10 @@ struct AlbumDetailView: View {
     }
 
     private func header(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
-        VStack(spacing: 16) {
+        VStack(spacing: DromeTheme.Space.lg) {
             RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 600))
                 .frame(width: 220, height: 220)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.hero, style: .continuous))
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
 
             VStack(spacing: 6) {
@@ -245,10 +245,11 @@ struct AlbumDetailView: View {
                         albumName: album.name, artist: album.artist)
                 }
             )
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DromeTheme.Space.screen)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
+        .padding(.vertical, DromeTheme.Space.section)
+        .accessibilityIdentifier("drome.album.screen")
     }
 
     @ViewBuilder
@@ -279,7 +280,7 @@ struct AlbumDetailView: View {
         var parts: [String] = []
         if let year = album.year { parts.append(String(year)) }
         let count = album.songCount ?? album.songs.count
-        if count > 0 { parts.append("\(count) songs") }
+        if count > 0 { parts.append(Playlist.songCountLabel(count)) }
         if let duration = album.duration {
             parts.append(Formatters.longDuration(seconds: duration))
         }

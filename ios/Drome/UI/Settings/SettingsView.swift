@@ -80,13 +80,8 @@ struct SettingsView: View {
             aboutSection
             versionFooter
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(20)
-        .scrollIndicators(.hidden)
-        .scrollContentBackground(.hidden)
-        .background(Color.black)
+        .settingsListPage()
         .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
         .settingsNavChrome()
         .toolbar {
             // iOS 26 liquid glass already supplies one capsule for confirm —
@@ -429,5 +424,16 @@ extension View {
             .scrollContentBackground(.hidden)
             .background(Color.black)
             .preferredColorScheme(.dark)
+    }
+
+    /// Shared List chrome for every Settings submenu — one section rhythm,
+    /// one background, no per-page spacing drift.
+    func settingsListPage() -> some View {
+        self
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(DromeTheme.Space.section)
+            .scrollIndicators(.hidden)
+            .scrollContentBackground(.hidden)
+            .background(Color.black)
     }
 }

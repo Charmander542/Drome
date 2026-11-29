@@ -41,14 +41,9 @@ struct YearWrappedView: View {
                 topGenresSection
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollIndicators(.hidden)
-        .scrollContentBackground(.hidden)
-        .background(Color.black)
+        .settingsListPage()
         .navigationTitle("Your listening")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("drome.listening.stats")
-        .preferredColorScheme(.dark)
         .onAppear { reload() }
         .onChange(of: period) { _, _ in
             saved = false

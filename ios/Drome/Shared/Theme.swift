@@ -39,9 +39,17 @@ enum DromeTheme {
         static let xs: CGFloat = 4
         static let sm: CGFloat = 8
         static let md: CGFloat = 12
+        /// Gap between cards in a horizontal rail (Home / Podcasts).
+        static let rail: CGFloat = 14
         static let lg: CGFloat = 16
+        /// Vertical rhythm between Settings list sections / hub blocks.
+        static let section: CGFloat = 20
+        /// Vertical rhythm between Home scroll sections.
+        static let stack: CGFloat = 22
         static let xl: CGFloat = 24
         static let xxl: CGFloat = 32
+        /// Standard screen / rail edge inset.
+        static let screen: CGFloat = 16
     }
 
     enum Radius {
@@ -49,7 +57,22 @@ enum DromeTheme {
         static let md: CGFloat = 12
         static let lg: CGFloat = 18
         static let xl: CGFloat = 22
+        /// Large album / playlist hero covers on detail pages.
+        static let hero: CGFloat = 10
         static let pill: CGFloat = 999
+    }
+
+    /// Shared List insets for song rows on album / playlist / mix detail.
+    enum DetailInsets {
+        static let songRow = EdgeInsets(
+            top: Space.sm, leading: Space.screen,
+            bottom: Space.sm, trailing: Space.screen)
+        static let header = EdgeInsets(
+            top: Space.md, leading: Space.screen,
+            bottom: Space.sm, trailing: Space.screen)
+        static let actions = EdgeInsets(
+            top: Space.sm, leading: Space.screen,
+            bottom: Space.sm, trailing: Space.screen)
     }
 
     // MARK: - Motion

@@ -100,19 +100,19 @@ struct PodcastsView: View {
     // MARK: - Starred
 
     private func starredSection(_ episodes: [PodcastStore.StarredEpisode]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text("Starred")
-                .font(.headline)
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
+                .font(DromeTheme.headlineFont)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: DromeTheme.Space.rail) {
                     ForEach(episodes) { item in
                         starredCard(item)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
     }
@@ -131,7 +131,7 @@ struct PodcastsView: View {
                         placeholderSymbol: "headphones",
                         holdImageWhileLoading: true)
                         .frame(width: 148, height: 148)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
 
                     Image(systemName: "star.fill")
                         .font(.caption.weight(.bold))
@@ -168,19 +168,19 @@ struct PodcastsView: View {
     // MARK: - In Progress
 
     private func inProgressSection(_ episodes: [PodcastStore.InProgressEpisode]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text("In Progress")
-                .font(.headline)
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
+                .font(DromeTheme.headlineFont)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(spacing: DromeTheme.Space.rail) {
                     ForEach(episodes) { item in
                         inProgressCard(item)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
     }
@@ -200,7 +200,7 @@ struct PodcastsView: View {
                         placeholderSymbol: "headphones",
                         holdImageWhileLoading: true)
                         .frame(width: 148, height: 148)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
 
                     Circle()
                         .fill(.ultraThinMaterial)
@@ -250,18 +250,18 @@ struct PodcastsView: View {
     // MARK: - Subscriptions
 
     private var subscriptionsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text("Your Shows")
-                .font(.headline)
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
+                .font(DromeTheme.headlineFont)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
 
             LazyVGrid(
                 columns: [
-                    GridItem(.flexible(), spacing: 16),
-                    GridItem(.flexible(), spacing: 16),
+                    GridItem(.flexible(), spacing: DromeTheme.Space.lg),
+                    GridItem(.flexible(), spacing: DromeTheme.Space.lg),
                 ],
-                spacing: 16
+                spacing: DromeTheme.Space.lg
             ) {
                 ForEach(podcastManager.subscribedShows) { show in
                     NavigationLink {
@@ -274,8 +274,8 @@ struct PodcastsView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .padding(.horizontal, DromeTheme.Space.screen)
+            .padding(.bottom, DromeTheme.Space.lg)
         }
     }
 
@@ -286,7 +286,7 @@ struct PodcastsView: View {
                 placeholderSymbol: "headphones",
                 holdImageWhileLoading: true)
                 .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
 
             Text(show.title)
                 .font(.subheadline.weight(.semibold))

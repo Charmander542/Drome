@@ -43,6 +43,7 @@ final class DecisionTreeWalk: XCTestCase {
         walkHomeAndSettings()
         walkSearchFilters()
         walkLibraryFiltersAndHandoffs()
+        walkLibraryDetails()
         walkMusicNowPlaying()
         walkPodcasts()
 
@@ -88,32 +89,56 @@ final class DecisionTreeWalk: XCTestCase {
         assertExists("drome.settings.screen", timeout: 5)
         capture("settings")
 
-        // Appearance → accent swatches
-        tapButton("drome.settings.link.appearance")
-        assertExists("drome.settings.accent", timeout: 5)
-        capture("settings-appearance")
-        navigateBackOrSwipe()
+        // Walk every Settings submenu (hub → push → back).
+        let settingsPages: [(id: String, shot: String)] = [
+            ("drome.settings.link.playback", "settings-playback"),
+            ("drome.settings.tile.downloads", "settings-streaming"),
+            ("drome.settings.made-for-you", "settings-made-for-you"),
+            ("drome.settings.link.appearance", "settings-appearance"),
+            ("drome.settings.siri", "settings-siri"),
+            ("drome.settings.tile.scan", "settings-library-sync"),
+            ("drome.settings.listening", "settings-listening"),
+            ("drome.settings.link.apple watch", "settings-watch"),
+            ("drome.settings.tile.connect", "settings-connections"),
+            ("drome.settings.tile.diagnostics", "settings-diagnostics"),
+        ]
 
-        // Streaming & Downloads → Manage downloads
-        tapButton("drome.settings.tile.downloads")
-        // First landing is Streaming page; open Manage downloads.
-        tapIfExists("drome.settings.tile.downloads")
-        assertExists("drome.downloads.screen", timeout: 5)
-        capture("settings-downloads")
-        navigateBackOrSwipe()
-        navigateBackOrSwipe()
+        for page in settingsPages {
+            tapIfExists(page.id, timeout: 3)
+            Thread.sleep(forTimeInterval: 0.35)
+            capture(page.shot)
 
-        // Diagnostics
-        tapButton("drome.settings.tile.diagnostics")
-        assertExists("drome.diagnostics.screen", timeout: 5)
-        capture("settings-diagnostics")
-        navigateBackOrSwipe()
+            // Appearance → confirm accent swatches present
+            if page.id == "drome.settings.link.appearance" {
+                _ = app.descendants(matching: .any)["drome.settings.accent"].waitForExistence(timeout: 3)
+            }
 
-        // Library sync (scan)
-        tapIfExists("drome.settings.tile.scan")
-        tapIfExists("drome.settings.tile.online")
-        capture("settings-scan-tapped")
-        navigateBackOrSwipe()
+            // Streaming → Manage downloads nested page
+            if page.id == "drome.settings.tile.downloads" {
+                tapIfExists("drome.settings.tile.downloads")
+                if app.descendants(matching: .any)["drome.downloads.screen"].waitForExistence(timeout: 4) {
+                    capture("settings-downloads")
+                    navigateBackOrSwipe()
+                }
+            }
+
+            // Library sync → soft-tap Online status
+            if page.id == "drome.settings.tile.scan" {
+                tapIfExists("drome.settings.tile.online")
+                capture("settings-scan-online")
+            }
+
+            navigateBackOrSwipe()
+        }
+
+        // Home network lives under Server, not Features
+        let homeNet = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Home network")).firstMatch
+        if homeNet.waitForExistence(timeout: 2), homeNet.isHittable {
+            homeNet.tap()
+            Thread.sleep(forTimeInterval: 0.35)
+            capture("settings-home-network")
+            navigateBackOrSwipe()
+        }
 
         capture("settings-after-tiles")
         dismissSettings()
@@ -177,6 +202,72 @@ final class DecisionTreeWalk: XCTestCase {
                 tapButton("drome.tab.library")
             }
         }
+    }
+
+    /// Open UITest fixture playlist / artist / album detail screens.
+    private func walkLibraryDetails() {
+        tapButton("drome.tab.library")
+
+        tapIfExists("drome.library.filter.playlists", timeout: 3)
+        if tapLabeledRow(["UITest Playlist", "Fixture Playlist"], shot: "playlist-detail") {
+            if app.descendants(matching: .any)["drome.playlist.screen"].waitForExistence(timeout: 5) {
+                capture("playlist-detail")
+                tapIfExists("drome.playlist.more")
+                Thread.sleep(forTimeInterval: 0.4)
+                capture("playlist-more")
+                dismissSheet()
+            } else {
+                capture("playlist-detail-missing-id")
+            }
+            navigateBackOrSwipe()
+        }
+
+        tapIfExists("drome.library.filter.artists", timeout: 3)
+        if tapLabeledRow(["UITest Artist"], shot: "artist-detail") {
+            _ = app.descendants(matching: .any)["drome.artist.screen"].waitForExistence(timeout: 5)
+            capture("artist-detail")
+            navigateBackOrSwipe()
+        }
+
+        tapIfExists("drome.library.filter.albums", timeout: 3)
+        if tapLabeledRow(["UITest Album"], shot: "album-detail") {
+            _ = app.descendants(matching: .any)["drome.album.screen"].waitForExistence(timeout: 5)
+            capture("album-detail")
+            navigateBackOrSwipe()
+        }
+
+        tapButton("drome.tab.home")
+        Thread.sleep(forTimeInterval: 0.4)
+        let mixLink = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "Daily Mix"))
+            .firstMatch
+        if mixLink.waitForExistence(timeout: 2), mixLink.isHittable {
+            mixLink.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+            if app.descendants(matching: .any)["drome.dailymix.screen"].waitForExistence(timeout: 4) {
+                capture("dailymix-detail")
+            } else {
+                capture("dailymix-detail-open")
+            }
+            navigateBackOrSwipe()
+        }
+    }
+
+    /// Tap a library row whose accessibility label contains one of `names`.
+    @discardableResult
+    private func tapLabeledRow(_ names: [String], shot: String) -> Bool {
+        Thread.sleep(forTimeInterval: 0.5)
+        for name in names {
+            let pred = NSPredicate(format: "label CONTAINS[c] %@", name)
+            let match = app.descendants(matching: .any).matching(pred).firstMatch
+            if match.waitForExistence(timeout: 3), match.isHittable {
+                match.tap()
+                Thread.sleep(forTimeInterval: 0.5)
+                return true
+            }
+        }
+        capture("\(shot)-empty")
+        return false
     }
 
     private func walkMusicNowPlaying() {

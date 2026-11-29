@@ -52,10 +52,8 @@ struct TVPairingView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .scrollContentBackground(.hidden)
-        .background(DromeTheme.background)
+        .settingsListPage()
         .navigationTitle("Send to Apple TV")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") { dismiss() }

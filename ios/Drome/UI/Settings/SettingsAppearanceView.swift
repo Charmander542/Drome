@@ -19,10 +19,7 @@ struct SettingsAppearanceView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Appearance")
-        .navigationBarTitleDisplayMode(.large)
     }
 }

@@ -77,11 +77,8 @@ struct SettingsConnectionsView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Connections")
-        .navigationBarTitleDisplayMode(.large)
         .onAppear {
             wishlistURLText = session.account.wishlistURL?.absoluteString ?? ""
         }

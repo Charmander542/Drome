@@ -9,7 +9,7 @@ struct DailyMixRail: View {
     var onRetry: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(DromeTheme.headlineFont)
@@ -17,9 +17,9 @@ struct DailyMixRail: View {
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DromeTheme.Space.screen)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
                     if mixes.isEmpty && isLoading {
                         ForEach(0..<4, id: \.self) { _ in
                             DailyMixPlaceholder()
@@ -48,7 +48,7 @@ struct DailyMixRail: View {
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
     }

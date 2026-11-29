@@ -69,11 +69,8 @@ struct DiagnosticsView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .scrollIndicators(.hidden)
-        .scrollContentBackground(.hidden)
-        .background(DromeTheme.background)
+        .settingsListPage()
         .navigationTitle("Diagnostics")
-        .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("drome.diagnostics.screen")
         .onAppear { reload() }
         .alert("\(copiedKind) copied", isPresented: $showCopied) {
@@ -83,7 +80,6 @@ struct DiagnosticsView: View {
                  ? "Paste the whole block into Cursor."
                  : "Raw event log is on the clipboard.")
         }
-        .preferredColorScheme(.dark)
     }
 
     private func reload() {

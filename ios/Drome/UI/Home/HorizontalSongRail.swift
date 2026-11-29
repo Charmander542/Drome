@@ -12,18 +12,18 @@ struct HorizontalSongRail: View {
     @State private var showReplaceQueueConfirm = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text(title)
                 .font(DromeTheme.headlineFont)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
                     ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                         songCard(song, index: index)
                             .frame(width: 148, alignment: .topLeading)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
         .confirmReplaceUserQueue(

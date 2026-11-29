@@ -28,7 +28,7 @@ struct HomeView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: DromeTheme.Space.stack) {
                     Color.clear.frame(height: 0).id("home-top")
 
                     // Compact brand — Vibe Tuner is the hero immediately under it.
@@ -174,7 +174,7 @@ struct HomeView: View {
             Color.clear
                 .frame(width: 48, height: 48)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DromeTheme.Space.screen)
         .padding(.top, 0)
         .padding(.bottom, 2)
     }
@@ -360,15 +360,15 @@ struct HomeRailPlaceholder: View {
     let title: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
             Text(title)
                 .font(DromeTheme.headlineFont)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
                     ForEach(0..<4, id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous)
                                 .fill(DromeTheme.elevated2)
                                 .aspectRatio(1, contentMode: .fit)
                             RoundedRectangle(cornerRadius: 3)
@@ -382,7 +382,7 @@ struct HomeRailPlaceholder: View {
                         .redacted(reason: .placeholder)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
         .accessibilityHidden(true)

@@ -89,8 +89,8 @@ enum AudioFXPreferences {
         var detail: String {
             switch self {
             case .off: return "Gapless only (same album always gapless)"
-            case .soft: return "Volume ramp between unrelated tracks"
-            case .beatAligned: return "Snap crossfade length to an estimated beat grid"
+            case .soft: return "True dual-player overlap with a soft equal-power bloom"
+            case .beatAligned: return "Dual-player overlap; length snapped to an energy-estimated beat grid"
             }
         }
     }
@@ -121,25 +121,98 @@ enum AudioFXPreferences {
         var seconds = crossfadeSeconds
         if seconds <= 0 { seconds = 6 }
         if mode == .beatAligned {
-            seconds = beatAlignedSeconds(base: seconds, song: song)
+            seconds = MixTransition.beatAlignedSeconds(base: seconds, song: song)
         }
         return max(3, min(12, seconds))
     }
 
-    /// Assume ~120 BPM (0.5s/beat) unless duration implies a different energy.
-    private static func beatAlignedSeconds(base: Int, song: Song?) -> Int {
-        let beat: Double
-        if let duration = song?.duration, duration > 0 {
-            // Prefer ~0.5s beats; nudge with track length so short radio edits
-            // don't get a sluggish 12s wash.
-            beat = duration < 150 ? 0.45 : 0.5
-        } else {
-            beat = 0.5
-        }
-        let beats = max(4, Int((Double(base) / beat).rounded()))
-        let snapped = Int((Double(beats) * beat).rounded())
-        return max(3, min(12, snapped))
+    /// Fade window for the outgoing track — may differ slightly from
+    /// `resolvedCrossfadeSeconds` so beat-aligned mode starts on a beat.
+    static func resolvedFadeOutSeconds(for song: Song?, trackDuration: TimeInterval) -> Double {
+        let mode = mixTransitionMode
+        guard mode != .off else { return 0 }
+        let base = Double(resolvedCrossfadeSeconds(for: song))
+        guard mode == .beatAligned else { return base }
+        return MixTransition.beatAlignedFadeOutSeconds(
+            base: base,
+            song: song,
+            trackDuration: trackDuration)
     }
+}
+
+/// Volume curves + beat grid helpers for soft / beat-aligned mix transitions.
+enum MixTransition {
+    /// Estimated BPM from library energy (no real BPM tags in Subsonic).
+    static func estimatedBPM(for song: Song?) -> Double {
+        let energy = song.map { Energy.score($0) } ?? 0.5
+        // Calm ~72 BPM … high-energy ~138 BPM.
+        return 72 + energy * 66
+    }
+
+    static func beatPeriod(for song: Song?) -> TimeInterval {
+        60.0 / estimatedBPM(for: song)
+    }
+
+    /// Snap preferred length to 4 / 8 / 16 beats for a musical window.
+    static func beatAlignedSeconds(base: Int, song: Song?) -> Int {
+        let beat = beatPeriod(for: song)
+        let approx = Double(max(3, base)) / beat
+        let targetBeats: Double
+        if approx < 6 {
+            targetBeats = 4
+        } else if approx < 12 {
+            targetBeats = 8
+        } else {
+            targetBeats = 16
+        }
+        let snapped = (targetBeats * beat).rounded()
+        return max(3, min(12, Int(snapped)))
+    }
+
+    /// Align fade-out start to a beat from track start so the cut lands cleaner.
+    static func beatAlignedFadeOutSeconds(
+        base: Double,
+        song: Song?,
+        trackDuration: TimeInterval
+    ) -> Double {
+        guard trackDuration > base + 2 else { return base }
+        let beat = beatPeriod(for: song)
+        let idealStart = trackDuration - base
+        let alignedStart = (idealStart / beat).rounded() * beat
+        let clampedStart = min(max(0, alignedStart), trackDuration - 2.5)
+        return max(2.5, min(12, trackDuration - clampedStart))
+    }
+
+    /// Equal-power out: loudness falls smoothly (cos quarter-turn).
+    /// `progress` 0 = full level at fade start, 1 = end of fade.
+    static func equalPowerOut(progress: Float) -> Float {
+        let t = min(1, max(0, progress))
+        return cos(t * .pi / 2)
+    }
+
+    /// Equal-power in: blooms into the new track (sin quarter-turn).
+    static func equalPowerIn(progress: Float) -> Float {
+        let t = min(1, max(0, progress))
+        return sin(t * .pi / 2)
+    }
+
+    /// Soft mode uses a slightly gentler ease than pure equal-power.
+    static func softOut(progress: Float) -> Float {
+        let t = min(1, max(0, progress))
+        // Smoothstep-ish ease-in so the first third stays fuller.
+        let s = t * t * (3 - 2 * t)
+        return cos(s * .pi / 2)
+    }
+
+    static func softIn(progress: Float) -> Float {
+        let t = min(1, max(0, progress))
+        let s = t * t * (3 - 2 * t)
+        return sin(s * .pi / 2)
+    }
+}
+
+// Re-open AudioFXPreferences for remaining members (playback prefs continue below).
+extension AudioFXPreferences {
 
     /// How many upcoming tracks to pre-cache (Arpeggi-style).
     static var prefetchCount: Int {
