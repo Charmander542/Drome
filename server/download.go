@@ -1001,10 +1001,10 @@ func (w *downloadWorker) scanCreds() (subsonicCreds, bool) {
 	return w.operatorCreds, true
 }
 
-// ensurePlaylistMirror creates a public Navidrome playlist for the Spotify
-// import when one is not mirrored yet. Prefer the scan user (admin) so songs
-// can keep being appended during background downloads; the playlist is public
-// so everyone can see the requester's import.
+// ensurePlaylistMirror creates a Navidrome playlist for the Spotify import
+// when one is not mirrored yet. Prefer the scan user (admin) so songs can keep
+// being appended during background downloads. Public only when the requester
+// is not Charlie (see shareImportedPlaylist).
 func (w *downloadWorker) ensurePlaylistMirror(ctx context.Context, owner, spotifyID, name string) {
 	if w == nil || w.navidrome == nil || spotifyID == "" {
 		return
@@ -1014,13 +1014,14 @@ func (w *downloadWorker) ensurePlaylistMirror(ctx context.Context, owner, spotif
 		name = "Spotify playlist"
 	}
 	if plID, _, err := w.store.playlistMirror(owner, spotifyID); err == nil && plID != "" {
+		removeManagedLibraryPlaylist(w.cfg.MusicDir, name)
 		return
 	}
 	creds, ok := w.scanCreds()
 	if !ok {
 		return
 	}
-	id, _, err := w.navidrome.ensureNamedPlaylist(ctx, creds, name, owner, true)
+	id, _, err := w.navidrome.ensureNamedPlaylist(ctx, creds, name, owner, shareImportedPlaylist(owner))
 	if err != nil {
 		logf("ensure navidrome playlist %q: %v", name, err)
 		return
@@ -1028,10 +1029,13 @@ func (w *downloadWorker) ensurePlaylistMirror(ctx context.Context, owner, spotif
 	if err := w.store.upsertPlaylistMirror(owner, spotifyID, id, name); err != nil {
 		logf("save playlist mirror: %v", err)
 	}
+	removeManagedLibraryPlaylist(w.cfg.MusicDir, name)
 }
 
 // writePlaylistFileNow rebuilds Playlists/<name>.m3u8 from Spotify order when
 // possible, otherwise from on-disk album folders matching the playlist name.
+// Skipped when a Subsonic API mirror already exists — writing both created
+// duplicate playlists (shared API + private file) with different song counts.
 func (w *downloadWorker) writePlaylistFileNow(ctx context.Context, owner, spotifyID, name string) (string, error) {
 	if w == nil || w.cfg.MusicDir == "" {
 		return "", nil
@@ -1039,6 +1043,15 @@ func (w *downloadWorker) writePlaylistFileNow(ctx context.Context, owner, spotif
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "Spotify playlist"
+	}
+	if spotifyID != "" {
+		if plID, mirroredName, err := w.store.playlistMirror(owner, spotifyID); err == nil && plID != "" {
+			if strings.TrimSpace(mirroredName) != "" {
+				name = mirroredName
+			}
+			removeManagedLibraryPlaylist(w.cfg.MusicDir, name)
+			return "", nil
+		}
 	}
 	var tracks []playlistFileTrack
 	if w.spotify != nil && spotifyID != "" {
@@ -1125,13 +1138,14 @@ func (w *downloadWorker) addEntryToNavidromePlaylist(ctx context.Context, source
 		if strings.TrimSpace(name) == "" {
 			name = "Spotify playlist"
 		}
-		id, _, perr := w.navidrome.ensureNamedPlaylist(ctx, creds, name, source.Owner, true)
+		id, _, perr := w.navidrome.ensureNamedPlaylist(ctx, creds, name, source.Owner, shareImportedPlaylist(source.Owner))
 		if perr != nil {
 			logf("ensure navidrome playlist %q: %v", name, perr)
 			return
 		}
 		plID = id
 		_ = w.store.upsertPlaylistMirror(source.Owner, source.SourcePlaylistID, plID, name)
+		removeManagedLibraryPlaylist(w.cfg.MusicDir, name)
 	}
 	attempts := 1
 	if waitForScan {
@@ -1186,13 +1200,14 @@ func (w *downloadWorker) syncNavidromePlaylistFromSpotify(ctx context.Context, o
 		name = "Spotify playlist"
 	}
 	if plID == "" {
-		id, _, perr := w.navidrome.ensureNamedPlaylist(ctx, creds, name, owner, true)
+		id, _, perr := w.navidrome.ensureNamedPlaylist(ctx, creds, name, owner, shareImportedPlaylist(owner))
 		if perr != nil {
 			logf("ensure navidrome playlist %q: %v", name, perr)
 			return
 		}
 		plID = id
 		_ = w.store.upsertPlaylistMirror(owner, spotifyID, plID, name)
+		removeManagedLibraryPlaylist(w.cfg.MusicDir, name)
 	}
 	_, tracks, err := w.spotify.playlistTracks(ctx, spotifyID)
 	if err != nil || len(tracks) == 0 {
@@ -1299,13 +1314,14 @@ func (w *downloadWorker) syncWholePlaylist(ctx context.Context, e *entry) {
 		return
 	}
 	if plID == "" {
-		id, _, perr := w.navidrome.ensureNamedPlaylist(ctx, creds, name, e.Owner, true)
+		id, _, perr := w.navidrome.ensureNamedPlaylist(ctx, creds, name, e.Owner, shareImportedPlaylist(e.Owner))
 		if perr != nil {
 			logf("ensure navidrome playlist %q: %v", name, perr)
 			return
 		}
 		plID = id
 		_ = w.store.upsertPlaylistMirror(e.Owner, spotifyID, plID, name)
+		removeManagedLibraryPlaylist(w.cfg.MusicDir, name)
 	}
 	have, _ := w.navidrome.playlistSongIDs(ctx, creds, plID)
 	var toAdd []string

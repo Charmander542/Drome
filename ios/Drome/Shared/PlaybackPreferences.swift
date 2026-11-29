@@ -48,6 +48,7 @@ enum PlaybackPreferences {
     private static let recencyHoursKey = "drome.autoplayRecencyHours"
     private static let compressCellularKey = "drome.compressOnCellular"
     private static let resilientStreamingKey = "drome.resilientStreaming"
+    private static let treatAsRemoteVPNKey = "drome.treatServerAsRemoteVPN"
     private static let downloadQualityKey = "drome.downloadQuality"
     private static let wifiOnlyDownloadsKey = "drome.wifiOnlyDownloads"
     /// Posted when stream-format prefs change so the player can rebuild.
@@ -92,6 +93,17 @@ enum PlaybackPreferences {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: resilientStreamingKey)
+            NotificationCenter.default.post(name: streamPreferenceDidChange, object: nil)
+        }
+    }
+
+    /// Force resilient (compressed) streaming even when the configured host
+    /// looks like LAN — for Wi‑Fi over VPN to a home Navidrome. Auto-detect
+    /// from utun/ipsec path summaries also sets this path at runtime.
+    static var treatServerAsRemoteVPN: Bool {
+        get { UserDefaults.standard.bool(forKey: treatAsRemoteVPNKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: treatAsRemoteVPNKey)
             NotificationCenter.default.post(name: streamPreferenceDidChange, object: nil)
         }
     }

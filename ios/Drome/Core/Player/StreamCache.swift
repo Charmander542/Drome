@@ -71,24 +71,30 @@ final class StreamCache {
         return url
     }
 
-    /// Warm cache for upcoming tracks without blocking playback.
-    func prefetch(_ songs: [Song], maxBitRate: Int) {
-        let unique = songs.filter { song in
-            cachedURL(for: song.id) == nil && inflight[song.id] == nil
+    /// Warm cache for the next upcoming track only (never the playing song).
+    /// One-at-a-time — a full transcode of N tracks on every setCurrent was
+    /// aborting the server's in-flight encode for the song actually playing.
+    func prefetchNext(_ song: Song?, excludingPlayingID: String?, maxBitRate: Int) {
+        guard let song else { return }
+        if let excludingPlayingID, song.id == excludingPlayingID { return }
+        guard cachedURL(for: song.id) == nil, inflight[song.id] == nil else { return }
+        if lastPrefetchIDs.first == song.id { return }
+        cancelPrefetch()
+        lastPrefetchIDs = [song.id]
+        Task { [weak self] in
+            _ = try? await self?.fileURL(for: song, maxBitRate: maxBitRate)
         }
-        let ids = unique.map(\.id)
-        guard ids != lastPrefetchIDs.prefix(ids.count).map({ $0 }) else { return }
-        lastPrefetchIDs = ids
-        let limit = AudioFXPreferences.prefetchCount
-        for song in unique.prefix(limit) {
-            Task { [weak self] in
-                _ = try? await self?.fileURL(for: song, maxBitRate: maxBitRate)
-            }
+        DromeDiagnostics.logNetwork("streamCache prefetch next \(song.id)")
+    }
+
+    /// Cancel in-flight prefetch downloads (rebuild / skip).
+    func cancelPrefetch() {
+        let ids = Array(inflight.keys)
+        for id in ids {
+            inflight[id]?.cancel()
+            inflight[id] = nil
         }
-        if !unique.isEmpty {
-            DromeDiagnostics.logNetwork(
-                "streamCache prefetch \(unique.prefix(limit).map(\.id).joined(separator: ","))")
-        }
+        lastPrefetchIDs = []
     }
 
     func invalidate(songID: String) {
