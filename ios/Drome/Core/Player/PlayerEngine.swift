@@ -167,6 +167,12 @@ final class PlayerEngine: ObservableObject {
     /// Cellular / remote resilient stream format.
     private var lastCellularCompressed = false
     private var pendingNetworkRebuild = false
+    /// Format rebuild (BT↔phone / AirPlay) must seek before play — skip the
+    /// normal rebuildWindow auto-kick that would restart the song at 0:00.
+    private var deferRebuildPlayback = false
+    /// Allow recovery seeks as soon as the new item is ready during a format
+    /// swap (Content-Length streams) instead of waiting on seekable growth.
+    private var eagerFormatRebuildSeek = false
     #if !os(tvOS)
     /// Disk cache of compressed MP3 for Tailscale / cellular resilience.
     private let streamCache: StreamCache
@@ -609,16 +615,27 @@ final class PlayerEngine: ObservableObject {
         configureAudioSession(force: true)
         let resume = wantsToPlay
         #if !os(tvOS)
+        // Capture before silence+clear zeros the transport clock.
         let position = recoveryElapsed()
+        if position > 0.5 {
+            setPlayhead(elapsed: position)
+        }
         // Shorter quiet than stall recovery — format swaps should feel snappy.
         beginRecoveryQuietPeriod(2.0)
-        // Seek before audible play so we don't start at 0 then jump.
+        // rebuildWindow would otherwise auto-kick play at 0:00 because
+        // wantsToPlay is still true — defer until the resume seek lands.
+        deferRebuildPlayback = true
+        eagerFormatRebuildSeek = true
         rebuildWindow(startPlaying: false)
+        deferRebuildPlayback = false
         if resume { setPlaybackIntent(true) }
         if position > 0.5 {
+            DromeDiagnostics.logPlayer(
+                String(format: "format rebuild resume seek → %.2fs play=%@", position, resume ? "yes" : "no"))
             seekWhenSeekable(to: position, thenPlay: resume)
-        } else if resume {
-            kickPlaybackIfNeeded()
+        } else {
+            eagerFormatRebuildSeek = false
+            if resume { kickPlaybackIfNeeded() }
         }
         #else
         let position = max(0, elapsed)
@@ -1822,11 +1839,7 @@ final class PlayerEngine: ObservableObject {
                 guard let self else { return }
                 DromeDiagnostics.logPlayer(
                     "recovery seek timeout → force pos=\(Int(target))s")
-                self.seek(to: target, clampToPartialSeekable: false)
-                if thenPlay {
-                    self.activateAudioSession()
-                    self.playCurrentWhenReady()
-                }
+                self.commitRecoverySeek(to: target, thenPlay: thenPlay)
             }
         }
         #endif
@@ -1837,11 +1850,7 @@ final class PlayerEngine: ObservableObject {
         guard let item = player.currentItem, item.status != .failed else { return false }
         let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
         if isFile {
-            seek(to: target, clampToPartialSeekable: false)
-            if thenPlay {
-                activateAudioSession()
-                playCurrentWhenReady()
-            }
+            commitRecoverySeek(to: target, thenPlay: thenPlay)
             return true
         }
         let seekableEnd = item.seekableTimeRanges.last.flatMap { range -> TimeInterval? in
@@ -1851,17 +1860,34 @@ final class PlayerEngine: ObservableObject {
         let durationReady = item.duration.seconds.isFinite && item.duration.seconds >= target - 1
         let covered = PlaybackResilience.seekableCovers(
             target: target, seekableEnd: seekableEnd)
-        // Wait until the buffered/seekable window reaches the resume point.
-        // Seeking earlier clamps into a short window → "random" early resume.
         guard item.status == .readyToPlay else { return false }
+
+        // Route format swaps (FLAC↔MP3) use estimateContentLength streams —
+        // seek as soon as the item is ready so we never audibly restart at 0
+        // while waiting for seekable ranges to catch up.
+        if eagerFormatRebuildSeek {
+            if covered || durationReady || item.isPlaybackLikelyToKeepUp || target <= 2 {
+                commitRecoverySeek(to: target, thenPlay: thenPlay)
+                return true
+            }
+            return false
+        }
+
+        // Stall recovery: wait until the buffered/seekable window reaches the
+        // resume point. Seeking earlier clamps into a short window.
         if !covered, target > 2 { return false }
         guard covered || durationReady else { return false }
+        commitRecoverySeek(to: target, thenPlay: thenPlay)
+        return true
+    }
+
+    private func commitRecoverySeek(to target: TimeInterval, thenPlay: Bool) {
+        eagerFormatRebuildSeek = false
         seek(to: target, clampToPartialSeekable: false)
         if thenPlay {
             activateAudioSession()
             playCurrentWhenReady()
         }
-        return true
     }
 
     /// Sticky playhead for stall recovery — never trust a mid-track AV zero.
@@ -2625,7 +2651,8 @@ final class PlayerEngine: ObservableObject {
                 pushNowPlayingInfo()
                 DromeDiagnostics.logPlayer("rebuildWindow done \(diagnosticStateLine())")
                 let dispatched = finishRebuildSideEffects()
-                if engagePlayback, !dispatched {
+                // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
+                if engagePlayback, !dispatched, !deferRebuildPlayback {
                     kickPlaybackIfNeeded()
                 }
                 flushPendingSharePlaySnapshotIfNeeded()
