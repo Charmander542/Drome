@@ -4643,8 +4643,7 @@ final class PlayerEngine: ObservableObject {
     /// Quick HEAD/GET probe of the stream host to pick a starting bitrate.
     private func refreshLinkProbeIfNeeded() {
         if let last = lastLinkProbe, Date().timeIntervalSince(last.at) < 45 { return }
-        guard let base = client.baseURL else { return }
-        let probeURL = base.appendingPathComponent("rest/ping.view")
+        let probeURL = client.baseURL.appendingPathComponent("rest/ping.view")
         Task.detached { [weak self] in
             let start = Date()
             var req = URLRequest(url: probeURL)
