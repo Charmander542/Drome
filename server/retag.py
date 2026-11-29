@@ -30,6 +30,11 @@ FEAT_SPLIT = re.compile(
     r"\s+(?:feat\.?|ft\.?|featuring|with)\s+", re.IGNORECASE
 )
 GUEST_JOIN = re.compile(r",\s+")
+YEAR_SUFFIX = re.compile(r"\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$")
+# Band-name continuations after a comma — not Spotify guest credits.
+BAND_COMMA_CONTINUATION = re.compile(
+    r"^(New|Old|Young|Little|Big)\s+\S+", re.IGNORECASE
+)
 
 
 def looks_garbage(value: str | None) -> bool:
@@ -96,7 +101,7 @@ def sanitize_path(name: str) -> str:
 def is_guest_join(name: str) -> bool:
     """True for Spotify-style multi-artist joins ('Lil Wayne, JAY-Z'), false for
     single artists that happen to contain a comma ('Tyler, The Creator',
-    'Earth, Wind & Fire')."""
+    'Earth, Wind & Fire', 'Black Country, New Road')."""
     s = (name or "").strip()
     segs = GUEST_JOIN.split(s)
     if len(segs) < 2:
@@ -104,7 +109,10 @@ def is_guest_join(name: str) -> bool:
     rest = ", ".join(segs[1:])
     if "&" in rest or re.search(r"\band\b", rest, re.I):
         return False
-    if re.match(r"^(The|A)\s+\S+", segs[1].strip(), re.I):
+    second = segs[1].strip()
+    if re.match(r"^(The|A)\s+\S+", second, re.I):
+        return False
+    if BAND_COMMA_CONTINUATION.match(second):
         return False
     return True
 
@@ -120,6 +128,22 @@ def primary_artist(name: str) -> str:
     if is_guest_join(s):
         return GUEST_JOIN.split(s, maxsplit=1)[0].strip() or s
     return s
+
+
+def normalize_album_name(album: str) -> str:
+    """Collapse year-only path noise so sibling folders merge."""
+    a = YEAR_SUFFIX.sub("", album or "").strip().lower()
+    return re.sub(r"\s+", " ", a)
+
+
+def normalize_album_key(artist: str, album: str) -> str:
+    return f"{primary_artist(artist).strip().lower()}|{normalize_album_name(album)}"
+
+
+def title_key(path: Path) -> str:
+    stem = path.stem
+    m = re.match(r"^\d+\s*[-.]\s*(.+)$", stem)
+    return (m.group(1) if m else stem).strip().lower()
 
 
 def easy_get(audio, key: str) -> str:
@@ -369,12 +393,94 @@ def unify_album_folder(
             try:
                 if mbid:
                     audio["musicbrainz_albumid"] = [mbid]
+                elif "musicbrainz_albumid" in audio:
+                    # Conflicting per-track MBIDs split one album in Navidrome.
+                    del audio["musicbrainz_albumid"]
             except Exception:
                 pass
             drop_splitter_tags(audio)
             audio.save()
         except Exception:
             continue
+
+
+def merge_sibling_album_folders(music_dir: Path, primary: str, album: str) -> list[str]:
+    """Pull tracks from guest-join / alternate artist folders into primary/album.
+
+    SpotiFLAC often writes under 'Drake, Wizkid, Kyla/Album' while retag moves
+    new files into 'Drake/Album'. Without a live merge, Navidrome keeps both
+    until the daily cleanup job.
+    """
+    actions: list[str] = []
+    if is_placeholder(primary) or is_placeholder(album):
+        return actions
+    keep = music_dir / sanitize_path(primary) / sanitize_path(album)
+    if not keep.is_dir():
+        return actions
+    want_key = normalize_album_key(primary, album)
+    for artist_dir in music_dir.iterdir():
+        if not artist_dir.is_dir() or artist_dir.name.startswith("."):
+            continue
+        for album_dir in artist_dir.iterdir():
+            if not album_dir.is_dir():
+                continue
+            try:
+                if album_dir.resolve() == keep.resolve():
+                    continue
+            except OSError:
+                continue
+            if normalize_album_name(album_dir.name) != normalize_album_name(album):
+                continue
+            folder_primary = primary_artist(artist_dir.name)
+            if normalize_album_key(folder_primary, album_dir.name) != want_key:
+                continue
+            for src in list(album_dir.iterdir()):
+                if not src.is_file() or src.suffix.lower() not in AUDIO_EXTS:
+                    continue
+                dest = keep / src.name
+                key = title_key(src)
+                if dest.exists():
+                    try:
+                        if dest.stat().st_size >= src.stat().st_size:
+                            actions.append(f"DROP duplicate {src} (keeping {dest})")
+                            src.unlink(missing_ok=True)
+                            continue
+                        dest.unlink(missing_ok=True)
+                    except OSError:
+                        continue
+                else:
+                    # Same title under a different filename — prefer the keep copy.
+                    collision = False
+                    for existing in keep.iterdir():
+                        if existing.is_file() and title_key(existing) == key:
+                            try:
+                                if existing.stat().st_size >= src.stat().st_size:
+                                    actions.append(
+                                        f"DROP duplicate {src} (keeping {existing})"
+                                    )
+                                    src.unlink(missing_ok=True)
+                                    collision = True
+                                    break
+                                existing.unlink(missing_ok=True)
+                                dest = keep / src.name
+                            except OSError:
+                                collision = True
+                                break
+                    if collision:
+                        continue
+                try:
+                    shutil.move(str(src), str(dest))
+                    actions.append(f"MERGE {src} -> {dest}")
+                except OSError as err:
+                    actions.append(f"MERGE failed {src}: {err}")
+            for parent in [album_dir, artist_dir]:
+                if parent == music_dir or not parent.is_relative_to(music_dir):
+                    break
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+    return actions
 
 
 def process_file(
@@ -491,8 +597,15 @@ def process_file(
             upc=upc,
             mbid=mbid,
         )
-    if kind == "album" and not is_placeholder(new_album):
-        unify_album_folder(dest.parent, album_artist=primary, album=new_album, upc=upc, mbid=mbid)
+    # Wishlist expands albums into per-track jobs — unify on every track write
+    # so mid-album tag splits don't wait for the daily cleaner.
+    if kind in ("album", "track") and not is_placeholder(new_album):
+        unify_album_folder(
+            dest.parent, album_artist=primary, album=new_album, upc=upc, mbid=mbid
+        )
+        merges = merge_sibling_album_folders(music_dir, primary, new_album)
+        if merges:
+            action = action + " | " + "; ".join(merges[:6])
     return action
 
 

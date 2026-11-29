@@ -38,6 +38,9 @@ FEAT_SPLIT = re.compile(
 )
 # Spotify joins guest credits with ", " — folder names like "Drake, Wizkid, Kyla".
 GUEST_JOIN = re.compile(r",\s+")
+BAND_COMMA_CONTINUATION = re.compile(
+    r"^(New|Old|Young|Little|Big)\s+\S+", re.IGNORECASE
+)
 
 
 def looks_garbage(value: str | None) -> bool:
@@ -87,6 +90,7 @@ def sanitize_path(name: str) -> str:
 
 
 def is_guest_join(name: str) -> bool:
+    """True for Spotify guest joins; false for band names with internal commas."""
     s = (name or "").strip()
     segs = GUEST_JOIN.split(s)
     if len(segs) < 2:
@@ -94,7 +98,10 @@ def is_guest_join(name: str) -> bool:
     rest = ", ".join(segs[1:])
     if "&" in rest or re.search(r"\band\b", rest, re.I):
         return False
-    if re.match(r"^(The|A)\s+\S+", segs[1].strip(), re.I):
+    second = segs[1].strip()
+    if re.match(r"^(The|A)\s+\S+", second, re.I):
+        return False
+    if BAND_COMMA_CONTINUATION.match(second):
         return False
     return True
 
