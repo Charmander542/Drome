@@ -537,22 +537,16 @@ final class EqualizerProcessor {
         return !gains.allSatisfy { abs($0) < 0.05 }
     }
 
-    /// Attach the EQ mix on a player item (once, even when Flat).
-    /// Live fader moves only update shared gains — never recreate or tear down
-    /// `audioMix` on a playing item (that clicks/scratches). Flat curves are a
-    /// no-op inside the tap, so the graph stays put across Flat ↔ EQ.
-    func attach(to item: AVPlayerItem) {
-        // Already processing via an existing tap that reads live gains.
+    /// Attach the EQ mix before the item is inserted / played.
+    ///
+    /// Must be awaited: setting `audioMix` on an already-playing item is a
+    /// common "UI says playing, speaker is silent" failure mode. Flat curves
+    /// keep a dry tap (wet≈0) so mid-track EQ only updates gains.
+    func attach(to item: AVPlayerItem) async {
         if item.audioMix != nil { return }
-
-        let asset = item.asset
-        Task { [weak item] in
-            let mix = await makeMix(for: asset)
-            await MainActor.run {
-                guard let item, item.audioMix == nil else { return }
-                item.audioMix = mix
-            }
-        }
+        let mix = await makeMix(for: item.asset)
+        guard item.audioMix == nil else { return }
+        item.audioMix = mix
     }
 
     private func makeMix(for asset: AVAsset) async -> AVAudioMix? {

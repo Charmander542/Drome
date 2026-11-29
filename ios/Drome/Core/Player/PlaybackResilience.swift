@@ -100,6 +100,29 @@ enum PlaybackResilience {
         return end + tolerance >= target
     }
 
+    /// Lift volume only from the muted floor used by `silenceAndClearPlayerQueue`.
+    /// Returns nil when already audible or when a mix-transition fade owns volume.
+    static func replayGainRestoreTarget(
+        currentVolume: Float,
+        replayGainVolume: Float,
+        preserveCrossfade: Bool
+    ) -> Float? {
+        if preserveCrossfade { return nil }
+        guard currentVolume <= 0.001 else { return nil }
+        return min(1.0, max(0.15, replayGainVolume))
+    }
+
+    /// Playhead advancing while AVPlayer.volume is still at the mute floor —
+    /// the live-report "says playing / can't hear" state.
+    static func isMutedWhilePlaying(
+        wantsToPlay: Bool,
+        isEngaged: Bool,
+        volume: Float,
+        playheadAdvancing: Bool
+    ) -> Bool {
+        wantsToPlay && isEngaged && volume <= 0.001 && playheadAdvancing
+    }
+
     /// Best duration for scrubber / remaining-time UI.
     ///
     /// Library tags and AVPlayer's non-precise MP3 estimates are often a few

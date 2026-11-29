@@ -83,6 +83,25 @@ enum PlaybackResilience {
         return end + tolerance >= target
     }
 
+    static func replayGainRestoreTarget(
+        currentVolume: Float,
+        replayGainVolume: Float,
+        preserveCrossfade: Bool
+    ) -> Float? {
+        if preserveCrossfade { return nil }
+        guard currentVolume <= 0.001 else { return nil }
+        return min(1.0, max(0.15, replayGainVolume))
+    }
+
+    static func isMutedWhilePlaying(
+        wantsToPlay: Bool,
+        isEngaged: Bool,
+        volume: Float,
+        playheadAdvancing: Bool
+    ) -> Bool {
+        wantsToPlay && isEngaged && volume <= 0.001 && playheadAdvancing
+    }
+
     static func reconciledDuration(
         metadata: TimeInterval,
         reported: TimeInterval?,
@@ -247,6 +266,32 @@ expect(
 expect(
     PlaybackResilience.seekableCovers(target: 180, seekableEnd: 179),
     "seekable near target is enough")
+
+print("=== muted while playing (says-playing / can't-hear) ===")
+expect(
+    PlaybackResilience.isMutedWhilePlaying(
+        wantsToPlay: true, isEngaged: true, volume: 0, playheadAdvancing: true),
+    "muted + advancing playhead is the silent-playing bug")
+expect(
+    !PlaybackResilience.isMutedWhilePlaying(
+        wantsToPlay: true, isEngaged: true, volume: 0.5, playheadAdvancing: true),
+    "audible volume is fine")
+expect(
+    !PlaybackResilience.isMutedWhilePlaying(
+        wantsToPlay: true, isEngaged: true, volume: 0, playheadAdvancing: false),
+    "muted but stuck playhead is the other stall path")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 0, replayGainVolume: 0.5, preserveCrossfade: false) == 0.5,
+    "restore lifts mute floor to ReplayGain")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 0.4, replayGainVolume: 0.5, preserveCrossfade: false) == nil,
+    "already audible → no restore")
+expect(
+    PlaybackResilience.replayGainRestoreTarget(
+        currentVolume: 0, replayGainVolume: 0.5, preserveCrossfade: true) == nil,
+    "crossfade owns volume → no restore")
 
 print("=== scrubber duration reconciliation ===")
 expect(

@@ -384,6 +384,7 @@ final class PlayerEngine: ObservableObject {
             "  format suffix=\(song?.suffix ?? "?") contentType=\(song?.contentType ?? "?") duration=\(song?.duration.map(String.init) ?? "?")s bitRate=\(song?.bitRate.map(String.init) ?? "?")",
             "  playhead elapsed=\(String(format: "%.2f", elapsed)) accurate=\(String(format: "%.2f", accurateElapsed())) duration=\(String(format: "%.2f", duration))",
             "  intent wantsToPlay=\(wantsToPlay) isPlaying=\(isPlaying) rate=\(String(format: "%.2f", player.rate)) tcs=\(player.timeControlStatus.rawValue)",
+            "  volume player=\(String(format: "%.3f", player.volume)) fadeIn=\(String(format: "%.3f", fadeInGain)) replayGain=\(String(format: "%.3f", AudioFXController.shared.volume(for: song)))",
             "  queues user=\(userQueue.count) context=\(contextQueue.count) history=\(history.count) window=\(window.count) contextLabel=\(context?.label ?? "nil")",
             "  transport rebuild=\(isRebuilding) depth=\(rebuildDepth) handlingEnd=\(isHandlingTrackEnd) pendingNext=\(pendingNextCount) pendingAdvance=\(pendingAdvanceAfterRebuild)",
             "  seek epoch=\(seekEpoch)/applied=\(appliedSeekEpoch)",
@@ -762,7 +763,7 @@ final class PlayerEngine: ObservableObject {
         player.pause()
         player.rate = 0
         if player.volume > 0.001 {
-            player.volume = 0
+            setPlayerVolume(0, reason: "silence+\(reason)", immediate: true)
         }
         for entry in window {
             entry.playerItem.cancelPendingSeeks()
@@ -779,9 +780,50 @@ final class PlayerEngine: ObservableObject {
         DromeDiagnostics.logPlayer("silence+clear (\(reason)) gen=\(playbackGeneration)")
     }
 
+    /// Lift volume only from the muted floor used by `silenceAndClearPlayerQueue`.
+    /// Never force 1.0 — that ignored ReplayGain (~−6 dB / ~0.5 for untagged).
+    /// Never interrupt an active overlap / outgoing mix-transition fade.
     private func restorePlayerOutputVolume() {
-        if player.volume < 0.999 {
-            player.volume = 1
+        let preserve = fadingPlayer != nil
+            || overlapHandoffInProgress
+            || fadeInGain < 0.999
+            || isInOutgoingCrossfadeWindow()
+        let rg = AudioFXController.shared.volume(for: current?.song)
+        guard let target = PlaybackResilience.replayGainRestoreTarget(
+            currentVolume: player.volume,
+            replayGainVolume: rg,
+            preserveCrossfade: preserve
+        ) else { return }
+        setPlayerVolume(target, reason: "restore-replaygain", immediate: true)
+    }
+
+    /// True while the single-stream outgoing mix fade is pulling volume down.
+    private func isInOutgoingCrossfadeWindow() -> Bool {
+        guard fadingPlayer == nil, !overlapHandoffInProgress else { return false }
+        guard let song = current?.song else { return false }
+        let mode = AudioFXPreferences.mixTransitionMode
+        guard mode != .off else { return false }
+        let total = duration > 1 ? duration : TimeInterval(song.duration ?? 0)
+        let fadeSeconds = AudioFXPreferences.resolvedFadeOutSeconds(
+            for: song, trackDuration: total)
+        guard fadeSeconds > 0, total > fadeSeconds + 2 else { return false }
+        let remaining = total - accurateElapsed()
+        return remaining > 0 && remaining <= fadeSeconds
+    }
+
+    private func setPlayerVolume(_ newValue: Float, reason: String, immediate: Bool = false) {
+        let apply: () -> Void = { [weak self] in
+            guard let self else { return }
+            let old = self.player.volume
+            guard abs(old - newValue) > 0.001 else { return }
+            DromeDiagnostics.logPlayer(
+                String(format: "volume %.3f→%.3f (%@)", old, newValue, reason))
+            self.player.volume = newValue
+        }
+        if immediate {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 
@@ -2438,16 +2480,20 @@ final class PlayerEngine: ObservableObject {
         // after a Tailscale hop isn't starting from an empty pipe.
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isFile
         item.preferredPeakBitRate = 0
-        // Real 5-band EQ via PCM tap (Flat = bypass). ReplayGain stays on volume.
-        EqualizerProcessor.shared.attach(to: item)
+        // EQ mix attached via attachEqualizer(to:) before insert (async tracks).
         return item
     }
 
-    /// Re-apply EQ mix when faders / presets change without rebuilding the queue.
+    /// Await EQ mix before insert/play. Flat keeps a dry tap so mid-track EQ
+    /// can engage without recreating audioMix on a playing item.
+    private func attachEqualizer(to item: AVPlayerItem) async {
+        await EqualizerProcessor.shared.attach(to: item)
+    }
+
+    /// Live fader/preset changes only update shared gains — never attach or
+    /// tear down `audioMix` mid-item (that clicks / can go silent).
     private func refreshEqualizerOnWindow() {
-        for entry in window {
-            EqualizerProcessor.shared.attach(to: entry.playerItem)
-        }
+        // no-op: EqualizerProcessor.updateGains already ran from prefs notify
     }
 
     /// Badge for the bytes actually playing (transcoded MP3 vs library FLAC).
@@ -2643,59 +2689,77 @@ final class PlayerEngine: ObservableObject {
         // Mute + detach before inserting the next item so Bluetooth headphones
         // cannot keep draining the previous track's buffer alongside the new one.
         silenceAndClearPlayerQueue(reason: "rebuild")
+        // Capture AFTER silence+clear bumps playbackGeneration — otherwise the
+        // async EQ task always bails on a stale gen and never inserts.
+        let rebuildGen = playbackGeneration
 
-        defer {
+        guard let current else {
             suspension?.end()
             rebuildDepth = max(0, rebuildDepth - 1)
-            if rebuildDepth == 0 {
-                isRebuilding = false
-                pushNowPlayingInfo()
-                DromeDiagnostics.logPlayer("rebuildWindow done \(diagnosticStateLine())")
-                let dispatched = finishRebuildSideEffects()
-                if engagePlayback, !dispatched {
-                    kickPlaybackIfNeeded()
-                }
-                flushPendingSharePlaySnapshotIfNeeded()
-            }
-        }
-
-        guard let current else { return }
-        guard let playerItem = makePlayerItem(for: current.song) else {
-            // No playable URL — skip forward once rebuild unwinds.
-            pendingAdvanceAfterRebuild = true
+            if rebuildDepth == 0 { isRebuilding = false }
             return
         }
-        window.append((playerItem, current))
-        player.replaceCurrentItem(with: playerItem)
-        iosActivePlaybackItemID = current.id
-        updateActionAtItemEnd()
-        refineDurationMatchingSong(for: playerItem, song: current.song)
-
-        if engagePlayback {
-            activateAudioSession()
-            setPlaybackIntent(true)
-        } else {
-            setPlaybackIntent(false)
-        }
-        // Let the new item buffer before stall/silence detectors can fire.
-        // Do NOT pretend the playhead advanced — that aborted recovery while
-        // we were still sitting on a clamped early seek after rebuild.
-        let playingLocal = (playerItem.asset as? AVURLAsset)?.url.isFileURL == true
-        beginRecoveryQuietPeriod(engagePlayback ? (playingLocal ? 6.0 : 3.0) : 1.0)
-        lastObservedPlayhead = -1
-        lastPlayheadAdvanceAt = .distantPast
-        prefetchUpcomingIntoCache()
-        // Warm the current track into the disk cache in the background so a
-        // later Tailscale / BT blip can rebuild onto a local file.
-        let song = current.song
-        let shouldWarm = !playingLocal && (shouldUseResilientStream || isBluetoothRouteActive)
-        if shouldWarm, streamCache.cachedURL(for: song.id) == nil {
-            Task { [weak self] in
-                _ = try? await self?.streamCache.fileURL(
-                    for: song, maxBitRate: resilientMaxBitRate)
+        let queueItem = current
+        // Attach EQ (async track load) BEFORE insert/play so we never set
+        // audioMix on an already-playing item — that went silent while the
+        // playhead kept advancing (build 18 shower-playlist report).
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                suspension?.end()
+                self.rebuildDepth = max(0, self.rebuildDepth - 1)
+                if self.rebuildDepth == 0 {
+                    self.isRebuilding = false
+                    self.pushNowPlayingInfo()
+                    DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
+                    let dispatched = self.finishRebuildSideEffects()
+                    if engagePlayback, !dispatched {
+                        self.kickPlaybackIfNeeded()
+                    }
+                    self.flushPendingSharePlaySnapshotIfNeeded()
+                }
             }
+            guard self.playbackGeneration == rebuildGen,
+                  self.current?.id == queueItem.id else { return }
+            guard let playerItem = self.makePlayerItem(for: queueItem.song) else {
+                self.pendingAdvanceAfterRebuild = true
+                return
+            }
+            await self.attachEqualizer(to: playerItem)
+            guard self.playbackGeneration == rebuildGen,
+                  self.current?.id == queueItem.id else { return }
+            self.window.append((playerItem, queueItem))
+            self.player.replaceCurrentItem(with: playerItem)
+            self.iosActivePlaybackItemID = queueItem.id
+            self.updateActionAtItemEnd()
+            self.refineDurationMatchingSong(for: playerItem, song: queueItem.song)
+
+            if engagePlayback {
+                self.activateAudioSession()
+                self.setPlaybackIntent(true)
+            } else {
+                self.setPlaybackIntent(false)
+            }
+            // Let the new item buffer before stall/silence detectors can fire.
+            // Do NOT pretend the playhead advanced — that aborted recovery while
+            // we were still sitting on a clamped early seek after rebuild.
+            let playingLocal = (playerItem.asset as? AVURLAsset)?.url.isFileURL == true
+            self.beginRecoveryQuietPeriod(engagePlayback ? (playingLocal ? 6.0 : 3.0) : 1.0)
+            self.lastObservedPlayhead = -1
+            self.lastPlayheadAdvanceAt = .distantPast
+            self.prefetchUpcomingIntoCache()
+            // Warm the current track into the disk cache in the background so a
+            // later Tailscale / BT blip can rebuild onto a local file.
+            let song = queueItem.song
+            let shouldWarm = !playingLocal && (self.shouldUseResilientStream || self.isBluetoothRouteActive)
+            if shouldWarm, self.streamCache.cachedURL(for: song.id) == nil {
+                Task { [weak self] in
+                    _ = try? await self?.streamCache.fileURL(
+                        for: song, maxBitRate: self?.resilientMaxBitRate ?? 192)
+                }
+            }
+            self.scheduleLosslessAhead()
         }
-        scheduleLosslessAhead()
     }
 
     /// After the current track is up, pull the next original onto disk.
@@ -3125,7 +3189,7 @@ final class PlayerEngine: ObservableObject {
         if animated, fadingPlayer == nil, seconds > 0, mode != .off, fadeInGain >= 0.999 {
             // Fallback bloom when dual-player handoff could not run (SharePlay, etc.).
             let start = max(0.12, min(player.volume, target) * 0.28)
-            player.volume = start
+            setPlayerVolume(start, reason: "crossfade-in-start", immediate: true)
             let steps = max(24, seconds * 20)
             let stepDuration = Double(seconds) / Double(steps)
             for i in 1...steps {
@@ -3136,13 +3200,17 @@ final class PlayerEngine: ObservableObject {
                         ? MixTransition.equalPowerIn(progress: progress)
                         : MixTransition.softIn(progress: progress)
                     let level = self.fadeInGain * (start + (base - start) * curve)
-                    self.player.volume = level
+                    if i == steps {
+                        self.setPlayerVolume(level, reason: "crossfade-in-end", immediate: true)
+                    } else {
+                        self.player.volume = level
+                    }
                 }
             }
         } else if abs(player.volume - target) > 0.001 {
             // Skip no-op writes — assigning volume mid-play can click under
             // heavy UI (e.g. Search + keyboard) even when the gain is unchanged.
-            player.volume = target
+            setPlayerVolume(target, reason: "fx-volume", immediate: true)
         }
     }
 
@@ -3240,7 +3308,12 @@ final class PlayerEngine: ObservableObject {
             let steps = max(1, Int(length * 20))
             for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(50))
-                guard let self, !Task.isCancelled else { return }
+                guard let self else { return }
+                // Cancelled mid-ramp: still restore full gain (don't leave mute).
+                if Task.isCancelled {
+                    self.endOverlapCrossfade()
+                    return
+                }
                 let t = Float(step) / Float(steps)
                 let outCurve = beatAligned
                     ? MixTransition.equalPowerOut(progress: t)
@@ -3268,8 +3341,11 @@ final class PlayerEngine: ObservableObject {
             }
         }
         fadingPlayer = nil
-        if fadeInGain != 1 {
-            fadeInGain = 1
+        // Always reset — a cancelled mid-ramp task used to leave fadeInGain at 0
+        // so applyAudioFXVolume kept the main player muted while "playing".
+        let needsRestore = fadeInGain < 0.999 || player.volume <= 0.001
+        fadeInGain = 1
+        if needsRestore {
             applyAudioFXVolume()
         }
     }
@@ -4238,6 +4314,35 @@ final class PlayerEngine: ObservableObject {
             silentBufferTicks = 0
             return
         }
+        // Playhead moving but volume still at the silence+clear floor — the
+        // "says playing / can't hear" report state. Skip while an overlap
+        // bloom is intentionally holding fadeInGain near 0.
+        if fadingPlayer == nil, !overlapHandoffInProgress, fadeInGain >= 0.999,
+           PlaybackResilience.isMutedWhilePlaying(
+            wantsToPlay: true,
+            isEngaged: true,
+            volume: player.volume,
+            playheadAdvancing: playheadRecentlyAdvanced(within: 2.0)
+           ) {
+            silentBufferTicks = 0
+            DromeDiagnostics.logIncident("health-muted-while-playing", player: self)
+            restorePlayerOutputVolume()
+            applyAudioFXVolume(animated: false)
+            return
+        }
+        // Stuck fadeInGain after a cancelled overlap — unmute even if the
+        // volume check above was skipped because fadeIn < 1.
+        if fadingPlayer == nil, !overlapHandoffInProgress,
+           fadeInGain < 0.5,
+           playheadRecentlyAdvanced(within: 2.0),
+           player.volume <= 0.05 {
+            silentBufferTicks = 0
+            DromeDiagnostics.logIncident(
+                "health-stuck-fadeIn=\(String(format: "%.3f", fadeInGain))",
+                player: self)
+            endOverlapCrossfade()
+            return
+        }
         // Healthy if the clock is moving while actually playing.
         if playheadRecentlyAdvanced(within: 2.0) {
             silentBufferTicks = 0
@@ -4299,14 +4404,26 @@ final class PlayerEngine: ObservableObject {
         lastCellularCompressed = true
         beginRecoveryQuietPeriod(4.0)
         let resume = wantsToPlay
-        // Build paused, seek once seekable covers resumeAt, then play — avoids
-        // audible start-at-0 and partial-seekable clamps to a random early spot.
-        rebuildWindow(startPlaying: false)
-        if resume { setPlaybackIntent(true) }
+        // rebuildWindowStreaming attaches EQ asynchronously. For start-at-0
+        // recoveries, let that Task kick play when it finishes. Mid-track
+        // resumes stay paused until seekable covers the playhead.
         if resumeAt > 0.5 {
-            seekWhenSeekable(to: resumeAt, thenPlay: resume)
-        } else if resume {
-            kickPlaybackIfNeeded()
+            rebuildWindow(startPlaying: false)
+            if resume { setPlaybackIntent(true) }
+            deferredRecoverySeekTask?.cancel()
+            deferredRecoverySeekTask = Task { @MainActor [weak self] in
+                for _ in 0..<60 {
+                    guard let self else { return }
+                    if !self.isRebuilding, self.rebuildDepth == 0 { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if Task.isCancelled { return }
+                }
+                guard let self, !Task.isCancelled, self.wantsToPlay else { return }
+                self.seekWhenSeekable(to: resumeAt, thenPlay: resume)
+            }
+        } else {
+            rebuildWindow(startPlaying: resume)
+            if resume { setPlaybackIntent(true) }
         }
         // Kick a cache fill so the *next* stall can play from disk.
         Task { [weak self] in
