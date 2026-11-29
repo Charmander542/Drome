@@ -273,6 +273,16 @@ func (v *navidromeVerifier) setPlaylistPublic(ctx context.Context, creds subsoni
 	_, _ = v.subsonicGET(ctx, "updatePlaylist", creds, extra)
 }
 
+// Wishlist playlist owner that keeps imports private (Charlie's own account).
+const wishlistOwnerKeepPrivate = "cvanhook"
+
+// shareImportedPlaylist is true when a wishlist import should be marked public
+// in Navidrome. Charlie's own imports stay private; everyone else's are shared
+// with the household.
+func shareImportedPlaylist(owner string) bool {
+	return !strings.EqualFold(strings.TrimSpace(owner), wishlistOwnerKeepPrivate)
+}
+
 func (v *navidromeVerifier) findPlaylistID(lists []ndPlaylist, name, owner string) string {
 	want := strings.ToLower(strings.TrimSpace(name))
 	for _, p := range lists {
