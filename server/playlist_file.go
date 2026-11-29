@@ -71,6 +71,29 @@ func playlistM3URelPath(rel string) string {
 	return "../" + rel
 }
 
+// removeManagedLibraryPlaylist deletes a Drome-created Playlists/<name>.m3u8
+// (tagged #DROME-MANAGED) so Navidrome does not keep a second playlist next to
+// the Subsonic API playlist for the same Spotify import. Hand-curated .m3u
+// files without the tag are left alone.
+func removeManagedLibraryPlaylist(musicDir, name string) {
+	if strings.TrimSpace(musicDir) == "" || strings.TrimSpace(name) == "" {
+		return
+	}
+	path := libraryPlaylistPath(musicDir, name)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if !strings.Contains(string(body), "#DROME-MANAGED") {
+		return
+	}
+	if err := os.Remove(path); err != nil {
+		logf("remove managed playlist file %s: %v", path, err)
+		return
+	}
+	logf("removed managed playlist file %s (API playlist is source of truth)", path)
+}
+
 // writeLibraryPlaylist writes (or rewrites) a library .m3u/.m3u8 so Navidrome
 // can pick it up on the next scan.
 //
@@ -80,6 +103,9 @@ func playlistM3URelPath(rel string) string {
 //     existing entry and append any Spotify matches that are not already
 //     listed, then drop a sibling .m3u8 so Navidrome does not show two
 //     playlists with the same name.
+//
+// Prefer the Subsonic API playlist when credentials work — calling this while
+// an API mirror exists creates a duplicate private-looking playlist.
 func writeLibraryPlaylist(musicDir, name string, tracks []playlistFileTrack) (string, error) {
 	if strings.TrimSpace(musicDir) == "" || len(tracks) == 0 {
 		return "", nil

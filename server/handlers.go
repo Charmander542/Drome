@@ -519,18 +519,23 @@ func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playl
 		}
 	}
 
-	// Always materialize a library .m3u8 for whatever is already on disk so
-	// the playlist shows up even when Navidrome API credentials are missing.
+	// Only write a library .m3u8 when the Subsonic API playlist is missing —
+	// otherwise Navidrome shows two playlists with the same name (API shared
+	// + file private) and slightly different song counts.
 	if musicDir != "" && len(tracks) > 0 {
-		fileTracks := buildPlaylistFileTracks(musicDir, tracks)
-		if len(fileTracks) == 0 {
-			fileTracks = playlistFileTracksNamedAlbum(musicDir, name)
-		}
-		if path, err := writeLibraryPlaylist(musicDir, name, fileTracks); err != nil {
-			logf("write playlist file %q: %v", name, err)
-		} else if path != "" {
-			res.PlaylistFile = path
-			logf("playlist file ready %q → %s (%d tracks)", name, path, len(fileTracks))
+		if res.NavidromeID != "" {
+			removeManagedLibraryPlaylist(musicDir, name)
+		} else {
+			fileTracks := buildPlaylistFileTracks(musicDir, tracks)
+			if len(fileTracks) == 0 {
+				fileTracks = playlistFileTracksNamedAlbum(musicDir, name)
+			}
+			if path, err := writeLibraryPlaylist(musicDir, name, fileTracks); err != nil {
+				logf("write playlist file %q: %v", name, err)
+			} else if path != "" {
+				res.PlaylistFile = path
+				logf("playlist file ready %q → %s (%d tracks)", name, path, len(fileTracks))
+			}
 		}
 	}
 
@@ -571,9 +576,9 @@ func (s *server) syncImportedPlaylist(ctx context.Context, creds subsonicCreds, 
 		}
 		return s.appendSongsToPlaylist(ctx, creds, existing, songIDs, res)
 	}
+	share := shareImportedPlaylist(owner)
 	if len(songIDs) == 0 {
-		// Public so household members can see the requester's imported playlist.
-		id, created, err := s.navidrome.ensureNamedPlaylist(ctx, creds, name, owner, true)
+		id, created, err := s.navidrome.ensureNamedPlaylist(ctx, creds, name, owner, share)
 		if err != nil {
 			return err
 		}
@@ -586,12 +591,18 @@ func (s *server) syncImportedPlaylist(ctx context.Context, creds subsonicCreds, 
 	if err != nil {
 		return err
 	}
-	s.navidrome.setPlaylistPublic(ctx, creds, id)
+	if share {
+		s.navidrome.setPlaylistPublic(ctx, creds, id)
+	}
 	res.NavidromeID = id
 	res.NavidromeCreated = true
 	res.NavidromeSongs = len(songIDs)
 	_ = s.store.upsertPlaylistMirror(owner, spotifyID, id, name)
-	logf("created navidrome playlist %q id=%s songs=%d owner=%s (public)", name, id, len(songIDs), owner)
+	vis := "private"
+	if share {
+		vis = "public"
+	}
+	logf("created navidrome playlist %q id=%s songs=%d owner=%s (%s)", name, id, len(songIDs), owner, vis)
 	return nil
 }
 
@@ -650,28 +661,35 @@ func (s *server) enqueueWholePlaylist(r *http.Request, playlistID, fallbackName 
 	if existing, err := s.store.findActiveByTitleArtist(e.Owner, e.Kind, e.Title, e.Artist); err == nil && existing != nil {
 		return existing, nil
 	}
+	share := shareImportedPlaylist(e.Owner)
 	user, token, salt := requestCreds(r)
+	var apiPlaylistID string
 	if s.navidrome != nil && user != "" && token != "" {
-		// Owned by the requester, public so others in the library can play it.
 		id, _, perr := s.navidrome.ensureNamedPlaylist(r.Context(),
-			subsonicCreds{user: user, token: token, salt: salt}, e.Title, e.Owner, true)
+			subsonicCreds{user: user, token: token, salt: salt}, e.Title, e.Owner, share)
 		if perr != nil {
 			logf("navidrome playlist %q: %v", e.Title, perr)
-		} else if err := s.store.upsertPlaylistMirror(e.Owner, playlistID, id, e.Title); err != nil {
-			logf("save playlist mirror: %v", err)
+		} else {
+			apiPlaylistID = id
+			if err := s.store.upsertPlaylistMirror(e.Owner, playlistID, id, e.Title); err != nil {
+				logf("save playlist mirror: %v", err)
+			}
 		}
 	} else if s.downloads != nil {
 		if scan, ok := s.downloads.scanCreds(); ok && s.navidrome != nil {
-			id, _, perr := s.navidrome.ensureNamedPlaylist(r.Context(), scan, e.Title, e.Owner, true)
+			id, _, perr := s.navidrome.ensureNamedPlaylist(r.Context(), scan, e.Title, e.Owner, share)
 			if perr != nil {
 				logf("navidrome playlist %q via scan user: %v", e.Title, perr)
 			} else {
+				apiPlaylistID = id
 				_ = s.store.upsertPlaylistMirror(e.Owner, playlistID, id, e.Title)
 			}
 		}
 	}
 	if s.downloads != nil && s.downloads.cfg.MusicDir != "" {
-		if path, err := s.downloads.writePlaylistFileNow(r.Context(), e.Owner, playlistID, e.Title); err != nil {
+		if apiPlaylistID != "" {
+			removeManagedLibraryPlaylist(s.downloads.cfg.MusicDir, e.Title)
+		} else if path, err := s.downloads.writePlaylistFileNow(r.Context(), e.Owner, playlistID, e.Title); err != nil {
 			logf("write playlist file %q: %v", e.Title, err)
 		} else if path != "" {
 			logf("playlist file ready %q → %s", e.Title, path)
