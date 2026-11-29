@@ -44,8 +44,8 @@ struct VibeTuner: View {
                     .foregroundStyle(.red)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.horizontal, DromeTheme.Space.lg)
+        .padding(.vertical, DromeTheme.Space.lg)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: DromeTheme.Radius.xl, style: .continuous)
@@ -58,7 +58,7 @@ struct VibeTuner: View {
         }
         .overlay {
             if spinning != nil {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.xl, style: .continuous)
                     .fill(Color.black.opacity(0.28))
                     .overlay {
                         VStack(spacing: 10) {

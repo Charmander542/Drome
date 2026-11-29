@@ -128,6 +128,7 @@ final class AppEnvironment: ObservableObject {
         // depend on a subsequent Keychain.get.
         accounts.add(account, password: "uitest")
         bindSession(account: account, password: "uitest")
+        UITestLibraryFixtures.install(serverKey: account.serverKey)
     }
     #endif
 

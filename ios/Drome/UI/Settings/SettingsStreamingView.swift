@@ -169,11 +169,8 @@ struct SettingsStreamingView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Streaming & Downloads")
-        .navigationBarTitleDisplayMode(.large)
         .confirmationDialog(
             "Re-download \(downloads.downloadedCount) tracks at \(downloadQuality.title)?",
             isPresented: $confirmRedownload,

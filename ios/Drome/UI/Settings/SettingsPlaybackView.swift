@@ -67,7 +67,7 @@ struct SettingsPlaybackView: View {
             } header: {
                 Text("Transitions")
             } footer: {
-                Text("Same-album tracks stay gapless. Beat-aligned snaps the fade to an estimated beat grid.")
+                Text("Same-album tracks stay gapless. Soft and beat-aligned overlap two players (outgoing fades out while the next fades in); beat-aligned also snaps length to an energy-estimated beat grid.")
             }
             .listRowBackground(DromeTheme.elevated)
 
@@ -153,10 +153,7 @@ struct SettingsPlaybackView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Playback")
-        .navigationBarTitleDisplayMode(.large)
     }
 }

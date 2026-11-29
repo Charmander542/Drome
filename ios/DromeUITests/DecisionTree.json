@@ -292,7 +292,7 @@
       "kind": "screen",
       "a11y": "drome.dailymix.screen",
       "priority": "high",
-      "status": "needs_ids",
+      "status": "ready",
       "actions": [
         {
           "id": "play",
@@ -512,7 +512,7 @@
       "kind": "screen",
       "a11y": "drome.playlist.screen",
       "priority": "critical",
-      "status": "needs_ids",
+      "status": "ready",
       "actions": [
         {
           "id": "play",
@@ -548,7 +548,7 @@
       "kind": "sheet",
       "a11y": "drome.playlist.more.sheet",
       "priority": "medium",
-      "status": "needs_ids",
+      "status": "ready",
       "actions": [
         {
           "id": "close",
@@ -564,7 +564,7 @@
       "kind": "screen",
       "a11y": "drome.album.screen",
       "priority": "critical",
-      "status": "needs_ids",
+      "status": "ready",
       "actions": [
         {
           "id": "play",
@@ -599,7 +599,7 @@
       "kind": "screen",
       "a11y": "drome.artist.screen",
       "priority": "high",
-      "status": "needs_ids",
+      "status": "ready",
       "actions": [
         {
           "id": "play",

@@ -78,7 +78,9 @@ struct ArtistDetailView: View {
             Section {
                 actionRow(artist)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(EdgeInsets(
+                        top: 10, leading: DromeTheme.Space.screen,
+                        bottom: DromeTheme.Space.sm, trailing: DromeTheme.Space.screen))
                     .listRowSeparator(.hidden)
             }
 
@@ -121,7 +123,9 @@ struct ArtistDetailView: View {
                 Section {
                     aboutSection(biography)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
+                        .listRowInsets(EdgeInsets(
+                            top: DromeTheme.Space.sm, leading: DromeTheme.Space.screen,
+                            bottom: DromeTheme.Space.md, trailing: DromeTheme.Space.screen))
                 }
             }
 
@@ -154,7 +158,9 @@ struct ArtistDetailView: View {
         Section {
             songSectionHeader(title: title, songs: songs, artistName: artist.name)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16))
+                .listRowInsets(EdgeInsets(
+                    top: DromeTheme.Space.lg, leading: DromeTheme.Space.screen,
+                    bottom: 6, trailing: DromeTheme.Space.screen))
                 .listRowSeparator(.hidden)
 
             // YouTube Music / Qobuz-style: swipe sideways through pages of song rows.
@@ -233,7 +239,7 @@ struct ArtistDetailView: View {
                 .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
                 .lineLimit(3)
                 .minimumScaleFactor(0.75)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DromeTheme.Space.screen)
                 .padding(.bottom, 18)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -241,6 +247,7 @@ struct ArtistDetailView: View {
         .frame(height: heroBody + bleed)
         // Negative inset pulls art under the transparent nav + Dynamic Island.
         .listRowInsets(EdgeInsets(top: -bleed, leading: 0, bottom: 0, trailing: 0))
+        .accessibilityIdentifier("drome.artist.screen")
     }
 
     // MARK: - Actions

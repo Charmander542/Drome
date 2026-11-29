@@ -22,30 +22,21 @@ struct GenreDetailView: View {
                 List {
                     if !songs.isEmpty {
                         Section {
-                            HStack(spacing: 12) {
-                                Button {
-                                    player.play(songs, startAt: 0,
-                                                context: PlaybackContext(label: genre.displayName, kind: .genre))
-                                } label: {
-                                    Label("Play", systemImage: "play.fill")
-                                        .frame(maxWidth: .infinity)
+                            LibraryPlayShuffleRow(
+                                canPlay: !songs.isEmpty,
+                                onPlay: {
+                                    player.play(
+                                        songs, startAt: 0,
+                                        context: PlaybackContext(label: genre.displayName, kind: .genre))
+                                },
+                                onShuffle: {
+                                    player.playShuffled(
+                                        songs,
+                                        context: PlaybackContext(label: genre.displayName, kind: .genre))
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(DromeTheme.accent)
-                                .foregroundStyle(.black)
-
-                                Button {
-                                    player.playShuffled(songs,
-                                                        context: PlaybackContext(label: genre.displayName, kind: .genre))
-                                } label: {
-                                    Label("Shuffle", systemImage: "shuffle")
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(.white)
-                            }
+                            )
                             .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                            .listRowInsets(DromeTheme.DetailInsets.actions)
                         }
 
                         Section("Songs") {
@@ -56,7 +47,7 @@ struct GenreDetailView: View {
                                                     context: PlaybackContext(label: genre.displayName, kind: .genre))
                                     }
                                     .listRowBackground(DromeTheme.background)
-                                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                                    .listRowInsets(DromeTheme.DetailInsets.songRow)
                             }
                         }
                     }

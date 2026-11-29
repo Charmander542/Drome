@@ -37,11 +37,8 @@ struct SettingsHomeNetworkView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Home network")
-        .navigationBarTitleDisplayMode(.large)
         .onAppear {
             homeURLText = session.account.homeURL?.absoluteString ?? ""
             customHeadersText = session.account.customHeaders

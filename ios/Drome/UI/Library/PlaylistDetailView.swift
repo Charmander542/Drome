@@ -237,6 +237,7 @@ struct PlaylistDetailView: View {
                     .rotationEffect(.degrees(90))
             }
             .accessibilityLabel("More")
+            .accessibilityIdentifier("drome.playlist.more")
         }
     }
 
@@ -262,7 +263,7 @@ struct PlaylistDetailView: View {
             Section {
                 playlistHeader(playlist)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
+                    .listRowInsets(DromeTheme.DetailInsets.header)
 
                 LibraryPlayShuffleRow(
                     canPlay: canPlay,
@@ -279,7 +280,7 @@ struct PlaylistDetailView: View {
                     }
                 )
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .listRowInsets(DromeTheme.DetailInsets.actions)
 
                 if !isSystem {
                     Button {
@@ -328,7 +329,7 @@ struct PlaylistDetailView: View {
                                         context: PlaybackContext(label: playlist.name, kind: contextKind))
                         }
                         .listRowBackground(DromeTheme.background)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowInsets(DromeTheme.DetailInsets.songRow)
                 }
                 .onMove(perform: isEditing && !isSystem ? move : nil)
                 .onDelete(perform: isSystem ? nil : deleteSongs)
@@ -355,6 +356,7 @@ struct PlaylistDetailView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .accessibilityIdentifier("drome.playlist.screen")
         .environment(\.editMode, .constant(isEditing ? .active : .inactive))
         .task(id: "\(playlistID)-\(allSongs.count)-\(suggestionRefreshToken)") {
             await loadSuggestions()
@@ -388,7 +390,7 @@ struct PlaylistDetailView: View {
                 ForEach(suggestions) { item in
                     suggestionRow(item)
                         .listRowBackground(DromeTheme.background)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowInsets(DromeTheme.DetailInsets.songRow)
                 }
             }
         } header: {
@@ -471,15 +473,15 @@ struct PlaylistDetailView: View {
     }
 
     private func playlistHeader(_ playlist: PlaylistWithSongs) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: DromeTheme.Space.rail) {
             ZStack {
                 playlistHeroArtwork(playlist)
                 .frame(width: 180, height: 180)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.hero, style: .continuous))
                 .shadow(color: .black.opacity(0.4), radius: 18, y: 10)
                 .overlay {
                     if isUploadingCover {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: DromeTheme.Radius.hero, style: .continuous)
                             .fill(.black.opacity(0.45))
                         ProgressView()
                     }
@@ -1293,6 +1295,7 @@ struct PlaylistMoreSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .accessibilityIdentifier("drome.playlist.more.sheet")
     }
 
     private func dismissThen(_ action: @escaping () -> Void) {

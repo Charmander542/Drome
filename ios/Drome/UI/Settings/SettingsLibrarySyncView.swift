@@ -55,11 +55,8 @@ struct SettingsLibrarySyncView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Library sync")
-        .navigationBarTitleDisplayMode(.large)
     }
 
     private func refreshLibrary() async {

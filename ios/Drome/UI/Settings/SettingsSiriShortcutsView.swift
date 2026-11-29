@@ -63,13 +63,12 @@ struct SettingsSiriShortcutsView: View {
                 tips
                 openShortcutsButton
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.horizontal, DromeTheme.Space.screen)
+            .padding(.top, DromeTheme.Space.sm)
+            .padding(.bottom, DromeTheme.Space.xl + 4)
         }
         .background(Color.black.ignoresSafeArea())
         .navigationTitle("Siri & Shortcuts")
-        .navigationBarTitleDisplayMode(.large)
     }
 
     private var header: some View {

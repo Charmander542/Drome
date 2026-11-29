@@ -152,11 +152,8 @@ struct SettingsMadeForYouView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Color.black)
+        .settingsListPage()
         .navigationTitle("Made for you")
-        .navigationBarTitleDisplayMode(.inline)
         .task { await loadGenres() }
         .onAppear {
             hydrate()

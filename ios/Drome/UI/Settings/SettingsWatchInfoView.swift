@@ -37,11 +37,8 @@ struct SettingsWatchInfoView: View {
             }
             .listRowBackground(DromeTheme.elevated)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(18)
-        .scrollIndicators(.hidden)
+        .settingsListPage()
         .navigationTitle("Apple Watch")
-        .navigationBarTitleDisplayMode(.large)
     }
 
     private func labelRow(_ title: String, detail: String) -> some View {

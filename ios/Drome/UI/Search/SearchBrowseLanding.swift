@@ -47,16 +47,16 @@ struct SearchBrowseLanding: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
                 Text("Browse Genres")
-                    .font(DromeTheme.sectionFont)
+                    .font(DromeTheme.headlineFont)
                     .foregroundStyle(.white)
 
                 if isLoadingGenres && ranked.isEmpty {
                     ProgressView()
                         .tint(DromeTheme.muted)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
+                        .padding(.vertical, DromeTheme.Space.xl)
                 } else if ranked.isEmpty {
                     Text("Genres from your library will show up here.")
                         .font(.subheadline)
@@ -68,9 +68,9 @@ struct SearchBrowseLanding: View {
                     let rows = stride(from: 0, to: genres.count, by: 2).map { start in
                         Array(genres[start..<min(start + 2, genres.count)])
                     }
-                    VStack(spacing: 14) {
+                    VStack(spacing: DromeTheme.Space.rail) {
                         ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                            HStack(spacing: 12) {
+                            HStack(spacing: DromeTheme.Space.md) {
                                 ForEach(row) { genre in
                                     Button {
                                         selectedGenre = genre
@@ -109,9 +109,9 @@ struct SearchBrowseLanding: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 28)
+            .padding(.horizontal, DromeTheme.Space.screen)
+            .padding(.top, DromeTheme.Space.xs)
+            .padding(.bottom, DromeTheme.Space.xl + 4)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

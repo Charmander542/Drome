@@ -27,14 +27,9 @@ struct ListeningStatsView: View {
                 topSongsSection
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollIndicators(.hidden)
-        .scrollContentBackground(.hidden)
-        .background(Color.black)
+        .settingsListPage()
         .navigationTitle("Your listening")
-        .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("drome.listening.stats")
-        .preferredColorScheme(.dark)
         .onAppear { reload() }
         .onChange(of: period) { _, _ in reload() }
     }
