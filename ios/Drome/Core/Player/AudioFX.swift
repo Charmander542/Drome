@@ -574,8 +574,10 @@ final class EqualizerProcessor {
     }
 
     /// Attach the EQ mix before the item is inserted / played.
-    /// Always attaches a tap (Flat stays dry via wet≈0) so enabling EQ mid-track
-    /// only updates published gains — never recreates `audioMix` on a playing item.
+    ///
+    /// Must be awaited: setting `audioMix` on an already-playing item is a
+    /// common "UI says playing, speaker is silent" failure mode. Flat curves
+    /// keep a dry tap (wet≈0) so mid-track EQ only updates gains.
     func attach(to item: AVPlayerItem) async {
         if item.audioMix != nil { return }
         guard let mix = await makeMix(for: item.asset) else { return }

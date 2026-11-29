@@ -173,6 +173,17 @@ enum PlaybackResilience {
         return end + tolerance >= target
     }
 
+    /// Playhead advancing while AVPlayer.volume is still at the mute floor —
+    /// the live-report "says playing / can't hear" state.
+    static func isMutedWhilePlaying(
+        wantsToPlay: Bool,
+        isEngaged: Bool,
+        volume: Float,
+        playheadAdvancing: Bool
+    ) -> Bool {
+        wantsToPlay && isEngaged && volume <= 0.001 && playheadAdvancing
+    }
+
     /// Best duration for scrubber / remaining-time UI.
     static func reconciledDuration(
         metadata: TimeInterval,

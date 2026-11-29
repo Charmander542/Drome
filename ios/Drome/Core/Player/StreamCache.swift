@@ -243,13 +243,18 @@ final class LosslessAheadCache {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         directory = caches.appendingPathComponent("DromeLosslessAhead", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Extension-less ahead files often fail to decode (AVPlayer needs a
+        // UTI). Drop the legacy stubs so the next prefetch writes `id.flac`.
+        purgeLegacyExtensionlessFiles()
     }
 
     func cachedURL(for songID: String) -> URL? {
-        let url = destination(for: songID)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let url = existingFile(for: songID) else { return nil }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         guard size >= 48_000 else { return nil }
+        // Never hand AVPlayer an extension-less original — those failed at
+        // track start (failedToEnd @ 0s) and forced a resilient MP3 rebuild.
+        guard !url.pathExtension.isEmpty else { return nil }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         return url
     }
@@ -278,21 +283,88 @@ final class LosslessAheadCache {
     func invalidate(songID: String) {
         inflight[songID]?.cancel()
         inflight[songID] = nil
-        try? FileManager.default.removeItem(at: destination(for: songID))
+        for url in allFiles(for: songID) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
-    private func destination(for songID: String) -> URL {
-        let id = songID
+    private func sanitizedID(_ songID: String) -> String {
+        songID
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
-        return directory.appendingPathComponent(id)
+    }
+
+    private func destination(for songID: String, ext: String) -> URL {
+        let base = sanitizedID(songID)
+        let clean = ext.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if clean.isEmpty {
+            return directory.appendingPathComponent(base)
+        }
+        return directory.appendingPathComponent("\(base).\(clean)")
+    }
+
+    private func existingFile(for songID: String) -> URL? {
+        let files = allFiles(for: songID)
+        // Prefer a real extension; fall back to legacy extension-less only for
+        // invalidate/trim — cachedURL rejects those.
+        return files.first { !$0.pathExtension.isEmpty } ?? files.first
+    }
+
+    private func allFiles(for songID: String) -> [URL] {
+        let base = sanitizedID(songID)
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ) else { return [] }
+        return entries.filter { url in
+            let name = url.deletingPathExtension().lastPathComponent
+            return name == base || url.lastPathComponent == base
+        }
+    }
+
+    private func purgeLegacyExtensionlessFiles() {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for url in entries where url.pathExtension.isEmpty {
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    /// Pick a path extension AVPlayer can type from tags + magic bytes.
+    static func fileExtension(for song: Song, header: Data) -> String {
+        if let suffix = song.suffix?.trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+           !suffix.isEmpty {
+            return suffix.lowercased()
+        }
+        if header.starts(with: Data("fLaC".utf8)) { return "flac" }
+        if header.starts(with: Data("ID3".utf8)) { return "mp3" }
+        if header.starts(with: Data("OggS".utf8)) { return "ogg" }
+        if header.count >= 2, header[0] == 0xFF, (header[1] & 0xE0) == 0xE0 {
+            return "mp3"
+        }
+        let type = (song.contentType ?? "").lowercased()
+        if type.contains("flac") { return "flac" }
+        if type.contains("mpeg") || type.contains("mp3") { return "mp3" }
+        if type.contains("ogg") || type.contains("vorbis") || type.contains("opus") {
+            return "ogg"
+        }
+        if type.contains("mp4") || type.contains("m4a") || type.contains("aac") {
+            return "m4a"
+        }
+        if type.contains("wav") { return "wav" }
+        if type.contains("aiff") { return "aiff" }
+        return "flac"
     }
 
     private func download(_ song: Song) async -> URL? {
         guard let remote = client.streamURL(songId: song.id, compatibleWithAirPlay: false) else {
             return nil
         }
-        let dest = destination(for: song.id)
         do {
             let (temp, response) = try await client.session.download(from: remote)
             if Task.isCancelled {
@@ -324,7 +396,12 @@ final class LosslessAheadCache {
                 try? FileManager.default.removeItem(at: temp)
                 return nil
             }
-            try? FileManager.default.removeItem(at: dest)
+            let ext = Self.fileExtension(for: song, header: head)
+            let dest = destination(for: song.id, ext: ext)
+            // Drop any prior extension / extension-less sibling for this id.
+            for url in allFiles(for: song.id) {
+                try? FileManager.default.removeItem(at: url)
+            }
             try FileManager.default.moveItem(at: temp, to: dest)
             return dest
         } catch {
