@@ -72,6 +72,9 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var bufferProgress: Double = 0
     /// Waiting on the network / decoder — drives a quiet scrubber pulse.
     @Published private(set) var isBuffering: Bool = false
+    /// True while the first-buffer ladder is stuck with no playable bytes —
+    /// UI should show "Slow connection" instead of auto-skipping.
+    @Published private(set) var isSlowConnection: Bool = false
 
     var autoplayProvider: AutoplayProvider?
     /// True while the active context is the Made for you / Nonstop endless station.
@@ -128,6 +131,17 @@ final class PlayerEngine: ObservableObject {
     private var fadeInGain: Float = 1
     /// True while `beginOverlapCrossfade` is swapping players + calling setCurrent.
     private var overlapHandoffInProgress = false
+    /// First-buffer ladder attempt for the current item (0 = baseline).
+    private var firstBufferLadderAttempt = 0
+    /// Override bitrate for the next rebuildWindow (ladder / probe).
+    private var forcedStreamBitRate: Int?
+    /// Wall-clock when the current item was inserted (first-byte watchdog).
+    private var itemInsertedAt: Date?
+    /// Separate from decode stalls — no loaded ranges yet.
+    private var awaitingFirstByte = false
+    private var firstByteWatchTask: Task<Void, Never>?
+    /// Cached link-probe result for the current host.
+    private var lastLinkProbe: (rttMs: Double, firstByteMs: Double, at: Date)?
     /// KVO / time-observer bindings for the current `player` instance only.
     private var playerInstanceCancellables = Set<AnyCancellable>()
     private var seekEpoch = 0
@@ -540,7 +554,8 @@ final class PlayerEngine: ObservableObject {
             return "server-mp3-320"
         }
         if shouldUseResilientStream {
-            return "server-mp3-\(resilientMaxBitRate)"
+            let bitRate = forcedStreamBitRate ?? probedOrBaselineBitRate()
+            return "server-mp3-\(bitRate)"
         }
         return "server-raw"
         #endif
@@ -563,6 +578,29 @@ final class PlayerEngine: ObservableObject {
         }
         if format == "raw" { return "server-raw" }
         return "server-\(format)"
+    }
+
+
+    /// Whether the live AVPlayer item is a compressed stream (nil if unknown).
+    private func currentStreamIsCompressed() -> Bool? {
+        guard let url = (player.currentItem?.asset as? AVURLAsset)?.url else { return nil }
+        if url.isFileURL {
+            // Local downloads are typically the original format; stream-cache MP3
+            // files live under DromeStreamCache and count as compressed.
+            return url.path.contains("DromeStreamCache")
+        }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let format = (items.first(where: { $0.name == "format" })?.value ?? "raw").lowercased()
+        if format == "flac" || format == "raw" { return false }
+        if format == "mp3" || format == "aac" || format == "m4a" { return true }
+        let s = url.absoluteString.lowercased()
+        if s.hasSuffix(".flac") { return false }
+        if s.hasSuffix(".mp3") || s.hasSuffix(".m4a") || s.hasSuffix(".aac") { return true }
+        return nil
+    }
+
+    private func logRebuildReason(_ reason: String) {
+        DromeDiagnostics.logPlayer("rebuild reason=\(reason) \(diagnosticStateLine())")
     }
 
     private func handlePossibleCellularStreamChange(regained: Bool = false) {
@@ -1166,6 +1204,11 @@ final class PlayerEngine: ObservableObject {
         if abs(nextBuffer - bufferProgress) >= 0.02 {
             bufferProgress = nextBuffer
         }
+        #if !os(tvOS)
+        if awaitingFirstByte, !item.loadedTimeRanges.isEmpty {
+            noteFirstByteArrived()
+        }
+        #endif
         let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             || (wantsToPlay && item.isPlaybackBufferEmpty && !item.isPlaybackLikelyToKeepUp)
         if waiting != isBuffering {
@@ -1510,12 +1553,17 @@ final class PlayerEngine: ObservableObject {
                 self.flushPendingSharePlaySnapshotIfNeeded()
                 return
             }
+            // First bytes arrived — clear slow-connection / first-byte watch.
+            if !item.loadedTimeRanges.isEmpty {
+                self.noteFirstByteArrived()
+            }
             if self.itemIsSafeToStart(item) {
                 self.itemReadyTimeout?.cancel()
                 self.itemReadyCancellable = nil
                 self.restorePlayerOutputVolume()
                 self.player.play()
                 self.flushPendingSharePlaySnapshotIfNeeded()
+                self.schedulePrefetchAfterPlayable()
             }
         }
     }
@@ -2267,7 +2315,15 @@ final class PlayerEngine: ObservableObject {
         isBuffering = startPlaying
         #if !os(tvOS)
         clearStallRecoveryState(resetForcedResilient: true)
+        streamCache.cancelPrefetch()
+        firstBufferLadderAttempt = 0
+        forcedStreamBitRate = nil
+        isSlowConnection = false
+        refreshLinkProbeIfNeeded()
         #endif
+        // Align sticky compressed flag with the route for the *new* track so a
+        // leftover stallForced MP3 flag can't trigger a mid-song FLAC rebuild.
+        lastCellularCompressed = shouldUseResilientStream
         DromeDiagnostics.logPlayer(
             "setCurrent \(playItem.song.id) «\(playItem.song.title)» play=\(startPlaying) \(diagnosticStateLine())")
         if startPlaying {
@@ -2278,6 +2334,15 @@ final class PlayerEngine: ObservableObject {
         // Play first — session pin / artwork / scrobble used to run before
         // rebuild and added noticeable delay on downloaded taps.
         rebuildWindow(startPlaying: startPlaying)
+        // After insert, prefer the live item format when known.
+        if let live = currentStreamIsCompressed() {
+            lastCellularCompressed = live
+        }
+        #if !os(tvOS)
+        if startPlaying, shouldUseResilientStream || isBluetoothRouteActive {
+            armFirstByteWatch()
+        }
+        #endif
         applyAudioFXVolume(animated: false)
         // Pin playhead at 0 after insert so a crash mid-rebuild doesn't restore
         // the next song at the previous playhead (~⅓).
@@ -2389,10 +2454,11 @@ final class PlayerEngine: ObservableObject {
             return client.streamURL(songId: song.id, compatibleWithAirPlay: true)
         }
         if shouldUseResilientStream {
+            let bitRate = forcedStreamBitRate ?? probedOrBaselineBitRate()
             return client.streamURL(
                 songId: song.id,
                 format: "mp3",
-                maxBitRate: resilientMaxBitRate,
+                maxBitRate: bitRate,
                 estimateContentLength: true)
         }
         // A finished original on disk starts like a download. Anything still
@@ -2407,6 +2473,20 @@ final class PlayerEngine: ObservableObject {
     /// 192 kbps on Funnel/remote hosts; 256 on cellular against LAN.
     private var resilientMaxBitRate: Int {
         PlaybackPreferences.preferredMaxBitRate(serverHost: activeStreamHost)
+    }
+
+    /// Baseline resilient bitrate, optionally lowered by a quick link probe.
+    private func probedOrBaselineBitRate() -> Int {
+        let baseline = resilientMaxBitRate
+        guard let probe = lastLinkProbe,
+              Date().timeIntervalSince(probe.at) < 60 else {
+            return baseline
+        }
+        let picked = PlaybackResilience.probedStartingBitRate(
+            rttMs: probe.rttMs, firstByteMs: probe.firstByteMs, baseline: baseline)
+        DromeDiagnostics.logPlayer(
+            "bitrate \(picked.bitRate) reason=\(picked.reason)")
+        return picked.bitRate
     }
 
     private var remoteAwareCoverSize: Int {
@@ -4296,13 +4376,23 @@ final class PlayerEngine: ObservableObject {
 
     private func rebuildFromCacheOrStream(position: TimeInterval, reason: String) {
         guard wantsToPlay, let song = current?.song else { return }
+        streamCache.cancelPrefetch()
+        // First-byte / no-buffer path uses the bitrate ladder instead of
+        // identical rebuilds that abort the server's in-flight transcode.
+        if reason.contains("ready-timeout") || reason.contains("first-byte")
+            || awaitingFirstByte
+        {
+            escalateFirstBufferLadder(song: song, position: position, reason: reason)
+            return
+        }
         stallRebuildCountForTrack += 1
         if stallRebuildCountForTrack > PlaybackResilience.maxRebuildsPerTrack {
             DromeDiagnostics.logIncident(
-                "circuit-break:\(reason) after \(stallRebuildCountForTrack) → skip",
+                "circuit-break:\(reason) after \(stallRebuildCountForTrack) → slow-connection",
                 player: self)
-            clearStallRecoveryState(resetForcedResilient: true)
-            advanceAfterCurrentEnds(playImmediately: wantsToPlay)
+            clearStallRecoveryState(resetForcedResilient: false)
+            isSlowConnection = true
+            // Do NOT auto-skip on a slow pipe — surface UI and keep waiting.
             return
         }
         // 2nd+ rebuild: nuke stream cache so we don't reattach a truncated file.
@@ -4311,8 +4401,8 @@ final class PlayerEngine: ObservableObject {
         }
         let resumeAt = PlaybackResilience.recoveryElapsed(
             accurate: position, published: elapsed)
-        DromeDiagnostics.logPlayer(
-            "stall rebuild (\(reason)) #\(stallRebuildCountForTrack) pos=\(Int(resumeAt))s")
+        logRebuildReason(
+            "stall (\(reason)) #\(stallRebuildCountForTrack) pos=\(Int(resumeAt))s")
         stallRecoveryTask?.cancel()
         stallRecoveryTask = nil
         stallRebuildTask?.cancel()
@@ -4335,30 +4425,138 @@ final class PlayerEngine: ObservableObject {
         } else if resume {
             kickPlaybackIfNeeded()
         }
-        // Kick a cache fill so the *next* stall can play from disk.
-        Task { [weak self] in
-            guard let self else { return }
-            _ = try? await self.streamCache.fileURL(
-                for: song, maxBitRate: resilientMaxBitRate)
+        // Don't duplicate a full transcode of the playing song into StreamCache
+        // here — that aborted the server's in-flight encode. Prefetch the *next*
+        // track only after this item has a playable buffer.
+    }
+
+    private func prefetchUpcomingIntoCache() {
+        schedulePrefetchAfterPlayable()
+    }
+
+    /// Prefetch only the next track, only after the current item has bytes.
+    private func schedulePrefetchAfterPlayable() {
+        guard shouldUseResilientStream
+                || ConnectivityMonitor.lastIsCellularOnly
+                || isBluetoothRouteActive else { return }
+        guard let item = player.currentItem,
+              !item.loadedTimeRanges.isEmpty || itemIsSafeToStart(item) else { return }
+        let next = peekUpcoming(limit: 1).first?.song
+        streamCache.prefetchNext(
+            next,
+            excludingPlayingID: current?.song.id,
+            maxBitRate: forcedStreamBitRate ?? resilientMaxBitRate)
+    }
+
+    private func noteFirstByteArrived() {
+        guard awaitingFirstByte || isSlowConnection else { return }
+        awaitingFirstByte = false
+        isSlowConnection = false
+        firstByteWatchTask?.cancel()
+        firstByteWatchTask = nil
+        DromeDiagnostics.logPlayer("first-byte arrived ladder=\(firstBufferLadderAttempt)")
+        schedulePrefetchAfterPlayable()
+    }
+
+    private func armFirstByteWatch() {
+        firstByteWatchTask?.cancel()
+        awaitingFirstByte = true
+        itemInsertedAt = Date()
+        isSlowConnection = false
+        firstByteWatchTask = Task { [weak self] in
+            let timeout = PlaybackResilience.firstByteTimeoutSeconds
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                self.prefetchUpcomingIntoCache()
+                guard let self, self.awaitingFirstByte, self.wantsToPlay else { return }
+                let item = self.player.currentItem
+                let hasBytes = (item?.loadedTimeRanges.isEmpty == false)
+                guard !hasBytes else {
+                    self.noteFirstByteArrived()
+                    return
+                }
+                DromeDiagnostics.logPlayer(
+                    "first-byte timeout \(Int(timeout))s ladder=\(self.firstBufferLadderAttempt)")
+                self.scheduleStallRecovery(reason: "first-byte", force: true)
             }
         }
     }
 
-    private func prefetchUpcomingIntoCache() {
-        // Warm cache on cellular-only / resilient / Bluetooth — A2DP is where
-        // HTTP underruns hurt most, and local MP3 survives path flaps.
-        // Skip on LAN Wi‑Fi so we don't seed MP3 that would override FLAC.
-        guard shouldUseResilientStream
-                || ConnectivityMonitor.lastIsCellularOnly
-                || isBluetoothRouteActive else { return }
-        var songs: [Song] = []
-        if let current { songs.append(current.song) }
-        songs.append(contentsOf: peekUpcoming(limit: AudioFXPreferences.prefetchCount).map(\.song))
-        streamCache.prefetch(songs, maxBitRate: resilientMaxBitRate)
+    private func escalateFirstBufferLadder(song: Song, position: TimeInterval, reason: String) {
+        firstBufferLadderAttempt += 1
+        let baseline = forcedStreamBitRate ?? resilientMaxBitRate
+        let next = PlaybackResilience.firstBufferLadderBitRate(
+            attempt: firstBufferLadderAttempt, baseline: baseline)
+        if let next {
+            forcedStreamBitRate = next
+            logRebuildReason(
+                "first-buffer ladder #\(firstBufferLadderAttempt) → \(next)kbps (\(reason))")
+            stallForcedResilient = true
+            lastCellularCompressed = true
+            beginRecoveryQuietPeriod(3.0)
+            let resume = wantsToPlay
+            rebuildWindow(startPlaying: false)
+            if resume { setPlaybackIntent(true) }
+            if position > 0.5 {
+                seekWhenSeekable(to: position, thenPlay: resume)
+            } else if resume {
+                kickPlaybackIfNeeded()
+            }
+            armFirstByteWatch()
+            return
+        }
+        // Final step: download this song only into StreamCache (one transcode),
+        // then play from disk. Never auto-skip.
+        isSlowConnection = true
+        DromeDiagnostics.logPlayer(
+            "first-buffer ladder exhausted → download-only + slow-connection \(song.id)")
+        Task { [weak self] in
+            guard let self else { return }
+            _ = try? await self.streamCache.fileURL(
+                for: song, maxBitRate: min(128, baseline))
+            await MainActor.run {
+                guard self.current?.song.id == song.id, self.wantsToPlay else { return }
+                self.stallForcedResilient = true
+                self.beginRecoveryQuietPeriod(2.0)
+                self.rebuildWindow(startPlaying: true)
+            }
+        }
+    }
+
+    /// Quick HEAD/GET probe of the stream host to pick a starting bitrate.
+    private func refreshLinkProbeIfNeeded() {
+        if let last = lastLinkProbe, Date().timeIntervalSince(last.at) < 45 { return }
+        guard let base = client.baseURL else { return }
+        let probeURL = base.appendingPathComponent("rest/ping.view")
+        Task.detached { [weak self] in
+            let start = Date()
+            var req = URLRequest(url: probeURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 4
+            let ttfb: Double
+            let rtt: Double
+            do {
+                let (_, response) = try await URLSession.shared.data(for: req)
+                let elapsed = Date().timeIntervalSince(start) * 1000
+                rtt = elapsed
+                ttfb = elapsed
+                _ = response
+            } catch {
+                rtt = 5000
+                ttfb = 5000
+            }
+            await MainActor.run {
+                self?.lastLinkProbe = (rttMs: rtt, firstByteMs: ttfb, at: Date())
+                let picked = PlaybackResilience.probedStartingBitRate(
+                    rttMs: rtt, firstByteMs: ttfb,
+                    baseline: self?.resilientMaxBitRate ?? 192)
+                DromeDiagnostics.logPlayer(
+                    "link-probe rtt=\(Int(rtt))ms ttfb=\(Int(ttfb))ms → \(picked.bitRate) (\(picked.reason))")
+            }
+        }
     }
     #endif
+
 
     // MARK: - Scrobbling
 
