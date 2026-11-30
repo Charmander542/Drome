@@ -206,16 +206,65 @@ final class LRCParserTimingTests: XCTestCase {
             10)
     }
 
-    /// Lead 45 ms, arrival 70 ms: unsung at −lead, mid-ramp on the stamp, full at +45 ms.
+    func testSyncClockAddsRouteLag() {
+        XCTAssertEqual(
+            LyricsClock.syncMilliseconds(
+                presentationSeconds: 10.0, userOffsetMs: 50, routeLagMs: 120),
+            10_170)
+        XCTAssertEqual(
+            LyricsClock.syncMilliseconds(
+                presentationSeconds: 0.01, userOffsetMs: -80, routeLagMs: 50),
+            0)
+    }
+
+    /// Tap-to-sync: hearing the line late → positive nudge; early → negative.
+    func testTapSyncOffsetLocksLineToPlayhead() {
+        XCTAssertEqual(
+            LyricsClock.tapSyncOffsetMs(lineStartMs: 10_000, presentationMs: 9_800),
+            200)
+        XCTAssertEqual(
+            LyricsClock.tapSyncOffsetMs(lineStartMs: 10_000, presentationMs: 10_250),
+            -250)
+        XCTAssertEqual(
+            LyricsClock.tapSyncOffsetMs(lineStartMs: 10_000, presentationMs: 10_000),
+            0)
+        XCTAssertEqual(
+            LyricsClock.tapSyncOffsetMs(lineStartMs: 1_000, presentationMs: 20_000),
+            -8_000)
+        XCTAssertEqual(
+            LyricsClock.tapSyncOffsetMs(lineStartMs: 20_000, presentationMs: 1_000),
+            8_000)
+    }
+
+    /// After tap-sync, the combined clock lights the line at the heard playhead.
+    func testTapSyncThenClockAgreesAtHeardMoment() {
+        let lineStart = 45_000
+        let heardAt = 44_700
+        let routeLag = 100
+        let nudge = LyricsClock.tapSyncOffsetMs(
+            lineStartMs: lineStart, presentationMs: heardAt + routeLag)
+        let synced = LyricsClock.syncMilliseconds(
+            presentationSeconds: Double(heardAt) / 1000,
+            userOffsetMs: nudge,
+            routeLagMs: routeLag)
+        XCTAssertEqual(synced, lineStart)
+    }
+
+    /// Lead == arrival: unsung at −lead, full brightness exactly on the stamp.
     func testWordArrivalLightsOnTheStamp() {
         let lead = LyricsClock.wordLeadMs
-        let mid = LyricsClock.unsungOpacity
-            + (LyricsClock.sungOpacity - LyricsClock.unsungOpacity)
-            * Double(lead) / Double(LyricsClock.wordArrivalMs)
+        XCTAssertEqual(LyricsClock.wordArrivalMs, lead)
         XCTAssertEqual(LyricsClock.wordOpacity(elapsedMs: -lead), LyricsClock.unsungOpacity)
-        XCTAssertEqual(LyricsClock.wordOpacity(elapsedMs: 0), mid, accuracy: 0.001)
-        XCTAssertEqual(LyricsClock.wordOpacity(elapsedMs: 45), LyricsClock.sungOpacity, accuracy: 0.001)
+        XCTAssertEqual(
+            LyricsClock.wordOpacity(elapsedMs: 0), LyricsClock.sungOpacity, accuracy: 0.001)
+        XCTAssertEqual(
+            LyricsClock.wordOpacity(elapsedMs: lead), LyricsClock.sungOpacity, accuracy: 0.001)
         XCTAssertEqual(LyricsClock.wordOpacity(elapsedMs: 400), LyricsClock.sungOpacity)
+        // Mid-ramp halfway through the lead window.
+        let mid = LyricsClock.unsungOpacity
+            + (LyricsClock.sungOpacity - LyricsClock.unsungOpacity) * 0.5
+        XCTAssertEqual(
+            LyricsClock.wordOpacity(elapsedMs: -lead / 2), mid, accuracy: 0.001)
     }
 
     func testAlignedMarkerAndTimingStamp() {
@@ -244,6 +293,41 @@ final class LRCParserTimingTests: XCTestCase {
         XCTAssertEqual(KaraokeResume.chooseElapsed(accurate: 0.2, published: 45, seekInFlight: false), 0.2)
         XCTAssertEqual(KaraokeResume.chooseElapsed(accurate: -1, published: 30, seekInFlight: false), 30)
         XCTAssertEqual(KaraokeResume.chooseElapsed(accurate: 0.05, published: 28, seekInFlight: true), 28)
+        // Lyric tap / scrub: prefer the requested target over the stale published.
+        XCTAssertEqual(
+            KaraokeResume.chooseElapsed(
+                accurate: 12.0,
+                published: 12.0,
+                seekInFlight: true,
+                seekTarget: 95.5),
+            95.5)
+    }
+
+    /// Near-zero AV glitch after seek → keep optimistic published. A real
+    /// mid-track disagree (scrub landed early) must trust AV immediately.
+    func testKaraokeResumePostSeekZeroGlitchOnly() {
+        XCTAssertEqual(
+            KaraokeResume.chooseElapsed(
+                accurate: 0.05,
+                published: 95.0,
+                seekInFlight: false,
+                sinceSeekApplied: 0.2),
+            95.0)
+        // Scrub asked for near-end; AV landed ~30s earlier — follow AV.
+        XCTAssertEqual(
+            KaraokeResume.chooseElapsed(
+                accurate: 70.0,
+                published: 95.0,
+                seekInFlight: false,
+                sinceSeekApplied: 0.2),
+            70.0)
+        XCTAssertEqual(
+            KaraokeResume.chooseElapsed(
+                accurate: 95.1,
+                published: 95.0,
+                seekInFlight: false,
+                sinceSeekApplied: 0.2),
+            95.1)
     }
 
     /// Stall-recovery rebuild: AV often reports ~0 before the resume seek —
@@ -306,7 +390,7 @@ final class LRCParserTimingTests: XCTestCase {
             ms)
     }
 
-    /// Walk a word-synced line at display rate; ~80% lit should land within ~50 ms of the stamp.
+    /// Walk a word-synced line at display rate; full brightness lands on the stamp (±1 frame).
     func testMeasuredWordsLockToStampsAtFrameRate() {
         let lines = LRCParser.parse("""
             [00:01.00] <00:01.00>Hello <00:01.40>there <00:01.90>world
@@ -314,14 +398,10 @@ final class LRCParserTimingTests: XCTestCase {
             """)
         let words = lines[0].words
         XCTAssertEqual(words.map(\.startMs), [1_000, 1_400, 1_900])
-        let rampFraction = 0.8
-        let clearlyLit = LyricsClock.unsungOpacity
-            + (LyricsClock.sungOpacity - LyricsClock.unsungOpacity) * rampFraction
-        let expectedLitAt = Int((Double(LyricsClock.wordArrivalMs) * rampFraction).rounded())
-            - LyricsClock.wordLeadMs
+        let clearlyLit = LyricsClock.sungOpacity - 0.02
         for word in words {
             var crossed: Int?
-            var step = word.startMs - 80
+            var step = word.startMs - LyricsClock.wordLeadMs - 16
             while step <= word.startMs + 80 {
                 let playhead = LyricsClock.syncMilliseconds(
                     presentationSeconds: Double(step) / 1000,
@@ -331,14 +411,14 @@ final class LRCParserTimingTests: XCTestCase {
                     crossed = playhead
                     break
                 }
-                step += 16
+                step += 8
             }
             guard let litAt = crossed else {
                 XCTFail("\(word.text) never reached a clear highlight")
                 continue
             }
-            XCTAssertLessThanOrEqual(abs(litAt - (word.startMs + expectedLitAt)), 16)
-            XCTAssertLessThan(abs(litAt - word.startMs), 50)
+            // Full brightness should land on the stamp (lead == arrival).
+            XCTAssertLessThanOrEqual(abs(litAt - word.startMs), 8)
         }
         let atHello = LyricsClock.syncMilliseconds(presentationSeconds: 1.0, userOffsetMs: 0)
         XCTAssertTrue(words[0].isLit(atMs: atHello))
@@ -346,6 +426,19 @@ final class LRCParserTimingTests: XCTestCase {
         XCTAssertEqual(LRCParser.currentLineIndex(lines: lines, atMs: atHello), 0)
         XCTAssertEqual(LRCParser.currentLineIndex(lines: lines, atMs: 2_999), 0)
         XCTAssertEqual(LRCParser.currentLineIndex(lines: lines, atMs: 3_000), 1)
+    }
+
+    /// Constant route lag + per-song nudge must not invent progressive drift.
+    func testCombinedNudgeIsConstantAcrossSong() {
+        let route = 150
+        let song = 80
+        for t in stride(from: 0, through: 240, by: 30) {
+            let a = LyricsClock.syncMilliseconds(
+                presentationSeconds: Double(t), userOffsetMs: song, routeLagMs: route)
+            let b = LyricsClock.syncMilliseconds(
+                presentationSeconds: Double(t + 60), userOffsetMs: song, routeLagMs: route)
+            XCTAssertEqual(b - a, 60_000)
+        }
     }
 
     func testSerializeOffsetRoundTrip() {

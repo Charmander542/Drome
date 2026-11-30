@@ -211,7 +211,7 @@ struct ArtistDetailView: View {
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
-                // Only the final portrait/cover — never paint Navidrome then swap to Spotify.
+                // Navidrome first, Spotify portrait upgrades in place (holdImage avoids flash).
                 RemoteImage(
                     url: heroImageURL,
                     placeholderSymbol: "person.crop.rectangle",
@@ -391,29 +391,15 @@ struct ArtistDetailView: View {
         }
     }
 
-    /// One final hero URL: Spotify/wishlist portrait when available, otherwise
-    /// Navidrome artist image / cover. Never returns an interim that will swap.
-    private func resolveHeroImage(_ artist: ArtistWithAlbums) async -> URL? {
+    /// First available hero URL — cached portrait, then Navidrome. Never upgraded later.
+    private func provisionalHeroURL(_ artist: ArtistWithAlbums) -> URL? {
         if let cached = session.artistImages.memoryURL(artistId: artist.id) {
             return cached
-        }
-        if let resolved = await session.artistImages.resolve(
-            artistId: artist.id, name: artist.name, wishlist: session.wishlist)
-        {
-            return resolved
         }
         if let raw = artist.artistImageUrl, let url = URL(string: raw), !raw.isEmpty {
             return url
         }
         return session.artworkURL(id: artist.coverArt ?? artist.id, size: 800)
-    }
-
-    /// Decode before assigning so the first paint is the real bitmap.
-    private func commitHeroImage(_ url: URL?) async {
-        guard let url else { return }
-        _ = await ImageLoader.shared.image(for: url)
-        guard !Task.isCancelled else { return }
-        heroImageURL = url
     }
 
     // MARK: - Load
@@ -439,24 +425,30 @@ struct ArtistDetailView: View {
             // Albums + cover art are enough to paint. Biography, top songs, and
             // search used to block the hero and every album thumbnail.
             let loaded = try await session.client.artist(id: artistID)
-            // Only paint a cached portrait immediately — never a cover that will
-            // flip to Spotify a moment later.
+            // Paint once and keep it — no Spotify swap after first art.
+            let hero = provisionalHeroURL(loaded)
             apply(
                 artist: loaded,
                 topSongs: topSongs,
                 owned: ownedSongs,
                 related: relatedArtists,
                 bio: biography,
-                hero: session.artistImages.memoryURL(artistId: loaded.id))
+                hero: hero)
             isLoading = false
+            if let hero {
+                ImageLoader.shared.prefetch([hero], limit: 1, priority: .userInitiated)
+            }
+            // Warm portrait store for *next* open without changing this hero.
+            Task {
+                _ = await session.artistImages.resolve(
+                    artistId: loaded.id, name: loaded.name, wishlist: session.wishlist)
+            }
             warmImages(artist: loaded, songs: topSongs + ownedSongs)
 
             async let topTask = session.client.topSongs(artistName: loaded.name, count: 10)
             async let searchTask = session.client.search(
                 loaded.name, artistCount: 0, albumCount: 0, songCount: 40)
             async let infoTask = session.client.artistInfo2(id: loaded.id, count: 12)
-            // Resolve the one hero in parallel with song lists.
-            async let heroTask = resolveHeroImage(loaded)
 
             let fetchedTop = (try? await topTask) ?? []
             let search = try? await searchTask
@@ -492,7 +484,7 @@ struct ArtistDetailView: View {
             }
             let bio = info?.plainBiography.flatMap { $0.isEmpty ? nil : $0 }
             let relatedFinal = Array(related.prefix(12))
-            // Warm portraits (not album covers) so Fans also like doesn't flip.
+            session.artistImages.warmFromDisk(artistIds: relatedFinal.map(\.id))
             await warmRelatedPortraits(relatedFinal)
             apply(
                 artist: loaded,
@@ -501,8 +493,6 @@ struct ArtistDetailView: View {
                 related: relatedFinal,
                 bio: bio,
                 hero: nil)
-
-            await commitHeroImage(await heroTask)
         } catch {
             if artist == nil {
                 self.error = error.localizedDescription

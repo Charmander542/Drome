@@ -148,8 +148,8 @@ struct HomeView: View {
         } label: {
             Image(systemName: "gearshape.circle.fill")
                 .font(.system(size: 40, weight: .regular))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(DromeTheme.accent)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(DromeTheme.accent, DromeTheme.elevated.opacity(0.94))
                 .padding(4)
                 .contentShape(Circle())
         }

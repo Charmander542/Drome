@@ -170,6 +170,7 @@ struct SettingsSiriShortcutsView: View {
                 .font(.headline)
                 .foregroundStyle(.white)
             tipRow("Missing tracks go to your Wishlist automatically.")
+            tipRow("In CarPlay, Search shows an Ask Siri row — say “play …” without unlocking your phone.")
             tipRow("Name a playlist after you open Library once so Siri can suggest it.")
             tipRow("Pin shortcuts to Control Center or the Lock Screen from the Shortcuts app.")
         }

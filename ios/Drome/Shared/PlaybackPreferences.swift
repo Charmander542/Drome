@@ -179,6 +179,30 @@ enum PlaybackPreferences {
     }
 }
 
+/// Karaoke timing prefs — global route lag plus helpers for lyrics UI.
+@MainActor
+enum LyricsPreferences {
+    private static let routeLagKey = "drome.lyricsRouteLagMs"
+    /// Posted when the global lag changes so open lyrics sheets refresh.
+    static let routeLagDidChange = Notification.Name("drome.lyricsRouteLagDidChange")
+
+    /// Extra milliseconds added to the karaoke clock for Bluetooth / speakers /
+    /// TVs when the heard vocal still lags `AVPlayer.currentTime`. Positive
+    /// advances the highlight. AirPods usually want 0 (currentTime already
+    /// includes route delay). Clamped 0…500 ms.
+    static var routeLagMs: Int {
+        get {
+            let raw = UserDefaults.standard.integer(forKey: routeLagKey)
+            return min(500, max(0, raw))
+        }
+        set {
+            let clamped = min(500, max(0, newValue))
+            UserDefaults.standard.set(clamped, forKey: routeLagKey)
+            NotificationCenter.default.post(name: routeLagDidChange, object: nil)
+        }
+    }
+}
+
 /// One credited artist under a song — optionally linked to a Navidrome artist id.
 struct ArtistCredit: Hashable, Identifiable {
     var id: String { artistId ?? name }

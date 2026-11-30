@@ -58,6 +58,9 @@ final class AppEnvironment: ObservableObject {
             DromeDiagnostics.logPlayer("podcast will start → pause music")
             self?.session?.player.pause()
         }
+        podcastPlayer.onEpisodeEnded = { [weak self] in
+            _ = self?.sleepTimer.consumeNaturalTrackEnd()
+        }
         // Stale Podtrac/Art19 enclosure URLs → refresh feed and retry once.
         podcastPlayer.onRefreshEpisode = { [weak self] episode in
             guard let self else { return nil }
@@ -150,6 +153,9 @@ final class AppEnvironment: ObservableObject {
                 AudioFocus.shared.claim(.music)
                 self?.podcastPlayer.stop()
                 previous?(song)
+            }
+            session.player.shouldPauseAtNaturalTrackEnd = { [weak self] in
+                self?.sleepTimer.consumeNaturalTrackEnd() ?? false
             }
         }
 
@@ -536,9 +542,12 @@ final class AppSession: ObservableObject, Identifiable {
         account: Account, client: SubsonicClient, baseURL: URL
     ) -> DromeConnectClient {
         // Short timeouts so a wedged companion can't stall the Connect loop for minutes.
+        // Don't wait for connectivity — a refused LAN host should fail fast and backoff.
         let connectConfig = URLSessionConfiguration.default
-        connectConfig.timeoutIntervalForRequest = 12
-        connectConfig.timeoutIntervalForResource = 20
+        connectConfig.timeoutIntervalForRequest = 6
+        connectConfig.timeoutIntervalForResource = 12
+        connectConfig.waitsForConnectivity = false
+        connectConfig.httpMaximumConnectionsPerHost = 2
         let connectSession = URLSession(
             configuration: connectConfig,
             delegate: account.allowSelfSigned
@@ -610,6 +619,11 @@ final class AppSession: ObservableObject, Identifiable {
         connectivity = ConnectivityMonitor()
 
         ImageLoader.shared.session = client.imageSession
+        let coverClient = client
+        Task {
+            await CoverFinder.shared.configure(
+                subjectProvider: CoverFinder.subjectProvider(client: coverClient))
+        }
         Task {
             await ServerReachability.probeAndSelect(client: client, account: account)
             await rotation.refresh()

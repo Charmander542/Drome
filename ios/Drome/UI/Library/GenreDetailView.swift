@@ -37,7 +37,9 @@ struct GenreDetailView: View {
                             )
                             .listRowBackground(Color.clear)
                             .listRowInsets(DromeTheme.DetailInsets.actions)
+                            .dromeHideListSeparators()
                         }
+                        .listSectionSeparator(.hidden)
 
                         Section("Songs") {
                             ForEach(Array(songs.prefix(40).enumerated()), id: \.element.id) { _, song in
@@ -48,8 +50,10 @@ struct GenreDetailView: View {
                                     }
                                     .listRowBackground(DromeTheme.background)
                                     .listRowInsets(DromeTheme.DetailInsets.songRow)
+                                    .dromeHideListSeparators()
                             }
                         }
+                        .listSectionSeparator(.hidden)
                     }
 
                     if !albums.isEmpty {
@@ -57,11 +61,14 @@ struct GenreDetailView: View {
                             ForEach(albums) { album in
                                 AlbumMediaRow(album: album, coverSize: 48)
                                     .listRowBackground(DromeTheme.background)
+                                    .dromeHideListSeparators()
                             }
                         }
+                        .listSectionSeparator(.hidden)
                     }
                 }
                 .listStyle(.plain)
+                .listSectionSpacing(0)
                 .scrollContentBackground(.hidden)
             }
         }

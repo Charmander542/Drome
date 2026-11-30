@@ -4,6 +4,20 @@ import Intents
 /// Shared “play this in Drome” resolver for App Intents and SiriKit Media.
 @MainActor
 enum DromeSiriPlayback {
+    /// Synthetic item for “Play music on Drome” / CarPlay assistant with no query.
+    static let libraryShuffleItem = INMediaItem(
+        identifier: "drome:shuffle",
+        title: "Your Library",
+        type: .music,
+        artwork: nil)
+
+    /// Synthetic item for “Continue playing on Drome”.
+    static let resumeItem = INMediaItem(
+        identifier: "drome:resume",
+        title: "Continue Playing",
+        type: .music,
+        artwork: nil)
+
     enum Outcome: Equatable {
         case played(title: String, artist: String?)
         case wishlisted(title: String, artist: String?)
@@ -42,10 +56,27 @@ enum DromeSiriPlayback {
         return await handle(mediaItems: [first])
     }
 
-    static func resolveMediaItems(query: String, artist: String? = nil, album: String? = nil) async -> [INMediaItem] {
+    static func resolveMediaItems(
+        query: String,
+        artist: String? = nil,
+        album: String? = nil,
+        mediaType: INMediaItemType? = nil,
+        genre: String? = nil
+    ) async -> [INMediaItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         guard let session = AppEnvironment.shared?.session else { return [] }
+
+        if mediaType == .playlist || mediaType == .station {
+            if let playlist = await resolvePlaylist(session: session, name: trimmed) {
+                return [playlist]
+            }
+        }
+
+        if let genre, !genre.isEmpty,
+           let item = await resolveGenre(session: session, name: genre) {
+            return [item]
+        }
 
         let searchQuery = [trimmed, artist, album]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -54,12 +85,19 @@ enum DromeSiriPlayback {
 
         if let match = await resolveLibrary(
             session: session, query: searchQuery, titleHint: trimmed,
-            artistHint: artist, albumHint: album)
+            artistHint: artist, albumHint: album, preferPlaylist: mediaType == .playlist)
         {
             return [match.mediaItem]
         }
 
-        if let wishlist = session.wishlist,
+        // “Play jazz” often arrives as a bare mediaName with no genre field.
+        if mediaType == .genre || mediaType == nil || mediaType == .unknown,
+           let item = await resolveGenre(session: session, name: trimmed) {
+            return [item]
+        }
+
+        if mediaType != .playlist,
+           let wishlist = session.wishlist,
            let hits = try? await wishlist.search(query: searchQuery, types: "track", limit: 5),
            let hit = hits.first(where: { $0.kind == "track" }) ?? hits.first {
             return [INMediaItem(
@@ -81,6 +119,24 @@ enum DromeSiriPlayback {
             return .notFound(query: item.title ?? "that")
         }
 
+        if identifier == "drome:shuffle" {
+            let result = await DromePlaybackCommands.playRandom()
+            switch result {
+            case .started(let label): return .played(title: label, artist: nil)
+            case .notSignedIn: return .notSignedIn
+            case .empty(let reason): return .wishlistFailed(reason)
+            }
+        }
+
+        if identifier == "drome:resume" {
+            let result = await DromePlaybackCommands.playMostRecent()
+            switch result {
+            case .started(let label): return .played(title: label, artist: nil)
+            case .notSignedIn: return .notSignedIn
+            case .empty(let reason): return .wishlistFailed(reason)
+            }
+        }
+
         if identifier.hasPrefix("wishlist:") {
             let url = String(identifier.dropFirst("wishlist:".count))
             guard let wishlist = session.wishlist else {
@@ -92,6 +148,29 @@ enum DromeSiriPlayback {
             } catch {
                 return .wishlistFailed(error.localizedDescription)
             }
+        }
+
+        if identifier.hasPrefix("playlist:") {
+            let id = String(identifier.dropFirst("playlist:".count))
+            let name = item.title ?? "Playlist"
+            let result = await DromePlaybackCommands.playPlaylist(id: id, name: name)
+            switch result {
+            case .started(let label): return .played(title: label, artist: nil)
+            case .notSignedIn: return .notSignedIn
+            case .empty: return .notFound(query: name)
+            }
+        }
+
+        if identifier.hasPrefix("genre:") {
+            let name = String(identifier.dropFirst("genre:".count))
+            guard let songs = try? await session.client.songsByGenre(name, count: 80),
+                  !songs.isEmpty else {
+                return .notFound(query: name)
+            }
+            session.player.play(
+                songs, startAt: 0,
+                context: PlaybackContext(label: name, kind: .genre))
+            return .played(title: name, artist: nil)
         }
 
         if identifier.hasPrefix("album:") {
@@ -131,16 +210,60 @@ enum DromeSiriPlayback {
         var mediaItem: INMediaItem
     }
 
+    private static func resolvePlaylist(session: AppSession, name: String) async -> INMediaItem? {
+        let key = LibraryMatcher.normalize(name)
+        guard !key.isEmpty else { return nil }
+        let lists = (try? await session.client.playlists()) ?? []
+        let match = lists.first { LibraryMatcher.normalize($0.name) == key }
+            ?? lists.first {
+                let n = LibraryMatcher.normalize($0.name)
+                return n.contains(key) || key.contains(n)
+            }
+        guard let match else { return nil }
+        return INMediaItem(
+            identifier: "playlist:" + match.id,
+            title: match.name,
+            type: .playlist,
+            artwork: nil)
+    }
+
+    private static func resolveGenre(session: AppSession, name: String) async -> INMediaItem? {
+        let key = LibraryMatcher.normalize(name)
+        guard !key.isEmpty else { return nil }
+        let genres = (try? await session.client.genres()) ?? []
+        let match = genres.first { LibraryMatcher.normalize($0.value) == key }
+            ?? genres.first {
+                let n = LibraryMatcher.normalize($0.value)
+                return n.contains(key) || key.contains(n)
+            }
+        guard let match else { return nil }
+        return INMediaItem(
+            identifier: "genre:" + match.value,
+            title: match.value,
+            type: .genre,
+            artwork: nil)
+    }
+
     private static func resolveLibrary(
         session: AppSession,
         query: String,
         titleHint: String,
         artistHint: String?,
-        albumHint: String?
+        albumHint: String?,
+        preferPlaylist: Bool = false
     ) async -> LibraryMatch? {
+        if preferPlaylist, let playlist = await resolvePlaylist(session: session, name: titleHint) {
+            return LibraryMatch(mediaItem: playlist)
+        }
+
         let result = try? await session.client.search(
             query, artistCount: 8, albumCount: 8, songCount: 24)
-        guard let result else { return nil }
+        guard let result else {
+            if let playlist = await resolvePlaylist(session: session, name: titleHint) {
+                return LibraryMatch(mediaItem: playlist)
+            }
+            return nil
+        }
 
         let titleKey = LibraryMatcher.normalize(titleHint)
         let artistKey = LibraryMatcher.normalize(artistHint ?? "")
@@ -171,6 +294,10 @@ enum DromeSiriPlayback {
                 type: .artist,
                 artwork: nil,
                 artist: artist.name))
+        }
+
+        if let playlist = await resolvePlaylist(session: session, name: titleHint) {
+            return LibraryMatch(mediaItem: playlist)
         }
 
         return nil

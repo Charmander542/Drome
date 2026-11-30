@@ -34,6 +34,10 @@ struct DailyMixDetailView: View {
         }
         .navigationTitle(display?.title ?? title ?? "Daily Mix")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(DromeTheme.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .background(OpaqueDetailNavChrome())
         .task { await loadIfNeeded() }
     }
 
@@ -46,6 +50,7 @@ struct DailyMixDetailView: View {
                 header(mix)
                     .listRowBackground(Color.clear)
                     .listRowInsets(DromeTheme.DetailInsets.header)
+                    .dromeHideListSeparators()
 
                 LibraryPlayShuffleRow(
                     canPlay: !allSongs.isEmpty,
@@ -57,6 +62,7 @@ struct DailyMixDetailView: View {
                 )
                 .listRowBackground(Color.clear)
                 .listRowInsets(DromeTheme.DetailInsets.actions)
+                .dromeHideListSeparators()
 
                 if !isNonstop {
                     Button {
@@ -78,6 +84,7 @@ struct DailyMixDetailView: View {
                     .buttonStyle(.plain)
                     .disabled(allSongs.isEmpty || isSaving || saved)
                     .listRowBackground(DromeTheme.elevated)
+                    .dromeHideListSeparators()
                 }
 
                 if let statusMessage {
@@ -85,6 +92,7 @@ struct DailyMixDetailView: View {
                         .font(.caption)
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 }
 
                 if !mix.subtitle.isEmpty {
@@ -92,14 +100,17 @@ struct DailyMixDetailView: View {
                         .font(.caption)
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 }
             }
+            .listSectionSeparator(.hidden)
 
             Section {
                 if allSongs.isEmpty {
                     Text("No songs in this mix yet.")
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 }
 
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
@@ -108,6 +119,7 @@ struct DailyMixDetailView: View {
                     }
                     .listRowBackground(DromeTheme.background)
                     .listRowInsets(DromeTheme.DetailInsets.songRow)
+                    .dromeHideListSeparators()
                 }
 
                 if visibleSongCount < allSongs.count {
@@ -118,14 +130,17 @@ struct DailyMixDetailView: View {
                         Spacer()
                     }
                     .listRowBackground(Color.clear)
+                    .dromeHideListSeparators()
                     .onAppear {
                         ProgressiveSongReveal.expand(
                             visibleCount: &visibleSongCount, total: allSongs.count)
                     }
                 }
             }
+            .listSectionSeparator(.hidden)
         }
         .listStyle(.plain)
+        .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .accessibilityIdentifier("drome.dailymix.screen")
     }

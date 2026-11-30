@@ -30,8 +30,8 @@ Adapted files include (non-exhaustive):
   - ios/Drome/Core/Services/LRCParser.swift
     (song-pace line ends + mid-break focus from Aura LyricWordTiming;
      presentation-time clock from Aura liveLyricsTime / wordBrightness —
-     no output-latency subtraction, no glyph sweep; ~45 ms visual lead so
-     words read on-time when the vocal lands)
+     no output-latency subtraction, no glyph sweep; ~40 ms visual lead with
+     full brightness on the stamp so words read on-time when the vocal lands)
   - ios/Drome/UI/Player/LyricsView.swift
     (current line only redraws on the display link; other lines stay one Text;
      scroll may lead the sung line without advancing word karaoke)
@@ -47,5 +47,7 @@ Adapted files include (non-exhaustive):
     (action strip + richer More menu from Aura AlbumDetail / QueueAllMenu)
   - ios/Drome/UI/Library/PlaylistDetailView.swift
     (Play/Shuffle pills + Remove Duplicates from Aura PlaylistDetail)
+  - ios/Drome/UI/Player/SleepTimerSheet.swift
+    (preset list + end-of-track stop from Aura / Spotify-style sleep timer)
 
 Aura remains a separate project; Drome is not affiliated with Aura.

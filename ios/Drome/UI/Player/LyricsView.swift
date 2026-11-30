@@ -20,6 +20,11 @@ struct LyricsView: View {
     /// (Apple Music / Spotify feel). Word lighting still keys off `activeIndex`.
     @State private var scrollIndex: Int = 0
     @State private var userOffsetMs: Int = 0
+    /// Global Bluetooth / speaker lag from Settings (display-only; not seek).
+    @State private var routeLagMs: Int = LyricsPreferences.routeLagMs
+    /// Listen-to-align: next line tap sets the per-song offset instead of seeking.
+    @State private var alignMode = false
+    @State private var alignFlash: String?
     /// Last presentation time, kept off `@State` so a 60 Hz poll does not
     /// rebuild the lyric sheet. Only a line change writes view state.
     @State private var playhead = PlayheadScratch()
@@ -50,12 +55,13 @@ struct LyricsView: View {
         case past, active, upcoming
     }
 
-    /// Presentation time plus the listener’s nudge. No output-latency term —
-    /// `karaokeElapsed()` is already when the sample is heard.
+    /// Presentation time + per-song nudge + global route lag.
+    /// No `AVAudioSession.outputLatency` — `karaokeElapsed()` is presentation time.
     private func syncElapsedMs() -> Int {
         LyricsClock.syncMilliseconds(
             presentationSeconds: player.karaokeElapsed(),
-            userOffsetMs: userOffsetMs)
+            userOffsetMs: userOffsetMs,
+            routeLagMs: routeLagMs)
     }
 
     /// Holds the previous playhead without publishing a SwiftUI update.
@@ -90,7 +96,14 @@ struct LyricsView: View {
             playhead.lastMs = -1
             offsetStampKey = ""
             userOffsetMs = 0
+            alignMode = false
+            alignFlash = nil
+            routeLagMs = LyricsPreferences.routeLagMs
             await load(force: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LyricsPreferences.routeLagDidChange)) { _ in
+            routeLagMs = LyricsPreferences.routeLagMs
+            refreshLineIndex()
         }
         // AV often refines duration after the first buffer — re-align LRCLIB
         // stamps once the live length settles so mid-song words stay locked.
@@ -150,9 +163,7 @@ struct LyricsView: View {
     /// Runs on scenePhase `.active`, willEnterForeground, and TimelineView appear
     /// so the first frame after returning matches the song time (no ~1 s catch-up).
     private func snapToPlayerNow() {
-        let ms = LyricsClock.syncMilliseconds(
-            presentationSeconds: player.karaokeElapsed(),
-            userOffsetMs: userOffsetMs)
+        let ms = syncElapsedMs()
         // Clear jump-suppress so a stale lastMs from background does not treat
         // the real playhead as a scrub and delay scroll for 350 ms.
         scrubSuppressScroll = false
@@ -177,13 +188,17 @@ struct LyricsView: View {
         if previous >= 0 {
             let jumpMs = abs(ms - previous)
             if seeking {
+                // Follow the optimistic seek target immediately (no scroll chase
+                // through every line between old and new).
                 scrubSuppressScroll = true
                 wasSeekInFlight = true
+                lastScrolledIndex = -1
             } else if wasSeekInFlight {
-                // Seek finished — allow one instant re-anchor at the new line.
+                // Seek finished — one instant re-anchor at the new line.
                 wasSeekInFlight = false
                 scrubSuppressScroll = false
                 lastScrolledIndex = -1
+                snapPending = true
                 seekSnapToken &+= 1
             } else if jumpMs > 1_400 {
                 // Large playhead jump without an in-flight seek flag (remote / clamp).
@@ -195,12 +210,14 @@ struct LyricsView: View {
                     guard !Task.isCancelled else { return }
                     scrubSuppressScroll = false
                     lastScrolledIndex = -1
+                    snapPending = true
                     seekSnapToken &+= 1
                 }
             }
         } else if seeking {
             scrubSuppressScroll = true
             wasSeekInFlight = true
+            lastScrolledIndex = -1
         }
         playhead.lastMs = ms
 
@@ -209,7 +226,11 @@ struct LyricsView: View {
         if idx != activeIndex {
             activeIndex = idx
         }
-        let scrollTo = scrollLineIndex(at: ms, in: document)
+        // While a seek is in flight, pin scroll to the heard line (no scroll-lead
+        // preview) so we don't center the *next* lyric before audio lands.
+        let scrollTo = seeking
+            ? idx
+            : scrollLineIndex(at: ms, in: document)
         if scrollTo != scrollIndex {
             scrollIndex = scrollTo
         }
@@ -260,13 +281,18 @@ struct LyricsView: View {
                             line: line,
                             state: lineState(index: index, active: activeIndex, synced: document.synced),
                             userOffsetMs: userOffsetMs,
+                            routeLagMs: routeLagMs,
                             focusDuration: lineFocusDuration
                         )
                         .id(line.id)
                         .padding(.vertical, 10)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            seekToLine(line, index: index)
+                            if alignMode {
+                                applyTapSync(line: line, index: index)
+                            } else {
+                                seekToLine(line, index: index)
+                            }
                         }
                     }
                 }
@@ -333,7 +359,20 @@ struct LyricsView: View {
         }
         .overlay(alignment: .bottom) {
             if document.synced {
-                syncChrome(document)
+                VStack(spacing: 8) {
+                    if alignMode {
+                        Text(alignFlash ?? "Tap the line you’re hearing")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(DromeTheme.accent.opacity(0.92), in: Capsule())
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                    syncChrome(document)
+                }
+                .animation(.easeOut(duration: 0.2), value: alignMode)
+                .animation(.easeOut(duration: 0.2), value: alignFlash)
             } else {
                 Text(sourceLabel(document.source))
                     .font(.caption2.weight(.medium))
@@ -347,14 +386,14 @@ struct LyricsView: View {
         // Word-synced tracks need finer nudges (0.05 s); line karaoke stays at ±0.5 s.
         let stepMs = document.wordTiming == .measured ? 50 : 500
         let wordSynced = document.wordTiming == .measured
-        return HStack(spacing: 14) {
+        return HStack(spacing: 10) {
             Button {
                 nudgeOffset(by: -stepMs)
             } label: {
                 Image(systemName: "minus.circle.fill")
                     .font(.title3)
                     .foregroundStyle(Color.white.opacity(0.75))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 40, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Running early")
@@ -379,7 +418,12 @@ struct LyricsView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
-                if !dynamicTypeSize.isAccessibilitySize {
+                if routeLagMs > 0, !dynamicTypeSize.isAccessibilitySize {
+                    Text("Lag +\(routeLagMs)ms")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                        .lineLimit(1)
+                } else if !dynamicTypeSize.isAccessibilitySize {
                     Text(sourceLabel(document.source))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.white.opacity(0.4))
@@ -405,7 +449,7 @@ struct LyricsView: View {
                 Image(systemName: "plus.circle.fill")
                     .font(.title3)
                     .foregroundStyle(Color.white.opacity(0.75))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 40, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Running late")
@@ -415,21 +459,70 @@ struct LyricsView: View {
                     : "Advance the highlight when lyrics lag behind the vocal")
 
             Button {
+                alignMode.toggle()
+                alignFlash = nil
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Text(alignMode ? "Done" : "Align")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(alignMode ? DromeTheme.accent : Color.white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(alignMode ? "Cancel align" : "Listen and align")
+            .accessibilityHint("Tap Align, then tap the lyric line you’re hearing to fix sync")
+
+            Button {
                 Task { await load(force: true) }
             } label: {
                 Image(systemName: "arrow.clockwise.circle.fill")
                     .font(.title3)
                     .foregroundStyle(Color.white.opacity(0.55))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 40, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Reload lyrics")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: Capsule())
         .padding(.bottom, 12)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    /// Listen-to-align: lock the tapped line’s stamp to the current playhead.
+    private func applyTapSync(line: LRCParser.Line, index: Int) {
+        let start = line.startMs ?? line.words.first?.startMs
+        guard let start else { return }
+        // Heard now at P; keep global route lag and solve per-song nudge so
+        // P + nudge + routeLag ≈ line start.
+        let presentationMs = LyricsClock.syncMilliseconds(
+            presentationSeconds: player.karaokeElapsed(),
+            userOffsetMs: 0,
+            routeLagMs: 0)
+        let next = LyricsClock.tapSyncOffsetMs(
+            lineStartMs: start,
+            presentationMs: presentationMs + routeLagMs)
+        userOffsetMs = next
+        Self.saveOffset(
+            next,
+            serverKey: session.account.serverKey,
+            songId: song.id,
+            source: document?.source,
+            stamp: document?.timingStamp)
+        activeIndex = index
+        scrollIndex = index
+        lastScrolledIndex = index
+        alignMode = false
+        let label = next == 0 ? "Synced" : String(format: "Synced %+.0fms", Double(next))
+        alignFlash = label
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        refreshLineIndex()
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if alignFlash == label { alignFlash = nil }
+        }
     }
 
     private func offsetLabel(wordSynced: Bool) -> String {
@@ -505,11 +598,22 @@ struct LyricsView: View {
         let start = line.startMs ?? line.words.first?.startMs
         guard let start else { return }
         userScrolling = false
-        lastScrolledIndex = index
+        reenableFollowTask?.cancel()
+        // Pin UI to the tapped line immediately; PlayerEngine publishes the
+        // optimistic seek target so refreshLineIndex won't yank us back.
+        scrubSuppressScroll = true
+        wasSeekInFlight = true
+        lastScrolledIndex = -1
         activeIndex = index
         scrollIndex = index
+        snapPending = true
+        seekSnapToken &+= 1
         // Undo the sync nudge so audio lands where this stamp was authored.
         let seekTo = max(0, Double(start - userOffsetMs) / 1000.0)
+        playhead.lastMs = LyricsClock.syncMilliseconds(
+            presentationSeconds: seekTo,
+            userOffsetMs: userOffsetMs,
+            routeLagMs: routeLagMs)
         if session.connect?.isRemote == true {
             Task {
                 await session.connect?.sendRemote(ConnectCommandType.seek, seekTo: seekTo)
@@ -543,7 +647,7 @@ struct LyricsView: View {
         case "navidrome", "navidrome.v2", "navidrome.v3", "navidrome.v4", "navidrome.v5",
              "sidecar", "sidecar.v1", "offline", "offline.v1":
             return "From your library"
-        case "lrclib", "lrclib.v2", "lrclib.v3", "lrclib.v4", "lrclib.v5":
+        case "lrclib", "lrclib.v2", "lrclib.v3", "lrclib.v4", "lrclib.v5", "lrclib.v6":
             return "From LRCLIB"
         default: return ""
         }
@@ -654,6 +758,7 @@ struct LyricsView: View {
         let line: LRCParser.Line
         let state: LineState
         let userOffsetMs: Int
+        var routeLagMs: Int = 0
         var focusDuration: Double = 0.28
 
         @EnvironmentObject private var player: PlayerEngine
@@ -698,7 +803,8 @@ struct LyricsView: View {
                     ) { _ in
                         wordRun(atMs: LyricsClock.syncMilliseconds(
                             presentationSeconds: player.karaokeElapsed(),
-                            userOffsetMs: userOffsetMs))
+                            userOffsetMs: userOffsetMs,
+                            routeLagMs: routeLagMs))
                             .multilineTextAlignment(textAlignment)
                             .transaction { $0.animation = nil }
                     }

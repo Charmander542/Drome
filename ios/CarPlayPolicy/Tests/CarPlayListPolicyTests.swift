@@ -167,12 +167,23 @@ final class CarPlayListPolicyTests: XCTestCase {
         }
     }
 
-    func testSearchChooserLabels() {
-        let search = CarPlayListPolicy.buildSearchChooserSpec()
-        let titles = search.sections.flatMap(\.items).map(\.title)
-        XCTAssertEqual(titles, ["Voice search", "Keyboard"])
-        XCTAssertFalse(titles.contains(where: { $0.localizedCaseInsensitiveContains("iPhone") }))
-        print("--- CarPlay Search dump ---\n\(CarPlayListPolicy.dumpSpec(search, limits: defaultLimits))")
+    func testSearchLandingLabels() {
+        let empty = CarPlayListPolicy.buildSearchLandingSpec()
+        let emptyTitles = empty.sections.flatMap(\.items).map(\.title)
+        XCTAssertEqual(emptyTitles.first, "Search")
+        XCTAssertTrue(emptyTitles.contains("Artists"))
+        XCTAssertTrue(emptyTitles.contains("Albums"))
+        XCTAssertTrue(emptyTitles.contains("Genres"))
+        XCTAssertFalse(emptyTitles.contains("Keyboard"))
+        XCTAssertFalse(emptyTitles.contains("Voice search"))
+        XCTAssertFalse(emptyTitles.contains(where: { $0.localizedCaseInsensitiveContains("iPhone") }))
+        XCTAssertEqual(empty.sections.compactMap(\.header), ["Browse"])
+
+        let withRecents = CarPlayListPolicy.buildSearchLandingSpec(
+            recentTitles: ["Coldplay", "Parachutes", "Yellow"])
+        XCTAssertEqual(withRecents.sections.compactMap(\.header), ["Recent", "Browse"])
+        XCTAssertTrue(withRecents.sections.flatMap(\.items).contains { $0.title == "Coldplay" })
+        print("--- CarPlay Search dump ---\n\(CarPlayListPolicy.dumpSpec(withRecents, limits: defaultLimits))")
     }
 
     func testNowPlayingButtonBudgets() {

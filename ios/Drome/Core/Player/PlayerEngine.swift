@@ -85,6 +85,8 @@ final class PlayerEngine: ObservableObject {
     var onTrackStarted: ((Song) -> Void)?
     /// Called before music audio starts so podcast can yield the session.
     var onWillStartPlayback: (() -> Void)?
+    /// Sleep timer “end of track”: return `true` to pause instead of advancing.
+    var shouldPauseAtNaturalTrackEnd: (() -> Bool)?
     /// Connect gate: run `action` immediately and return `true`, or defer and return `false`.
     var localPlaybackGate: ((@escaping () -> Void) -> Bool)?
 
@@ -149,6 +151,9 @@ final class PlayerEngine: ObservableObject {
     /// `CACurrentMediaTime()` when the latest seek callback applied — karaoke
     /// ignores a brief post-seek AV zero while decode catches up.
     private var lastSeekAppliedAt: CFTimeInterval = -.infinity
+    /// Requested seek seconds while `isSeekInFlight` — karaoke highlights this
+    /// immediately so lyric taps / scrub don't stick on the old line.
+    private var pendingSeekTarget: TimeInterval?
     /// Bumped when a seek finishes so paused lyrics can clear scrub-suppress
     /// without waiting for the next playhead tick.
     @Published private(set) var seekSettledToken: Int = 0
@@ -1824,22 +1829,21 @@ final class PlayerEngine: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
-        seek(to: time, clampToPartialSeekable: true)
+        // Don't clamp scrubs into a partial buffered window — that made
+        // "7s left" jumps snap back to ~30s left on streaming. Let AVPlayer
+        // seek; it will buffer ahead. Stall-recovery also uses exact seeks.
+        seek(to: time, clampToPartialSeekable: false)
     }
 
     /// Jump to an exact timestamp (lyric tap, chapter marker, etc.).
-    ///
-    /// Unlike scrubbing, this must not clamp into a partial buffered window —
-    /// that clamp is what made mid-track lyric taps land on a random early
-    /// second while karaoke stamps themselves were fine.
     func seekExact(to time: TimeInterval) {
         seek(to: time, clampToPartialSeekable: false)
     }
 
-    /// - Parameter clampToPartialSeekable: User scrubbing should stay inside the
-    ///   currently buffered window. Stall-recovery seeks must NOT — clamping a
-    ///   mid/late-track resume to a 5s seekable window is what made songs jump
-    ///   back to a "random" early position after a rebuild.
+    /// - Parameter clampToPartialSeekable: Rare — only for callers that must
+    ///   stay inside the current buffered window. User scrub / lyric taps /
+    ///   stall-recovery use exact seeks so a short seekable range can't yank
+    ///   the playhead back tens of seconds.
     private func seek(to time: TimeInterval, clampToPartialSeekable: Bool) {
         #if os(tvOS)
         if tvUsingAudioPlayer {
@@ -1884,6 +1888,10 @@ final class PlayerEngine: ObservableObject {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         seekEpoch += 1
         let epoch = seekEpoch
+        // Optimistic playhead — lyrics / scrub UI jump now; AV catches up async.
+        pendingSeekTarget = requested
+        setPlayhead(elapsed: requested, duration: itemDuration > 0 ? itemDuration : nil)
+        pushNowPlayingInfo()
         let shouldResume = player.timeControlStatus == .playing
             || player.rate > 0
             || isPlaying
@@ -1892,19 +1900,22 @@ final class PlayerEngine: ObservableObject {
         // HTTP streams on the phone need slack or the seek no-ops. Apple TV
         // playing a local file needs an exact seek — a 1s window plus another
         // seek (scrub) is what made HDMI audio fall apart (HLS-FASB).
+        // Near the end, tighten slack so we don't land tens of seconds early.
         let slack: CMTime
         if let url = (item.asset as? AVURLAsset)?.url, url.isFileURL {
             slack = .zero
+        } else if itemDuration > 0, requested >= itemDuration - 12 {
+            slack = CMTime(seconds: 0.25, preferredTimescale: 600)
         } else {
             slack = CMTime(seconds: 1.0, preferredTimescale: 600)
         }
         player.seek(to: target, toleranceBefore: slack, toleranceAfter: slack) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.seekEpoch == epoch else { return }
-                self.markSeekApplied(epoch: epoch)
                 let actual = self.player.currentTime().seconds
-                // Never publish ~0 when we asked for a mid-track seek — the item
-                // often still reports 0 until the seek finishes decoding.
+                // Prefer AV's landed time. Only keep the optimistic target when
+                // currentTime is still the post-seek ~0 glitch — never when AV
+                // landed somewhere else (that stuck the scrubber at "0 left").
                 let nextElapsed: TimeInterval
                 if actual.isFinite, actual >= 0,
                    !(requested > 2.0 && actual < 0.75) {
@@ -1916,6 +1927,7 @@ final class PlayerEngine: ObservableObject {
                 let reported = (itemDuration?.isFinite == true && (itemDuration ?? 0) > 0)
                     ? itemDuration : nil
                 self.setPlayhead(elapsed: nextElapsed, duration: reported)
+                self.markSeekApplied(epoch: epoch)
                 self.pushNowPlayingInfo()
                 if finished, shouldResume {
                     self.activateAudioSession()
@@ -1923,9 +1935,6 @@ final class PlayerEngine: ObservableObject {
                 }
             }
         }
-
-        setPlayhead(elapsed: seconds)
-        pushNowPlayingInfo()
     }
 
     /// Resume at `time` only once the new item can actually seek there.
@@ -2015,10 +2024,11 @@ final class PlayerEngine: ObservableObject {
     /// True while an AVPlayer seek is outstanding (scrub, lyric tap, etc.).
     var isSeekInFlight: Bool { seekEpoch != appliedSeekEpoch }
 
-    /// Records a finished seek for karaoke (zero-guard window + settled token).
+    /// Records a finished seek for karaoke (settle window + settled token).
     private func markSeekApplied(epoch: Int) {
         appliedSeekEpoch = epoch
         lastSeekAppliedAt = CACurrentMediaTime()
+        pendingSeekTarget = nil
         seekSettledToken &+= 1
     }
 
@@ -2070,7 +2080,8 @@ final class PlayerEngine: ObservableObject {
             published: elapsed,
             seekInFlight: isSeekInFlight,
             rebuilding: isRebuilding,
-            sinceSeekApplied: CACurrentMediaTime() - lastSeekAppliedAt)
+            sinceSeekApplied: CACurrentMediaTime() - lastSeekAppliedAt,
+            seekTarget: pendingSeekTarget)
     }
 
     /// Drive mini / now-playing playhead from another Connect device's session.
@@ -3491,6 +3502,16 @@ final class PlayerEngine: ObservableObject {
             player.seek(to: .zero)
             playCurrentWhenReady()
             scrobbleSubmission(current.song)
+            return
+        }
+        // Sleep timer: finish this song, then stop (don't queue the next).
+        if shouldPauseAtNaturalTrackEnd?() == true {
+            #if !os(tvOS)
+            iosActivePlaybackItemID = nil
+            #endif
+            scrobbleSubmission(current.song)
+            DromeDiagnostics.logPlayer("track ended → sleep timer pause")
+            pause()
             return
         }
         #if !os(tvOS)

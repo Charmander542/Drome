@@ -703,16 +703,31 @@ enum LRCParser {
 /// Ramp from lead start through the stamp so the word is bright when the
 /// vocal lands, without a strobing hard step.
 enum LyricsClock {
-    /// Listener nudge. Positive shows words earlier.
-    static func syncMilliseconds(presentationSeconds: Double, userOffsetMs: Int) -> Int {
-        guard presentationSeconds.isFinite else { return max(0, userOffsetMs) }
-        return max(0, Int((presentationSeconds * 1000).rounded()) + userOffsetMs)
+    /// Combined listener nudge. Positive shows words earlier.
+    /// `routeLagMs` is the global Bluetooth / speaker lag (Settings).
+    /// `userOffsetMs` is the per-song tap-to-sync / ± chrome nudge.
+    static func syncMilliseconds(
+        presentationSeconds: Double,
+        userOffsetMs: Int,
+        routeLagMs: Int = 0
+    ) -> Int {
+        let nudge = userOffsetMs + routeLagMs
+        guard presentationSeconds.isFinite else { return max(0, nudge) }
+        return max(0, Int((presentationSeconds * 1000).rounded()) + nudge)
     }
 
-    /// Visual lead before the LRC stamp (see NOTICE / Aura pre-#127 tuning).
-    static let wordLeadMs = 45
-    /// Ease from lead start through and just past the stamp.
-    static let wordArrivalMs = 70
+    /// Per-song offset so `lineStartMs` lights when the vocal is heard at
+    /// `presentationMs` (tap-to-sync / listen-to-align). Positive advances
+    /// the highlight. Clamped to ±8 s.
+    static func tapSyncOffsetMs(lineStartMs: Int, presentationMs: Int) -> Int {
+        min(8_000, max(-8_000, lineStartMs - presentationMs))
+    }
+
+    /// Visual lead before the LRC stamp. Ramp completes **on** the stamp so
+    /// full brightness lands with the vocal (arrival == lead). A longer
+    /// arrival than lead used to finish ~25 ms late and felt sluggish.
+    static let wordLeadMs = 40
+    static let wordArrivalMs = 40
     static let unsungOpacity = 0.32
     static let sungOpacity = 1.0
 
@@ -733,22 +748,33 @@ enum KaraokeResume {
     /// after returning from background when `currentTime` briefly hiccupped.
     ///
     /// Narrow exceptions keep mid-song lyrics from flashing to line 1 while AV
-    /// still reports ~0 after a seek lands or during a stall-recovery rebuild.
+    /// still reports ~0 (or a stale mid-track time) after a seek lands or
+    /// during a stall-recovery rebuild.
     static func chooseElapsed(
         accurate: TimeInterval,
         published: TimeInterval,
         seekInFlight: Bool,
         rebuilding: Bool = false,
-        sinceSeekApplied: TimeInterval = .infinity
+        sinceSeekApplied: TimeInterval = .infinity,
+        seekTarget: TimeInterval? = nil
     ) -> TimeInterval {
         if seekInFlight || rebuilding {
+            // Prefer the requested seek target so lyric taps / scrubs don't keep
+            // highlighting the pre-seek line while AV catches up.
+            if let seekTarget, seekTarget.isFinite, seekTarget >= 0 {
+                return seekTarget
+            }
             return max(0, published)
         }
         guard accurate.isFinite, accurate >= 0 else {
             return max(0, published)
         }
-        // Item often still reports 0 until the post-seek decode catches up.
-        if sinceSeekApplied < 0.75, published > 2, accurate < 0.75 {
+        // Post-seek settle: AV often still reports ~0 for a few hundred ms
+        // after the callback. Only guard that near-zero glitch — if currentTime
+        // is a real mid-track value that disagrees with the optimistic target
+        // (scrub clamped / seek failed), trust AV so the scrubber doesn't sit
+        // at "0 left" while audio is earlier.
+        if sinceSeekApplied < 0.85, published > 2, accurate < 0.75 {
             return max(0, published)
         }
         return max(0, accurate)

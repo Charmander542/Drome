@@ -34,6 +34,10 @@ struct AlbumDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(DromeTheme.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .background(OpaqueDetailNavChrome())
         .navigationDestination(item: $artistDestination) { dest in
             ArtistDetailView(artistID: dest.id, placeholderName: dest.name)
         }
@@ -65,7 +69,9 @@ struct AlbumDetailView: View {
                 header(album, canPlay: canPlay, songsReady: songsReady)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
+                    .dromeHideListSeparators()
             }
+            .listSectionSeparator(.hidden)
 
             if !songsReady {
                 Section {
@@ -78,7 +84,9 @@ struct AlbumDetailView: View {
                         Spacer()
                     }
                     .listRowBackground(Color.clear)
+                    .dromeHideListSeparators()
                 }
+                .listSectionSeparator(.hidden)
             } else {
                 ForEach(discSections(for: visible, allSongs: allSongs), id: \.id) { section in
                     Section {
@@ -92,6 +100,7 @@ struct AlbumDetailView: View {
                             }
                             .listRowBackground(DromeTheme.background)
                             .listRowInsets(DromeTheme.DetailInsets.songRow)
+                            .dromeHideListSeparators()
                         }
                     } header: {
                         if let title = section.header {
@@ -101,6 +110,7 @@ struct AlbumDetailView: View {
                                 .textCase(nil)
                         }
                     }
+                    .listSectionSeparator(.hidden)
                 }
 
                 if visibleSongCount < allSongs.count {
@@ -112,11 +122,13 @@ struct AlbumDetailView: View {
                             Spacer()
                         }
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                         .onAppear {
                             ProgressiveSongReveal.expand(
                                 visibleCount: &visibleSongCount, total: allSongs.count)
                         }
                     }
+                    .listSectionSeparator(.hidden)
                 }
             }
 
@@ -129,6 +141,7 @@ struct AlbumDetailView: View {
             }
         }
         .listStyle(.plain)
+        .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -287,6 +300,15 @@ struct AlbumDetailView: View {
         return parts.joined(separator: " · ")
     }
 
+    private func spotifyAlbumQuery(_ album: AlbumWithSongs) -> String {
+        let name = album.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = (album.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if artist.isEmpty {
+            return "album:\"\(name)\""
+        }
+        return "album:\"\(name)\" artist:\"\(artist)\""
+    }
+
     private func albumFullyDownloaded(_ album: AlbumWithSongs) -> Bool {
         guard !album.songs.isEmpty else { return false }
         return album.songs.allSatisfy { downloads.isDownloaded($0.id) }
@@ -346,15 +368,6 @@ struct AlbumDetailView: View {
             album = current
             self.error = error.localizedDescription
         }
-    }
-
-    private func spotifyAlbumQuery(_ album: AlbumWithSongs) -> String {
-        let name = album.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let artist = (album.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if artist.isEmpty {
-            return "album:\"\(name)\""
-        }
-        return "album:\"\(name)\" artist:\"\(artist)\""
     }
 
     // MARK: - Disc / track grouping (SubSonify Reddit request)

@@ -21,8 +21,8 @@ struct EqualizerSheet: View {
     private let hzLabelHeight: CGFloat = 14
 
     private var isExpanded: Bool { detent == .large }
-    /// Slightly shorter faders so ten bands still fit medium detent.
-    private var trackHeight: CGFloat { isExpanded ? 176 : 152 }
+    /// Medium keeps faders compact so the bottom dock has room; large stretches.
+    private var trackHeight: CGFloat { isExpanded ? 176 : 128 }
     private var eqIsOn: Bool { !AudioFXPreferences.bandsAreFlat(bands) }
 
     private var builtInPresets: [(String, [Float])] {
@@ -31,26 +31,11 @@ struct EqualizerSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    graphicEQ
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-
-                    savedSlotsRow
-                        .padding(.top, 10)
-
-                    presetsSection
-                        .padding(.top, 8)
-                        .padding(.bottom, isExpanded ? 12 : 16)
-
-                    if isExpanded {
-                        Divider().overlay(DromeTheme.divider)
-                        expandedExtras
-                            .padding(.horizontal, 16)
-                            .padding(.top, 12)
-                            .padding(.bottom, 20)
-                    }
+            Group {
+                if isExpanded {
+                    expandedScrollBody
+                } else {
+                    mediumBody
                 }
             }
             .background(DromeTheme.background.ignoresSafeArea())
@@ -80,6 +65,68 @@ struct EqualizerSheet: View {
                 Text("Give this saved EQ a short name.")
             }
             .preferredColorScheme(.dark)
+        }
+    }
+
+    /// Half-sheet: faders on top, Saved + Presets docked to the bottom so
+    /// the medium detent isn’t top-heavy with a dead strip at the lip.
+    private var mediumBody: some View {
+        VStack(spacing: 0) {
+            graphicEQ
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+
+            Spacer(minLength: 10)
+
+            VStack(alignment: .leading, spacing: 14) {
+                savedSlotsRow
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Presets")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .padding(.horizontal, 16)
+                    presetCarousel
+                }
+            }
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                Rectangle()
+                    .fill(DromeTheme.elevated.opacity(0.72))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.06))
+                            .frame(height: 1)
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+            }
+        }
+        .safeAreaPadding(.bottom, 6)
+    }
+
+    private var expandedScrollBody: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 0) {
+                graphicEQ
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+
+                savedSlotsRow
+                    .padding(.top, 10)
+
+                presetList
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
+
+                Divider().overlay(DromeTheme.divider)
+                expandedExtras
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+            }
+            .padding(.bottom, 8)
         }
     }
 
@@ -223,15 +270,6 @@ struct EqualizerSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Save current EQ to slot \(index + 1)")
             }
-        }
-    }
-
-    @ViewBuilder
-    private var presetsSection: some View {
-        if isExpanded {
-            presetList
-        } else {
-            presetCarousel
         }
     }
 
