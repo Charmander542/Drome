@@ -993,4 +993,112 @@ final class AppDatabase: @unchecked Sendable {
             ])
         }
     }
+
+    // MARK: - Host-alias identity migration
+
+    func downloadCount(serverKey: String) throws -> Int {
+        try pool.read { db in
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM downloads WHERE server_key = ?
+                """, arguments: [serverKey]) ?? 0
+        }
+    }
+
+    func distinctDownloadServerKeys() throws -> [String] {
+        try pool.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT server_key FROM downloads")
+        }
+    }
+
+    func distinctPlayHistoryUserKeys() throws -> [String] {
+        try pool.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT user_key FROM play_history")
+        }
+    }
+
+    func distinctSongRatingUserKeys() throws -> [String] {
+        try pool.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT user_key FROM song_ratings")
+        }
+    }
+
+    /// Move download / lyrics / library rows from one host alias to another.
+    /// Skips song_ids that already exist under `to` (keeps the newer identity).
+    func rekeyServerScopedData(from: String, to: String) throws {
+        guard from != to else { return }
+        try pool.write { db in
+            try db.execute(sql: """
+                UPDATE downloads SET server_key = ?
+                WHERE server_key = ?
+                  AND song_id NOT IN (SELECT song_id FROM downloads WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE download_playlists SET server_key = ?
+                WHERE server_key = ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM download_playlists d
+                    WHERE d.server_key = ? AND d.song_id = download_playlists.song_id
+                      AND d.playlist_id = download_playlists.playlist_id)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE lyrics SET server_key = ?
+                WHERE server_key = ?
+                  AND song_id NOT IN (SELECT song_id FROM lyrics WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE artist_images SET server_key = ?
+                WHERE server_key = ?
+                  AND artist_id NOT IN (SELECT artist_id FROM artist_images WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE library_songs SET server_key = ?
+                WHERE server_key = ?
+                  AND id NOT IN (SELECT id FROM library_songs WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE library_albums SET server_key = ?
+                WHERE server_key = ?
+                  AND id NOT IN (SELECT id FROM library_albums WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE library_artists SET server_key = ?
+                WHERE server_key = ?
+                  AND id NOT IN (SELECT id FROM library_artists WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            // Drop leftovers under the old alias so the next login doesn't double-count.
+            // FTS rows are deleted (not updated) — indexer rebuilds under the new key.
+            try db.execute(sql: "DELETE FROM download_playlists WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM downloads WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM lyrics_fts WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM lyrics WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM artist_images WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM lyrics_index_state WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM library_songs WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM library_albums WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM library_artists WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM library_index_state WHERE server_key = ?", arguments: [from])
+        }
+    }
+
+    /// Move play history / ratings / rotation onto the active userKey alias.
+    func rekeyUserScopedData(from: String, to: String) throws {
+        guard from != to else { return }
+        try pool.write { db in
+            try db.execute(sql: """
+                UPDATE play_history SET user_key = ? WHERE user_key = ?
+                """, arguments: [to, from])
+            try db.execute(sql: """
+                UPDATE song_ratings SET user_key = ?
+                WHERE user_key = ?
+                  AND song_id NOT IN (SELECT song_id FROM song_ratings WHERE user_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE rotation_overrides SET user_key = ?
+                WHERE user_key = ?
+                  AND song_id NOT IN (SELECT song_id FROM rotation_overrides WHERE user_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: "DELETE FROM song_ratings WHERE user_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM rotation_overrides WHERE user_key = ?", arguments: [from])
+        }
+    }
 }

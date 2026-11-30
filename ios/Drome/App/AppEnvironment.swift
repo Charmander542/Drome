@@ -91,13 +91,18 @@ final class AppEnvironment: ObservableObject {
     }
 
     func activate(_ account: Account) {
-        guard let password = accounts.password(for: account) else { return }
-        bindSession(account: account, password: password)
+        let reconciled = accounts.reconcileUsernameAliases(active: account)
+        guard let password = accounts.password(for: reconciled) else { return }
+        bindSession(account: reconciled, password: password)
     }
 
     func signIn(account: Account, password: String) {
         accounts.add(account, password: password)
-        activate(account)
+        // `add` may have merged into an existing same-username account (new UUID
+        // discarded) — activate that stored identity so serverKey stays stable.
+        let stored = accounts.storedAccount(matchingUsername: account.username) ?? account
+        accounts.setActive(stored)
+        activate(stored)
     }
 
     /// Launch arguments that request a signed-in offline fixture (no Keychain).
@@ -568,6 +573,9 @@ final class AppSession: ObservableObject, Identifiable {
     init(account: Account, password: String, database: AppDatabase) {
         self.account = account
         self.database = database
+        // Before DownloadManager / ratings bind keys: fold LAN↔Tailscale aliases
+        // so re-login via a different IP pathway keeps downloads & prefs.
+        LibraryIdentityMigration.adoptAliases(for: account, database: database)
         library = LibraryIndex(database: database)
         let subsonicClient = SubsonicClient(account: account, password: password)
         client = subsonicClient

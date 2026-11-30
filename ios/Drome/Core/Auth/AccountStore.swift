@@ -47,10 +47,68 @@ final class AccountStore: ObservableObject {
     }
 
     func add(_ account: Account, password: String) {
+        // Same Navidrome username via a different host must not mint a second
+        // identity — that orphaned downloads / hidden playlists / listening.
+        if let index = accounts.firstIndex(where: {
+            LibraryIdentity.usernamesMatch($0.username, account.username)
+        }) {
+            let merged = LibraryIdentity.mergeHostAlias(
+                existing: accounts[index], incoming: account)
+            Keychain.set(password, for: passwordKey(merged))
+            accounts[index] = merged
+            accounts.removeAll {
+                $0.id != merged.id && LibraryIdentity.usernamesMatch($0.username, merged.username)
+            }
+            persist()
+            return
+        }
         Keychain.set(password, for: passwordKey(account))
-        accounts.removeAll { $0.serverURL == account.serverURL && $0.username == account.username }
+        accounts.removeAll {
+            $0.serverURL == account.serverURL
+                && LibraryIdentity.usernamesMatch($0.username, account.username)
+        }
         accounts.append(account)
         persist()
+    }
+
+    /// Account stored after `add` (merged host alias when username matched).
+    func storedAccount(matchingUsername username: String) -> Account? {
+        accounts.first { LibraryIdentity.usernamesMatch($0.username, username) }
+    }
+
+    /// Collapse duplicate same-username accounts (LAN + Tailscale logins) into
+    /// one identity so `serverKey` / downloads / hidden playlists reunite.
+    func reconcileUsernameAliases(active: Account) -> Account {
+        let siblings = accounts.filter {
+            $0.id != active.id
+                && LibraryIdentity.usernamesMatch($0.username, active.username)
+        }
+        guard !siblings.isEmpty else { return active }
+
+        // Prefer an existing row that already has a homeURL / LAN server as base.
+        var merged = siblings.first { $0.homeURL != nil }
+            ?? siblings.first {
+                LibraryIdentity.isLocalNetworkHost($0.serverURL.host)
+            }
+            ?? siblings[0]
+        for other in siblings where other.id != merged.id {
+            merged = LibraryIdentity.mergeHostAlias(existing: merged, incoming: other)
+        }
+        merged = LibraryIdentity.mergeHostAlias(existing: merged, incoming: active)
+
+        if let password = password(for: active) ?? password(for: merged) {
+            Keychain.set(password, for: passwordKey(merged))
+        }
+        for leftover in siblings + [active] where leftover.id != merged.id {
+            Keychain.delete(passwordKey(leftover))
+        }
+        accounts.removeAll {
+            LibraryIdentity.usernamesMatch($0.username, merged.username)
+        }
+        accounts.append(merged)
+        activeAccountID = merged.id
+        persist()
+        return merged
     }
 
     func update(_ account: Account) {

@@ -45,14 +45,15 @@ struct Account: Codable, Identifiable, Hashable {
     var effectiveServerURL: URL { homeURL ?? serverURL }
 
     /// Scopes content caches (lyrics, downloads) that are shared by every
-    /// account on the same server, since Subsonic ids are server-wide.
+    /// account on the same library. Prefer `homeURL` so Tailscale / Cloudflare
+    /// aliases of the same Navidrome keep the same on-device cache as LAN.
     var serverKey: String {
-        serverURL.host ?? serverURL.absoluteString
+        LibraryIdentity.serverKey(serverURL: serverURL, homeURL: homeURL)
     }
 
-    /// Scopes per-user state such as rotation overrides.
+    /// Scopes per-user state such as rotation overrides and hidden playlists.
     var userKey: String {
-        "\(serverKey)/\(username)"
+        LibraryIdentity.userKey(serverKey: serverKey, username: username)
     }
 
     var displayName: String {
