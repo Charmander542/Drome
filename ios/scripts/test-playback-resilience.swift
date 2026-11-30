@@ -37,7 +37,42 @@ enum PlaybackResilienceTests {
 
         print("=== corrupt cache loop ===")
         expect(PlaybackResilience.shouldInvalidateCache(rebuildAttempt: 1), "1st rebuild nukes cache")
+        expect(
+            !PlaybackResilience.shouldInvalidateCache(
+                rebuildAttempt: 1, reason: "paused-wanting-retry"),
+            "paused-wanting keeps warm cache")
         expect(PlaybackResilience.maxRebuildsPerTrack == 3, "circuit breaker at 3")
+
+        print("=== paused while wanting (live-report dead state) ===")
+        expect(
+            PlaybackResilience.isPausedWhileWanting(wantsToPlay: true, isPaused: true, rate: 0),
+            "want+paused+rate0 is dead state")
+        expect(
+            !PlaybackResilience.isPausedWhileWanting(wantsToPlay: true, isPaused: false, rate: 1),
+            "actually playing is not dead state")
+        expect(
+            !PlaybackResilience.isPausedWhileWanting(wantsToPlay: false, isPaused: true, rate: 0),
+            "user pause is not dead state")
+        expect(
+            PlaybackResilience.stuckTickThreshold(
+                bufferEmpty: false, waiting: false, playingFrozen: false,
+                pausedWhileWanting: true) == 4,
+            "paused-wanting recovers ~2s")
+        expect(
+            PlaybackResilience.shouldForcePlayImmediately(
+                reason: "paused-wanting", itemReady: true, bufferEmpty: false),
+            "ready buffered paused-wanting forces playImmediately")
+        expect(
+            !PlaybackResilience.shouldForcePlayImmediately(
+                reason: "paused-wanting", itemReady: true, bufferEmpty: true),
+            "empty buffer does not force playImmediately")
+        expect(
+            !PlaybackResilience.shouldForcePlayImmediately(
+                reason: "waiting", itemReady: true, bufferEmpty: false),
+            "plain waiting uses normal play path")
+        expect(
+            PlaybackResilience.maxPausedWantingForcePlays == 2,
+            "force-play twice before rebuild")
 
         print("=== soft seek policy ===")
         expect(

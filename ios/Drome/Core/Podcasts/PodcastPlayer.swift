@@ -333,6 +333,19 @@ final class PodcastPlayer: ObservableObject {
     }
 
     func stop() {
+        // Music calls this on every setCurrent/resume via onWillStartPlayback.
+        // If we're already idle, do not pause/replaceCurrentItem on our AVPlayer —
+        // that blips the shared AVAudioSession and can leave music stuck at
+        // rate=0 / tcs=paused with a full buffer (live-report dead state).
+        let alreadyIdle = currentEpisode == nil
+            && player.currentItem == nil
+            && !isPlaying
+            && !wantsToPlay
+        if alreadyIdle {
+            AudioFocus.shared.release(.podcast)
+            AudioFocus.shared.forgetLastOwner(.podcast)
+            return
+        }
         playGeneration += 1
         itemReadyCancellable?.cancel()
         itemReadyTimeout?.cancel()
