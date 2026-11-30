@@ -441,6 +441,7 @@ final class AppSession: ObservableObject, Identifiable {
     private var cachedConnectClient: DromeConnectClient?
     private var cachedConnectClientKey: String?
     private var playbackSideEffectCancellables = Set<AnyCancellable>()
+    private var reachabilityProbeTask: Task<Void, Never>?
     private var artistOwnershipCache: [String: ArtistOwnership]?
     private var artistOwnershipServerKey: String?
     /// Remote cover URLs for the current base host. Building one walks
@@ -621,6 +622,7 @@ final class AppSession: ObservableObject, Identifiable {
                                       lyricsService: lyricsService, serverKey: account.serverKey)
         artistImages = ArtistImageStore(database: database, serverKey: account.serverKey)
         connectivity = ConnectivityMonitor()
+        observeNetworkReachabilityReprobe()
 
         ImageLoader.shared.session = client.imageSession
         let coverClient = client
@@ -798,7 +800,35 @@ final class AppSession: ObservableObject, Identifiable {
             .store(in: &playbackSideEffectCancellables)
     }
 
+    /// Re-run home/away ping when Wi‑Fi / cellular / Tailscale flaps. Without
+    /// this, a dead LAN `baseURL` sticks until force-quit even after away comes back.
+    private func observeNetworkReachabilityReprobe() {
+        NotificationCenter.default.publisher(for: .dromeNetworkPathChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                let regained = (note.userInfo?["regained"] as? Bool) ?? false
+                self?.scheduleReachabilityReprobe(regained: regained)
+            }
+            .store(in: &playbackSideEffectCancellables)
+    }
+
+    private func scheduleReachabilityReprobe(regained: Bool) {
+        reachabilityProbeTask?.cancel()
+        reachabilityProbeTask = Task { @MainActor [weak self] in
+            // Debounce dual-stack wifi↔wifi+cell flaps; regain recovers sooner.
+            let delayNs: UInt64 = regained ? 400_000_000 : 1_200_000_000
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self else { return }
+            let outcome = await ServerReachability.probeAndSelect(
+                client: self.client, account: self.account)
+            DromeDiagnostics.logNetwork(
+                "reachability re-probe after path change → \(outcome.rawValue)")
+        }
+    }
+
     func teardown() {
+        reachabilityProbeTask?.cancel()
+        reachabilityProbeTask = nil
         playbackSideEffectCancellables.removeAll()
         #if os(iOS)
         WidgetCommandBridge.stopObserving()

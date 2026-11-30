@@ -33,7 +33,7 @@ struct SettingsHomeNetworkView: View {
             } header: {
                 Text("Home / Away")
             } footer: {
-                Text("When a home URL is set, Drome prefers it on your LAN. Custom headers help with Cloudflare Access and reverse proxies.")
+                Text("Put your LAN Navidrome URL here (e.g. http://192.168.x.x:4533). The account Server URL should be the away address (Tailscale MagicDNS or Cloudflare) so streaming still works off home Wi‑Fi. Custom headers help with Cloudflare Access and reverse proxies.")
             }
             .listRowBackground(DromeTheme.elevated)
         }

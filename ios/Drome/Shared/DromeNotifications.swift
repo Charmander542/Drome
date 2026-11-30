@@ -4,6 +4,8 @@ extension Notification.Name {
     static let dromeSessionChanged = Notification.Name("drome.sessionChanged")
     static let dromeOpenNowPlaying = Notification.Name("drome.openNowPlaying")
     static let dromeNetworkPathChanged = Notification.Name("drome.networkPathChanged")
+    /// Posted when `ServerReachability` flips `SubsonicClient.baseURL` (home ↔ away).
+    static let dromeServerBaseURLChanged = Notification.Name("drome.serverBaseURLChanged")
     static let dromeOpenPlaylist = Notification.Name("drome.openPlaylist")
     static let dromeReplayOnboarding = Notification.Name("drome.replayOnboarding")
     static let dromeReloadGenres = Notification.Name("drome.reloadGenres")

@@ -694,6 +694,37 @@ final class PlayerEngine: ObservableObject {
         scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
     }
 
+    /// Home ↔ away flip after reachability re-probe. Local downloads keep
+    /// playing; remote HTTP items must rebuild against the new base URL.
+    private func handleServerBaseURLChanged() {
+        #if !os(tvOS)
+        lastLinkProbe = nil
+        refreshLinkProbeIfNeeded()
+        #endif
+        guard let current else { return }
+        if downloads.localURL(songId: current.song.id) != nil {
+            DromeDiagnostics.logPlayer(
+                "server base URL changed — keeping local download \(diagnosticStateLine())")
+            return
+        }
+        let playingFile = (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
+        if playingFile {
+            DromeDiagnostics.logPlayer(
+                "server base URL changed — keeping file item \(diagnosticStateLine())")
+            return
+        }
+        DromeDiagnostics.logPlayer("server base URL changed → rebuild \(diagnosticStateLine())")
+        if wantsToPlay {
+            #if !os(tvOS)
+            scheduleStallRecovery(reason: "server-base-changed", force: true)
+            #else
+            scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
+            #endif
+        } else {
+            scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
+        }
+    }
+
     private func scheduleStreamFormatRebuild(
         pending: ReferenceWritableKeyPath<PlayerEngine, Bool>
     ) {
@@ -1004,6 +1035,13 @@ final class PlayerEngine: ObservableObject {
             .sink { [weak self] note in
                 let regained = (note.userInfo?["regained"] as? Bool) ?? false
                 self?.handlePossibleCellularStreamChange(regained: regained)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .dromeServerBaseURLChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.handleServerBaseURLChanged()
             }
             .store(in: &cancellables)
 
