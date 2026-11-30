@@ -325,4 +325,11 @@ enum PlaybackResilience {
         return s.contains("utun") || s.contains("ipsec") || s.contains("vpn")
             || s.contains("other") // NWPath often maps tunnel ifaces to `.other`
     }
+
+    /// How long rebuild may await EQ `loadTracks` before inserting dry.
+    /// Remote assets can hang indefinitely when the stream host is unreachable;
+    /// local files should resolve quickly so they get a little more headroom.
+    static func equalizerAttachTimeoutSeconds(isFileURL: Bool) -> TimeInterval {
+        isFileURL ? 2.0 : 1.2
+    }
 }

@@ -2756,8 +2756,17 @@ final class PlayerEngine: ObservableObject {
 
     /// Await EQ mix before insert/play. Flat keeps a dry tap so mid-track EQ
     /// can engage without recreating audioMix on a playing item.
+    /// Remote `loadTracks` can hang when the stream host is down — race a short
+    /// deadline and insert dry rather than leave rebuild stuck with item=nil.
     private func attachEqualizer(to item: AVPlayerItem) async {
-        await EqualizerProcessor.shared.attach(to: item)
+        let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
+        let timeout = PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: isFile)
+        let attached = await EqualizerProcessor.shared.attach(to: item, timeout: timeout)
+        if !attached {
+            DromeDiagnostics.logPlayer(
+                String(format: "eq attach timed out (%.1fs, %@) — inserting dry",
+                       timeout, isFile ? "file" : "remote"))
+        }
     }
 
     /// Live fader/preset changes only update shared gains — never attach or
@@ -2939,6 +2948,12 @@ final class PlayerEngine: ObservableObject {
         rebuildDepth += 1
         isRebuilding = true
         let engagePlayback = shouldEngagePlayback(startPlaying: startPlaying)
+        // Promote engage into sticky intent up front so completion can honor a
+        // mid-wait tap/pause via live wantsToPlay (and never wipe a tap with
+        // setPlaybackIntent(false) from a stale engagePlayback=false capture).
+        if engagePlayback {
+            setPlaybackIntent(true)
+        }
         DromeDiagnostics.logPlayer("rebuildWindow start play=\(engagePlayback) \(diagnosticStateLine())")
         itemReadyGeneration += 1
         durationRefineTask?.cancel()
@@ -2984,7 +2999,8 @@ final class PlayerEngine: ObservableObject {
                     DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
                     let dispatched = self.finishRebuildSideEffects()
                     // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
-                    if engagePlayback, !dispatched, !self.deferRebuildPlayback {
+                    // Live wantsToPlay covers tap/pause during the EQ wait.
+                    if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
                         self.kickPlaybackIfNeeded()
                     }
                     self.flushPendingSharePlaySnapshotIfNeeded()
@@ -3005,11 +3021,8 @@ final class PlayerEngine: ObservableObject {
             self.updateActionAtItemEnd()
             self.refineDurationMatchingSong(for: playerItem, song: queueItem.song)
 
-            if engagePlayback {
+            if self.wantsToPlay {
                 self.activateAudioSession()
-                self.setPlaybackIntent(true)
-            } else {
-                self.setPlaybackIntent(false)
             }
             // Let the new item buffer before stall/silence detectors can fire.
             // Do NOT pretend the playhead advanced — that aborted recovery while
@@ -3017,7 +3030,7 @@ final class PlayerEngine: ObservableObject {
             // Local quiet used to be 6s — that hid paused-wanting dead states
             // long enough for the UI to look permanently silent after a skip.
             let playingLocal = (playerItem.asset as? AVURLAsset)?.url.isFileURL == true
-            self.beginRecoveryQuietPeriod(engagePlayback ? (playingLocal ? 2.5 : 2.0) : 1.0)
+            self.beginRecoveryQuietPeriod(self.wantsToPlay ? (playingLocal ? 2.5 : 2.0) : 1.0)
             self.lastObservedPlayhead = -1
             self.lastPlayheadAdvanceAt = .distantPast
             self.prefetchUpcomingIntoCache()

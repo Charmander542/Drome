@@ -191,6 +191,15 @@ enum PlaybackResilienceTests {
             PlaybackResilience.pathLooksLikeVPN(interfaceSummary: "wifi+utun"),
             "utun path looks like VPN")
 
+        print("=== rebuild EQ attach timeout ===")
+        expect(
+            PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false) <= 1.5,
+            "remote EQ attach times out quickly")
+        expect(
+            PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: true)
+                > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false),
+            "local EQ attach gets more headroom than remote")
+
         print("")
         if failures == 0 {
             print("All playback resilience simulations passed.")

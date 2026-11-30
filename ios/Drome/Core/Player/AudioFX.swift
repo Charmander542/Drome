@@ -578,12 +578,52 @@ final class EqualizerProcessor {
     /// Must be awaited: setting `audioMix` on an already-playing item is a
     /// common "UI says playing, speaker is silent" failure mode. Flat curves
     /// keep a dry tap (wet≈0) so mid-track EQ only updates gains.
-    func attach(to item: AVPlayerItem) async {
-        if item.audioMix != nil { return }
-        guard let mix = await makeMix(for: item.asset) else { return }
+    ///
+    /// - Parameter timeout: When set, race track load against this deadline.
+    ///   Returns `false` on timeout so the caller can insert dry. Cancelled
+    ///   loads must not set `audioMix` later (that reintroduces silent play).
+    /// - Returns: `true` when attach finished (mix applied or dry), `false` on timeout.
+    @discardableResult
+    func attach(to item: AVPlayerItem, timeout: TimeInterval? = nil) async -> Bool {
+        if item.audioMix != nil { return true }
+        let outcome: (finished: Bool, mix: AVAudioMix?)
+        if let timeout {
+            outcome = await raceMix(for: item.asset, timeout: timeout)
+        } else {
+            outcome = (true, await makeMix(for: item.asset))
+        }
+        guard outcome.finished else { return false }
+        guard !Task.isCancelled else { return false }
+        guard let mix = outcome.mix else { return true }
         await MainActor.run {
-            guard item.audioMix == nil else { return }
+            guard !Task.isCancelled, item.audioMix == nil else { return }
             item.audioMix = mix
+        }
+        return true
+    }
+
+    /// Race `makeMix` against a deadline. On timeout, cancel the mix task so a
+    /// late `loadTracks` completion cannot attach to a playing item.
+    private func raceMix(
+        for asset: AVAsset,
+        timeout: TimeInterval
+    ) async -> (finished: Bool, mix: AVAudioMix?) {
+        await withTaskGroup(of: (Bool, AVAudioMix?).self) { group in
+            group.addTask { (true, await self.makeMix(for: asset)) }
+            group.addTask {
+                let ns = UInt64(max(timeout, 0.2) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: ns)
+                return (false, nil)
+            }
+            while let (didFinish, value) = await group.next() {
+                if didFinish {
+                    group.cancelAll()
+                    return (true, value)
+                }
+                group.cancelAll()
+                return (false, nil)
+            }
+            return (false, nil)
         }
     }
 
@@ -594,6 +634,7 @@ final class EqualizerProcessor {
         } catch {
             return nil
         }
+        guard !Task.isCancelled else { return nil }
         guard let track = tracks.first else { return nil }
         return buildMix(track: track)
     }
