@@ -12,14 +12,8 @@ struct OnboardingView: View {
     @State private var page = 0
     @State private var searchFocus: OnboardingSearchFocus = .library
     @State private var searchCycleToken = 0
-    @State private var nowPlayingStep: OnboardingNowPlayingStep = .navigate
-    @State private var nowPlayingStepDirection: Int = 1
-    /// One physical swipe → one advance (blocks art+page double-fire).
+    /// One physical swipe → one advance.
     @State private var gestureLockUntil: Date = .distantPast
-    /// Cover frame in the tour coordinate space (navigate tip only).
-    @State private var artCoverFrame: CGRect = .null
-    /// When entering NP by swiping back from Playlists, land on the last tip.
-    @State private var enterNowPlayingAtEnd = false
     /// Measured height of brand + title + caption + controls (excludes the phone mock).
     @State private var measuredCopyHeight: CGFloat = 180
     /// Full onboarding window height (not the pageChrome leftover). SE ≈ 667; 18 Pro ≈ 874.
@@ -39,13 +33,8 @@ struct OnboardingView: View {
     private var shortScreen: Bool { windowHeight < 700 }
 
     private let searchPageIndex = 2
-    private let nowPlayingControlsPageIndex = 4
     /// Final page — theme accent chooser after Keep Playing.
     private let accentPageIndex = 7
-    private let nowPlayingStepCount = OnboardingNowPlayingStep.allCases.count
-
-    /// Named space so tour drag can exclude the cover hit target.
-    private let tourSpace = "onboardingTour"
 
     private let pages: [OnboardingTourPage] = [
         OnboardingTourPage(
@@ -65,9 +54,9 @@ struct OnboardingView: View {
             caption: "High ratings feed your mixes; one or two stars quietly park a track in Out of Rotation.",
             accessibilityMockLabel: "Star rating is on the Now Playing screen, below the track title. One or two stars move a track to Out of Rotation."),
         OnboardingTourPage(
-            title: "Now Playing",
-            caption: "",
-            accessibilityMockLabel: ""),
+            title: "Park whole playlists",
+            caption: "Playlist ··· → Mark All Out of Rotation keeps those songs out of shuffle. Hide from My Library (or swipe Hide) tucks a list under Hidden Playlists — still on the server.",
+            accessibilityMockLabel: "Playlist more menu. Mark All Out of Rotation parks every song in the playlist. Hide from My Library moves the playlist into Hidden Playlists in Your Library."),
         OnboardingTourPage(
             title: "Share the vibe",
             caption: "Build a playlist from Your Library, then share it from the playlist ··· menu.",
@@ -82,48 +71,23 @@ struct OnboardingView: View {
             accessibilityMockLabel: "Choose a theme accent color. Preset swatches and a custom color picker update the tour preview live. You can change this later in Settings."),
     ]
 
-    private var isNowPlayingLesson: Bool { page == nowPlayingControlsPageIndex }
-
-    private var displayedTitle: String {
-        if isNowPlayingLesson { return nowPlayingStep.title }
-        return pages[page].title
-    }
-
-    private var displayedCaption: String {
-        if isNowPlayingLesson {
-            return nowPlayingStep.caption(compact: accessibilityLayout)
-        }
-        return pages[page].caption
-    }
-
-    private var pageAccessibilityLabel: String {
-        if isNowPlayingLesson { return nowPlayingStep.accessibilityLabel }
-        return pages[page].accessibilityMockLabel
-    }
+    private var displayedTitle: String { pages[page].title }
+    private var displayedCaption: String { pages[page].caption }
+    private var pageAccessibilityLabel: String { pages[page].accessibilityMockLabel }
 
     private var continueLabel: String {
-        if isNowPlayingLesson {
-            let n = nowPlayingStep.rawValue + 1
-            if n < nowPlayingStepCount {
-                return accessibilityLayout ? "Next" : "Continue · \(n) of \(nowPlayingStepCount)"
-            }
-            return "Continue"
-        }
         if page < pages.count - 1 { return "Continue" }
         return "Start listening"
     }
 
-    /// Tallest caption across tour + NP tips — reserves space so pages don’t jump.
+    /// Tallest caption across tour pages — reserves space so pages don’t jump.
     private var longestCaption: String {
-        let tour = pages.map(\.caption).filter { !$0.isEmpty }
-        let np = OnboardingNowPlayingStep.allCases.map { $0.caption(compact: accessibilityLayout) }
-        return (tour + np).max(by: { $0.count < $1.count }) ?? displayedCaption
+        pages.map(\.caption).filter { !$0.isEmpty }.max(by: { $0.count < $1.count })
+            ?? displayedCaption
     }
 
     private var longestTitle: String {
-        let tour = pages.map(\.title)
-        let np = OnboardingNowPlayingStep.allCases.map(\.title)
-        return (tour + np).max(by: { $0.count < $1.count }) ?? displayedTitle
+        pages.map(\.title).max(by: { $0.count < $1.count }) ?? displayedTitle
     }
 
     private var skipHeader: some View {
@@ -177,10 +141,7 @@ struct OnboardingView: View {
                     .id(page)
                     .transition(pageTransition)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // Not highPriority — cover’s highPriorityGesture must win on navigate tip.
                     .gesture(tourDragGesture)
-                    .coordinateSpace(name: tourSpace)
-                    .onPreferenceChange(OnboardingArtCoverFrameKey.self) { artCoverFrame = $0 }
                     .accessibilityIdentifier("drome.onboarding.screen")
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -199,18 +160,8 @@ struct OnboardingView: View {
         }
         .preferredColorScheme(.dark)
         .animation(chromeAnimation, value: page)
-        .onChange(of: page) { oldPage, newPage in
+        .onChange(of: page) { _, newPage in
             if newPage == searchPageIndex { restartSearchCycle() }
-            if newPage == nowPlayingControlsPageIndex {
-                if enterNowPlayingAtEnd || oldPage > nowPlayingControlsPageIndex {
-                    nowPlayingStep = OnboardingNowPlayingStep.allCases.last ?? .more
-                    nowPlayingStepDirection = -1
-                } else {
-                    nowPlayingStep = .navigate
-                    nowPlayingStepDirection = 1
-                }
-                enterNowPlayingAtEnd = false
-            }
         }
         .onAppear {
             if page == searchPageIndex { restartSearchCycle() }
@@ -227,27 +178,13 @@ struct OnboardingView: View {
             removal: .opacity.combined(with: .offset(x: -OnboardingTourChrome.pageTransitionX)))
     }
 
-    private var stepTransition: AnyTransition {
-        if reduceMotion { return .opacity }
-        let x = OnboardingTourChrome.stepTransitionX * CGFloat(nowPlayingStepDirection)
-        return .asymmetric(
-            insertion: .opacity.combined(with: .offset(x: x)),
-            removal: .opacity.combined(with: .offset(x: -x)))
-    }
-
     private var chromeAnimation: Animation {
         reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.28)
     }
 
     private var tourDragGesture: some Gesture {
-        DragGesture(minimumDistance: 28, coordinateSpace: .named(tourSpace))
+        DragGesture(minimumDistance: 28)
             .onEnded { value in
-                // Drags that begin on the cover are owned by the art tip.
-                if isNowPlayingLesson,
-                   nowPlayingStep == .navigate,
-                   artCoverFrame.contains(value.startLocation) {
-                    return
-                }
                 guard Date() >= gestureLockUntil else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
@@ -283,42 +220,17 @@ struct OnboardingView: View {
         }
     }
 
-    private func commitPage(_ newPage: Int) {
-        if newPage == nowPlayingControlsPageIndex, page > nowPlayingControlsPageIndex {
-            enterNowPlayingAtEnd = true
-        }
-        page = newPage
-    }
-
     /// - Parameter allowFinish: Swipes never dismiss; only Start listening does.
     private func advance(allowFinish: Bool = true) {
-        if isNowPlayingLesson,
-           let next = OnboardingNowPlayingStep(rawValue: nowPlayingStep.rawValue + 1) {
-            nowPlayingStepDirection = 1
-            nowPlayingStep = next
-            return
-        }
         if page < pages.count - 1 {
-            commitPage(page + 1)
+            page += 1
         } else if allowFinish {
             finish()
         }
     }
 
     private func goBack() {
-        if isNowPlayingLesson, nowPlayingStep.rawValue > 0,
-           let prev = OnboardingNowPlayingStep(rawValue: nowPlayingStep.rawValue - 1) {
-            nowPlayingStepDirection = -1
-            nowPlayingStep = prev
-            return
-        }
-        if page > 0 {
-            // Leaving Playlists (or later) back into NP → last tip.
-            if page - 1 == nowPlayingControlsPageIndex {
-                enterNowPlayingAtEnd = true
-            }
-            commitPage(page - 1)
-        }
+        if page > 0 { page -= 1 }
     }
 
     // MARK: - Unified page chrome (mock → title → caption)
@@ -386,15 +298,6 @@ struct OnboardingView: View {
                         .accessibilityLabel(pageAccessibilityLabel)
 
                     VStack(spacing: 0) {
-                        if isNowPlayingLesson {
-                            Text("NOW PLAYING")
-                                .font(DromeTheme.overlineFont)
-                                .tracking(1.4)
-                                .foregroundStyle(liveAccent.opacity(0.95))
-                                .padding(.bottom, 4)
-                                .accessibilityHidden(true)
-                        }
-
                         titleBlock
                             .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
                             .padding(
@@ -405,15 +308,6 @@ struct OnboardingView: View {
 
                         captionBlock
                             .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                guard isNowPlayingLesson else { return }
-                                lockGesture()
-                                advance(allowFinish: false)
-                            }
-                            .id(isNowPlayingLesson ? "np-cap-\(nowPlayingStep.rawValue)" : "tour-caption")
-                            .transition(stepTransition)
-                            .animation(chromeAnimation, value: nowPlayingStep)
 
                         if page == accentPageIndex {
                             OnboardingAccentChooser(reduceMotion: reduceMotion)
@@ -531,10 +425,7 @@ struct OnboardingView: View {
                     case 3:
                         OnboardingNowPlayingMock(reduceMotion: reduceMotion)
                     case 4:
-                        OnboardingNowPlayingControlsMock(
-                            step: nowPlayingStep,
-                            reduceMotion: reduceMotion,
-                            tourCoordinateSpace: tourSpace)
+                        OnboardingPlaylistManageMock(reduceMotion: reduceMotion)
                     case 5:
                         OnboardingPlaylistsMock(reduceMotion: reduceMotion)
                     case 6:
@@ -543,7 +434,7 @@ struct OnboardingView: View {
                         OnboardingAccentMock(reduceMotion: reduceMotion, compact: true)
                     }
                 }
-                .allowsHitTesting(index == nowPlayingControlsPageIndex)
+                .allowsHitTesting(false)
             }
         }
     }
@@ -603,23 +494,14 @@ struct OnboardingView: View {
             ForEach(0..<pages.count, id: \.self) { index in
                 Button {
                     lockGesture()
-                    commitPage(index)
+                    page = index
                 } label: {
-                    ZStack {
-                        if index == page, isNowPlayingLesson {
-                            OnboardingStepProgressPill(
-                                progress: CGFloat(nowPlayingStep.rawValue + 1) / CGFloat(nowPlayingStepCount),
-                                reduceMotion: reduceMotion)
-                        } else {
-                            Capsule()
-                                .fill(index == page ? liveAccent : Color.white.opacity(0.35))
-                                .frame(width: index == page ? 18 : 7, height: 7)
-                        }
-                    }
-                    .frame(width: index == page ? 56 : 7, height: 7)
-                    // Expand hit target to 44pt without pushing neighbors apart.
-                    .padding(18)
-                    .contentShape(Rectangle())
+                    Capsule()
+                        .fill(index == page ? liveAccent : Color.white.opacity(0.35))
+                        .frame(width: index == page ? 18 : 7, height: 7)
+                        // Expand hit target to 44pt without pushing neighbors apart.
+                        .padding(18)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(-18)
@@ -629,7 +511,7 @@ struct OnboardingView: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Tour")
-        .accessibilityValue(tourPageValue)
+        .accessibilityValue("Page \(page + 1) of \(pages.count)")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
@@ -640,13 +522,6 @@ struct OnboardingView: View {
                 break
             }
         }
-    }
-
-    private var tourPageValue: String {
-        if isNowPlayingLesson {
-            return "Page \(page + 1) of \(pages.count), Now Playing step \(nowPlayingStep.rawValue + 1) of \(nowPlayingStepCount)"
-        }
-        return "Page \(page + 1) of \(pages.count)"
     }
 
     private var ambientGlow: some View {
@@ -667,15 +542,6 @@ struct OnboardingView: View {
     private func finish() {
         OnboardingPreference.markCompleted(userKey: userKey)
         onFinished()
-    }
-}
-
-/// Cover hit target reported by the NP art tip (tour coordinate space).
-struct OnboardingArtCoverFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .null
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        // Always take the latest report so leaving the art tip clears the hit target.
-        value = nextValue()
     }
 }
 
@@ -705,27 +571,6 @@ private extension View {
                     value: geo.size.height)
             }
         }
-    }
-}
-
-private struct OnboardingStepProgressPill: View {
-    let progress: CGFloat
-    var reduceMotion: Bool
-
-    var body: some View {
-        GeometryReader { geo in
-            let clamped = min(max(progress, 0), 1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(DromeTheme.divider)
-                Capsule()
-                    .fill(AccentStore.shared.color)
-                    .frame(width: max(geo.size.width * clamped, geo.size.height))
-                    .animation(
-                        reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.28),
-                        value: clamped)
-            }
-        }
-        .frame(width: 56, height: 7)
     }
 }
 

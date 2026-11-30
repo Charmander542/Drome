@@ -13,7 +13,7 @@ final class OnboardingWalk: XCTestCase {
 
         let continueBtn = app.buttons["onboarding-continue"]
         XCTAssertTrue(continueBtn.waitForExistence(timeout: 6), "Missing onboarding continue")
-        // AX / default: never show cryptic "1/N" — first Continue is plain or "Continue · 1 of 5".
+        // AX / default: never show cryptic "1/N" — Continue is plain "Continue".
         let label = continueBtn.label
         XCTAssertFalse(label.contains("/"), "Continue label should not be a bare fraction: \(label)")
 

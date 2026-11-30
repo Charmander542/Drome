@@ -93,7 +93,7 @@ struct OnboardingSpotlight<Content: View>: View {
     }
 }
 
-/// Shared tour chrome — keep every page (including Now Playing tips) in sync.
+/// Shared tour chrome — keep every page in sync.
 enum OnboardingTourChrome {
     // Phone mock canvas
     static let mockWidth: CGFloat = 300
@@ -132,8 +132,6 @@ enum OnboardingTourChrome {
 
     // Transitions
     static let pageTransitionX: CGFloat = 18
-    static let stepTransitionX: CGFloat = 14
-
     // Cover art in player mocks — matches NowPlayingView coverCard radius.
     static let coverCorner: CGFloat = 8
 }
@@ -954,538 +952,129 @@ private struct OnboardingScrubberMock: View {
     }
 }
 
-/// Manual steps on the Now Playing controls lesson (Continue / swipe advances).
-/// Grouped into a short walk: navigate → playback → lyrics → tools → more.
-enum OnboardingNowPlayingStep: Int, CaseIterable {
-    case navigate
-    case playback
-    case lyrics
-    case tools
-    case more
-
-    var title: String {
-        switch self {
-        case .navigate: return "Skip ahead with a swipe"
-        case .playback: return "Scrub, shuffle, repeat"
-        case .lyrics: return "Follow every word"
-        case .tools: return "Queue, sleep, share & EQ"
-        case .more: return "Keep the mix alive"
-        }
-    }
-
-    /// Captions lead with the benefit — they do not repeat the title.
-    func caption(compact: Bool) -> String {
-        switch self {
-        case .navigate:
-            return compact
-                ? "Swipe art left for next, right for previous."
-                : "Flick album art left for the next track, right for the previous — no buttons required."
-        case .playback:
-            return compact
-                ? "Drag to seek. Shuffle Off / Smart / Random. Repeat list or one song."
-                : "Drag the scrubber to seek. Shuffle: Off, Smart (★ rated), or Random. Tap repeat for the list, twice for one song."
-        case .lyrics:
-            return compact
-                ? "Song / Lyrics panes. Swipe up on art opens Lyrics."
-                : "Flip between the player and synced lyrics — or swipe up on the artwork to open Lyrics."
-        case .tools:
-            return compact
-                ? "Add, queue, sleep, speakers, EQ, and share from the bar."
-                : "Save to a playlist, open the queue, set a sleep timer, pick speakers, tune EQ, or share — all from the bottom bar."
-        case .more:
-            return compact
-                ? "··· opens Instant Mix, Keep Playing, and steering."
-                : "The ··· menu opens Instant Mix, Keep Playing (autoplay), and station steering for what’s next."
-        }
-    }
-
-    var accessibilityLabel: String {
-        "Now Playing, step \(rawValue + 1) of \(Self.allCases.count). \(title). \(caption(compact: true))"
-    }
-
-    var symbolName: String {
-        switch self {
-        case .navigate: return "hand.draw"
-        case .playback: return "slider.horizontal.3"
-        case .lyrics: return "text.alignleft"
-        case .tools: return "slider.vertical.3"
-        case .more: return "ellipsis"
-        }
-    }
-
-}
-
-/// Now Playing player chrome inside the shared phone-frame mock.
-/// Highlight moves per tip; layout stays fixed so height doesn’t jump.
-struct OnboardingNowPlayingControlsMock: View {
-    let step: OnboardingNowPlayingStep
+/// Playlist ··· actions for Out of Rotation + Hide — non-obvious library tools.
+struct OnboardingPlaylistManageMock: View {
     var reduceMotion: Bool
-    /// Tour coordinate space name — cover frame is reported here so page swipes
-    /// starting on the art tip don’t steal the drag.
-    var tourCoordinateSpace: String = "onboardingTour"
-
-    @State private var artDragX: CGFloat = 0
-    @State private var artIndex: Int = 0
-    @State private var swipeHintOffset: CGFloat = 0
-    @State private var isAnimatingCover = false
-
-    private let coverSize: CGFloat = 102
-    private let artCount = 3
 
     var body: some View {
-        // No scale/clip — zoom was clipping leading track titles and mode chips.
-        // Spotlight rings already call out the active control.
-        playerChrome
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(DromeTheme.background)
-            .animation(
-                reduceMotion ? nil : .easeInOut(duration: 0.28),
-                value: step)
-            .onAppear { restartSwipeHint() }
-            .onChange(of: step) { _, _ in
-                stopCoverMotion()
-                restartSwipeHint()
-            }
-            .onChange(of: reduceMotion) { _, _ in restartSwipeHint() }
-    }
-
-    private var playerChrome: some View {
         VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 34, height: 4)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
-                .opacity(0.5)
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DromeTheme.muted)
+                Spacer()
+                Text("Late Night Drives")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+            .opacity(0.7)
 
-            songLyricsPicker
-                .padding(.horizontal, 36)
-                .padding(.bottom, 8)
-
-            albumArt
-                .padding(.bottom, 8)
-
-            trackMeta
-                .padding(.horizontal, 18)
-                .padding(.bottom, 6)
-
-            ratingRow
-                .padding(.horizontal, 18)
-                .padding(.bottom, 6)
-
-            scrubber
-                .padding(.horizontal, 14)
-                .padding(.bottom, 8)
-
-            transportRow
-                .padding(.horizontal, 14)
-                .padding(.bottom, 8)
-
-            bottomBar
-                .padding(.horizontal, 22)
-                .padding(.bottom, 6)
-
-            // Reserved chip slot — constant height across all tips (fits 3 rows).
-            stateChipSlot
-                .frame(height: 78)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    MockArtTile(index: 0, corner: 8)
+                        .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Late Night Drives")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text("42 songs")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(DromeTheme.muted)
+                    }
+                    Spacer(minLength: 0)
+                }
                 .padding(.horizontal, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 8)
+
+                Capsule()
+                    .fill(Color.white.opacity(0.25))
+                    .frame(width: 30, height: 3)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 4)
+
+                menuRow("Share Playlist", "square.and.arrow.up")
+                    .opacity(0.35)
+
+                OnboardingSpotlight(
+                    label: "Out of Rotation",
+                    isActive: true,
+                    reduceMotion: reduceMotion,
+                    overlayCallout: true
+                ) {
+                    menuRow("Mark All Out of Rotation", "lock")
+                }
+                .padding(.horizontal, 4)
+
+                OnboardingSpotlight(
+                    label: "Hide",
+                    isActive: true,
+                    reduceMotion: reduceMotion,
+                    overlayCallout: true
+                ) {
+                    menuRow("Hide from My Library", "eye.slash")
+                }
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+            }
+            .background(DromeTheme.elevated)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 10)
+
+            HStack(spacing: 8) {
+                libraryChip("Out of Rotation", "lock.fill")
+                libraryChip("Hidden Playlists", "eye.slash")
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
+            Text("Find them again in Your Library")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(DromeTheme.accent)
+                .padding(.top, 6)
 
             Spacer(minLength: 0)
         }
         .background(DromeTheme.background)
     }
 
-    /// Clears drag + hint immediately (cancels any in-flight repeatForever hint).
-    private func stopCoverMotion() {
-        isAnimatingCover = false
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            artDragX = 0
-            swipeHintOffset = 0
+    private func menuRow(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 14)
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+            Spacer()
         }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
     }
 
-    private var songLyricsPicker: some View {
-        let active = step == .lyrics
-        return OnboardingSpotlightRing(
-            isActive: active,
-            reduceMotion: reduceMotion,
-            cornerRadius: 9
-        ) {
-            HStack(spacing: 0) {
-                pickerChip("Song", selected: !active)
-                pickerChip("Lyrics", selected: active)
-            }
-            .padding(3)
-            .background(DromeTheme.elevated2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .opacity(active ? 1 : 0.55)
-    }
-
-    private func pickerChip(_ title: String, selected: Bool) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(selected ? .white : DromeTheme.muted)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(DromeTheme.elevated)
-                }
-            }
-    }
-
-    /// One square cover. Neighbour tiles only exist on the swipe tip (avoids bleed on other tips).
-    private var albumArt: some View {
-        let active = step == .navigate
-        let hint = (active && !reduceMotion && !isAnimatingCover) ? swipeHintOffset : 0
-        return ZStack {
-            if active {
-                // Underlay fills the ring during left-hint / drag so no dark gap shows.
-                artTile(index: (artIndex + 1) % artCount)
-                    .frame(width: coverSize, height: coverSize)
-
-                artTile(index: artIndex)
-                    .frame(width: coverSize, height: coverSize)
-                    .offset(x: artDragX + hint)
-
-                if artDragX > 0 {
-                    artTile(index: (artIndex + artCount - 1) % artCount)
-                        .frame(width: coverSize, height: coverSize)
-                        .offset(x: artDragX - coverSize)
-                }
-
-                if reduceMotion {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.left")
-                        Text("swipe")
-                        Image(systemName: "chevron.right")
-                    }
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.55), in: Capsule())
-                    .allowsHitTesting(false)
-                } else if !isAnimatingCover {
-                    Image(systemName: "hand.draw.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(8)
-                        .background(Color.black.opacity(0.45), in: Circle())
-                        .offset(x: hint * 0.4)
-                        .allowsHitTesting(false)
-                }
-            } else {
-                artTile(index: artIndex)
-                    .frame(width: coverSize, height: coverSize)
-            }
-        }
-        .frame(width: coverSize, height: coverSize)
-        .clipShape(RoundedRectangle(cornerRadius: OnboardingTourChrome.coverCorner, style: .continuous))
-        .padding(active ? 4 : 0)
-        .background {
-            if active {
-                RoundedRectangle(cornerRadius: OnboardingTourChrome.coverCorner + 4, style: .continuous)
-                    .fill(DromeTheme.accent.opacity(OnboardingTourChrome.highlightFillOpacity))
-            }
-        }
-        .overlay {
-            if active {
-                RoundedRectangle(cornerRadius: OnboardingTourChrome.coverCorner + 4, style: .continuous)
-                    .stroke(DromeTheme.accent, lineWidth: OnboardingTourChrome.highlightStroke)
-            }
-        }
-        .opacity(active || step == .lyrics ? 1 : (step == .playback ? 0.55 : 0.72))
-        .background {
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: OnboardingArtCoverFrameKey.self,
-                    value: active
-                        ? geo.frame(in: .named(tourCoordinateSpace))
-                        : .null)
-            }
-        }
-        // highPriority so this wins over the parent’s (non-priority) tour drag.
-        .highPriorityGesture(artSwipeGesture)
-        .accessibilityLabel("Album artwork. Swipe left or right to preview next or previous.")
-    }
-
-    private func artTile(index: Int) -> some View {
-        MockArtTile(index: index, corner: OnboardingTourChrome.coverCorner)
-    }
-
-    /// Fake song-change only — never advances tour steps.
-    private var artSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard step == .navigate, !isAnimatingCover else { return }
-                guard abs(value.translation.width) > abs(value.translation.height) * 0.55 else { return }
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { artDragX = value.translation.width }
-            }
-            .onEnded { value in
-                guard step == .navigate, !isAnimatingCover else {
-                    withAnimation(.easeOut(duration: 0.2)) { artDragX = 0 }
-                    return
-                }
-                let dx = value.translation.width
-                let threshold = coverSize * 0.22
-                if dx < -threshold {
-                    completeCoverSwipe(goingNext: true)
-                } else if dx > threshold {
-                    completeCoverSwipe(goingNext: false)
-                } else {
-                    withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
-                        artDragX = 0
-                    }
-                }
-            }
-    }
-
-    private func completeCoverSwipe(goingNext: Bool) {
-        isAnimatingCover = true
-        let target = goingNext ? -coverSize : coverSize
-        withAnimation(.easeInOut(duration: reduceMotion ? 0.15 : 0.28)) {
-            artDragX = target
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.16 : 0.28)) {
-            if goingNext {
-                artIndex = (artIndex + 1) % artCount
-            } else {
-                artIndex = (artIndex + artCount - 1) % artCount
-            }
-            artDragX = 0
-            isAnimatingCover = false
-        }
-    }
-
-    private func restartSwipeHint() {
-        stopCoverMotion()
-        guard step == .navigate, !reduceMotion else { return }
-        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-            swipeHintOffset = -14
-        }
-    }
-
-    private var trackMeta: some View {
-        let moreActive = step == .more
-        return HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(artIndex == 0 ? "Midnight Drive" : (artIndex == 1 ? "Neon Harbor" : "Glass Roads"))
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(artIndex == 0 ? "Neon Harbor" : (artIndex == 1 ? "Glass Roads" : "Midnight Drive"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.65))
-                    .lineLimit(1)
-                Text("FLAC · 24-bit")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(DromeTheme.accent.opacity(0.95))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            controlIcon(
-                "ellipsis",
-                tint: moreActive ? .white : Color.white.opacity(0.55),
-                active: moreActive)
-        }
-        .opacity(moreActive || step == .playback || step == .lyrics ? 0.95 : 0.7)
-    }
-
-    private var ratingRow: some View {
+    private func libraryChip(_ title: String, _ symbol: String) -> some View {
         HStack(spacing: 5) {
-            ForEach(1...5, id: \.self) { star in
-                Image(systemName: star <= 4 ? "star.fill" : "star")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(star <= 4 ? RatingStyle.color(for: 4) : DromeTheme.muted)
-            }
-            Spacer(minLength: 0)
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .bold))
+            Text(title)
+                .font(.system(size: 9, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
-        .opacity(0.55)
-        .accessibilityHidden(true)
-    }
-
-    private var scrubber: some View {
-        OnboardingScrubberMock(
-            fraction: 0.42,
-            dimmed: step != .playback,
-            highlighted: step == .playback,
-            reduceMotion: reduceMotion)
-    }
-
-    private var transportRow: some View {
-        let active = step == .playback
-        return HStack {
-            controlIcon(
-                "shuffle",
-                tint: active ? DromeTheme.accent : Color.white.opacity(0.45),
-                active: active,
-                badge: active)
-            Spacer(minLength: 4)
-            Image(systemName: "backward.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.55))
-            ZStack {
-                Circle().fill(Color.white).frame(width: 48, height: 48)
-                Image(systemName: "pause.fill")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.black)
-            }
-            Image(systemName: "forward.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.55))
-            Spacer(minLength: 4)
-            controlIcon(
-                "repeat",
-                tint: active ? DromeTheme.accent : Color.white.opacity(0.45),
-                active: active)
-        }
-    }
-
-    private var bottomBar: some View {
-        // Match real Now Playing bottom bar: add · queue · sleep · output · EQ · share.
-        let active = step == .tools
-        return OnboardingSpotlightRing(
-            isActive: active,
-            reduceMotion: reduceMotion,
-            cornerRadius: 10
-        ) {
-            HStack(spacing: 0) {
-                bottomBarGlyph("text.badge.plus", lit: active)
-                Spacer(minLength: 0)
-                bottomBarGlyph("list.bullet", lit: active)
-                Spacer(minLength: 0)
-                bottomBarGlyph("moon.zzz", lit: active)
-                Spacer(minLength: 0)
-                bottomBarGlyph("hifispeaker.2.fill", lit: active)
-                Spacer(minLength: 0)
-                bottomBarGlyph("slider.vertical.3", lit: active)
-                Spacer(minLength: 0)
-                bottomBarGlyph("square.and.arrow.up", lit: active, yOffset: -1.5)
-            }
-            .frame(height: 36)
-            .padding(.horizontal, active ? 4 : 0)
-        }
-    }
-
-    /// Glyph only — the tools tip rings the whole bar, not each icon.
-    private func bottomBarGlyph(
-        _ systemName: String,
-        lit: Bool,
-        yOffset: CGFloat = 0
-    ) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(lit ? Color.white : Color.white.opacity(0.4))
-            .offset(y: yOffset)
-            .frame(width: 32, height: 32)
-    }
-
-    private func controlIcon(
-        _ systemName: String,
-        tint: Color,
-        active: Bool,
-        badge: Bool = false,
-        yOffset: CGFloat = 0
-    ) -> some View {
-        OnboardingSpotlightRing(
-            isActive: active,
-            reduceMotion: reduceMotion,
-            cornerRadius: 8
-        ) {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .offset(y: yOffset)
-                .frame(width: 32, height: 32)
-                .overlay(alignment: .topTrailing) {
-                    if badge {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 7))
-                            .foregroundStyle(DromeTheme.accent)
-                            .offset(x: -1, y: 6)
-                    }
-                }
-        }
-    }
-
-    /// Always reserved; empty tips keep the same mock height.
-    @ViewBuilder
-    private var stateChipSlot: some View {
-        switch step {
-        case .playback:
-            // Choose-one modes — mode name + single checkmark on the selected option.
-            modeChipStack([
-                ("Off", "List order", false),
-                ("Smart", "★ rated first", true),
-                ("Random", "Any order", false),
-            ])
-        case .tools:
-            modeChipStack([
-                ("Flat", "As recorded", false),
-                ("Bass Boost", "More low end", true),
-                ("Vocal", "Clear mids", false),
-            ])
-        case .more:
-            actionChipStack([
-                ("Instant Mix", "Radio from this track"),
-                ("Keep Playing", "Autoplay when the queue ends"),
-                ("Steering", "Nudge what’s next"),
-            ])
-        default:
-            Color.clear
-        }
-    }
-
-    /// Mutually exclusive modes — one checkmark, never On/On/On.
-    private func modeChipStack(_ items: [(String, String, Bool)]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                HStack(spacing: 8) {
-                    Text(item.0)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(item.1)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(DromeTheme.muted)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if item.2 {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(DromeTheme.accent)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.bottom, 4)
-    }
-
-    private func actionChipStack(_ items: [(String, String)]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                HStack(spacing: 8) {
-                    Text(item.0)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(item.1)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(DromeTheme.muted)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.bottom, 4)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(DromeTheme.elevated2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
