@@ -35,6 +35,10 @@ final class ConnectController: ObservableObject {
     private var lastHeartbeatAt = Date.distantPast
     private var lastHeartbeatSignature: String?
     private var lastSessionFetchAt = Date.distantPast
+    /// Seconds between poll ticks. Grows while the companion is unreachable so
+    /// a dead LAN host can’t hammer Wi‑Fi (and audio) every 2s forever.
+    private var pollInterval: TimeInterval = 2
+    private var consecutiveFailures = 0
 
     /// With no other device online nobody is mirroring this playhead, so the
     /// full queue snapshot (hundreds of KB) only needs occasional refreshes
@@ -43,10 +47,15 @@ final class ConnectController: ObservableObject {
     private static let soloSessionRefreshInterval: TimeInterval = 30
     /// Devices drop off the server ~45s after their last heartbeat.
     private static let soloHeartbeatInterval: TimeInterval = 10
+    private static let healthyPollInterval: TimeInterval = 2
+    private static let maxPollInterval: TimeInterval = 60
 
     private var othersOnline: Bool {
         devices.contains { $0.id != deviceId }
     }
+
+    /// Companion looks down — keep probes cheap until it answers again.
+    private var companionUnreachable: Bool { consecutiveFailures > 0 }
 
     var isBusy: Bool { busyDeviceId != nil }
 
@@ -69,7 +78,8 @@ final class ConnectController: ObservableObject {
         loopTask = Task { [weak self] in
             while let self, !Task.isCancelled {
                 await self.tick()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let nanos = UInt64(max(self.pollInterval, Self.healthyPollInterval) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: nanos)
             }
         }
     }
@@ -240,12 +250,36 @@ final class ConnectController: ObservableObject {
     }
 
     private func tick() async {
+        if companionUnreachable {
+            // One cheap probe — don't stack heartbeat + devices + commands
+            // against a connection-refused host while music is streaming.
+            await probeCompanion()
+            return
+        }
         await heartbeat()
         await refreshDevices(forceSession: false)
         await pullCommands()
         await syncRemoteMode()
         if !isRemote {
             await publishSession(force: false)
+        }
+    }
+
+    /// Lightweight reachability check used while backing off.
+    private func probeCompanion() async {
+        do {
+            let listed = try await client.listDevices()
+            if listed != devices { devices = listed }
+            noteCompanionReachable()
+            // Recover into a full tick on the next loop after a short healthy sleep.
+            await heartbeat()
+            await pullCommands()
+            await syncRemoteMode()
+            if !isRemote {
+                await publishSession(force: false)
+            }
+        } catch {
+            recordServerFailure(error)
         }
     }
 
@@ -268,8 +302,10 @@ final class ConnectController: ObservableObject {
         // device could show (track, play state) still goes out immediately.
         let signature = "\(body.songId ?? "")|\(body.isPlaying)"
         let now = Date()
+        // Throttle solo heartbeats whether or not the last call failed — the
+        // old `serverStatus == nil` guard inverted that and hammered harder
+        // once the companion went down.
         if !othersOnline,
-           serverStatus == nil,
            signature == lastHeartbeatSignature,
            now.timeIntervalSince(lastHeartbeatAt) < Self.soloHeartbeatInterval {
             return
@@ -278,7 +314,7 @@ final class ConnectController: ObservableObject {
             _ = try await client.putDevice(body)
             lastHeartbeatAt = now
             lastHeartbeatSignature = signature
-            clearServerStatus()
+            noteCompanionReachable()
         } catch {
             recordServerFailure(error)
         }
@@ -288,9 +324,10 @@ final class ConnectController: ObservableObject {
         do {
             let listed = try await client.listDevices()
             if listed != devices { devices = listed }
-            clearServerStatus()
+            noteCompanionReachable()
         } catch {
             recordServerFailure(error)
+            return
         }
         guard forceSession || sessionNeedsRefresh() else { return }
         if let session = try? await client.getSession() {
@@ -475,13 +512,54 @@ final class ConnectController: ObservableObject {
         #endif
     }
 
-    private func clearServerStatus() {
+    private func noteCompanionReachable() {
+        if consecutiveFailures != 0 { consecutiveFailures = 0 }
+        if pollInterval != Self.healthyPollInterval {
+            pollInterval = Self.healthyPollInterval
+        }
         if serverStatus != nil { serverStatus = nil }
         if serverHelpCaption != nil { serverHelpCaption = nil }
     }
 
     private func recordServerFailure(_ error: Error) {
-        serverStatus = CompanionNetworkError.shortReason(for: error)
-        serverHelpCaption = CompanionNetworkError.connectHelpCaption(for: error)
+        consecutiveFailures = min(consecutiveFailures + 1, 8)
+        // 2 → 4 → 8 → 16 → 32 → 60s — stop chewing the Wi‑Fi while streaming.
+        let next = min(
+            Self.maxPollInterval,
+            Self.healthyPollInterval * pow(2, Double(max(0, consecutiveFailures - 1))))
+        if pollInterval != next { pollInterval = next }
+
+        let reason = CompanionNetworkError.shortReason(for: error)
+        let help = CompanionNetworkError.connectHelpCaption(for: error)
+        if serverStatus != reason { serverStatus = reason }
+        if serverHelpCaption != help { serverHelpCaption = help }
+
+        if Self.isUnreachable(error) {
+            DromeDiagnostics.log(
+                "connect unreachable → backoff \(Int(pollInterval))s (\(reason))",
+                category: .network)
+        }
+    }
+
+    private static func isUnreachable(_ error: Error) -> Bool {
+        if let url = error as? URLError {
+            switch url.code {
+            case .cannotConnectToHost, .timedOut, .dnsLookupFailed,
+                 .notConnectedToInternet, .networkConnectionLost,
+                 .cannotFindHost:
+                return true
+            default:
+                break
+            }
+        }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && [
+            NSURLErrorCannotConnectToHost,
+            NSURLErrorTimedOut,
+            NSURLErrorDNSLookupFailed,
+            NSURLErrorNotConnectedToInternet,
+            NSURLErrorNetworkConnectionLost,
+            NSURLErrorCannotFindHost,
+        ].contains(ns.code)
     }
 }

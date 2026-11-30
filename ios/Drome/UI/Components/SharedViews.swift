@@ -671,3 +671,56 @@ struct LibraryAlbumActionRow: View {
         .accessibilityLabel(label)
     }
 }
+
+// MARK: - Detail list / nav chrome
+
+extension View {
+    /// Kill List hairlines on album / playlist / mix detail rows.
+    func dromeHideListSeparators() -> some View {
+        self
+            .listRowSeparator(.hidden)
+            .listSectionSeparator(.hidden)
+    }
+}
+
+/// Opaque nav bar matching `DromeTheme.background` with no bottom hairline.
+/// Scoped to the pushed screen's `navigationItem` so Search / artist heroes stay intact.
+struct OpaqueDetailNavChrome: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            Self.apply(from: uiView)
+        }
+    }
+
+    @discardableResult
+    private static func apply(from seed: UIView) -> Bool {
+        var responder: UIView? = seed
+        var host: UIViewController?
+        while let current = responder {
+            if let vc = current.next as? UIViewController {
+                host = vc
+                break
+            }
+            responder = current.superview
+        }
+        guard let host else { return false }
+        let item = host.navigationItem
+        let bg = UIColor(DromeTheme.background)
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = bg
+        appearance.shadowColor = .clear
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        item.standardAppearance = appearance
+        item.scrollEdgeAppearance = appearance
+        item.compactAppearance = appearance
+        return true
+    }
+}

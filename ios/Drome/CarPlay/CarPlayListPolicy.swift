@@ -484,18 +484,41 @@ enum CarPlayListPolicy: Sendable {
             sections: sections)
     }
 
-    static func buildSearchChooserSpec() -> TemplateSpec {
-        TemplateSpec(
-            title: "Search",
-            tabTitle: "Search",
-            sections: [
-                SectionSpec(items: [
-                    ItemSpec(title: "Voice search", subtitle: "Dictation in the search field",
-                             hasImage: true, role: .action),
-                    ItemSpec(title: "Keyboard", subtitle: "On-screen letter pad",
-                             hasImage: true, role: .action)
-                ])
+    /// Spotify-style Search landing: keyboard search up top, optional Recent,
+    /// then browse shortcuts. Siri lives on the system assistant cell (not a
+    /// custom row). The letter-pad workaround is gone.
+    static func buildSearchLandingSpec(recentTitles: [String] = []) -> TemplateSpec {
+        var sections: [SectionSpec] = [
+            SectionSpec(items: [
+                ItemSpec(
+                    title: "Search",
+                    subtitle: "Type, or tap the mic for voice-to-text",
+                    hasImage: true,
+                    role: .action,
+                    id: "search")
             ])
+        ]
+        let recents = Array(recentTitles.prefix(8)).map {
+            ItemSpec(title: $0, hasImage: true, role: .action, id: "recent")
+        }
+        if !recents.isEmpty {
+            sections.append(SectionSpec(header: "Recent", items: recents))
+        }
+        sections.append(SectionSpec(header: "Browse", items: [
+            ItemSpec(title: "Artists", subtitle: "Browse your artists",
+                     hasImage: true, accessory: "disclosure", role: .browseArtists),
+            ItemSpec(title: "Albums", subtitle: "A–Z by album name",
+                     hasImage: true, accessory: "disclosure", role: .browseAlbums),
+            ItemSpec(title: "Genres", subtitle: "Browse by genre",
+                     hasImage: true, accessory: "disclosure", role: .browseGenres)
+        ]))
+        return TemplateSpec(title: "Search", tabTitle: "Search", sections: sections)
+    }
+
+    /// - Important: Prefer `buildSearchLandingSpec`. Kept as a thin alias so
+    /// older call sites / dumps keep compiling during the redesign.
+    static func buildSearchChooserSpec() -> TemplateSpec {
+        buildSearchLandingSpec()
     }
 
     // MARK: - Fixture trees (XCTest)
@@ -530,7 +553,7 @@ enum CarPlayListPolicy: Sendable {
             playlistCap: libraryBrowseCap)
     }
 
-    static func fixtureSearchChooser() -> TemplateSpec { buildSearchChooserSpec() }
+    static func fixtureSearchChooser() -> TemplateSpec { buildSearchLandingSpec() }
 
     static func fixtureNowPlayingMusicButtons() -> [String] {
         ["Rate", "Radio", "Shuffle", "Repeat", "Autoplay"]

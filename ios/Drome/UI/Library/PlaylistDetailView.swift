@@ -73,6 +73,10 @@ struct PlaylistDetailView: View {
                          ? "Your Library"
                          : "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(DromeTheme.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .background(OpaqueDetailNavChrome())
         .task {
             // Kick the hero cover before the playlist body returns — list thumbs
             // are usually warm; start the large fetch in parallel with `load()`.
@@ -264,6 +268,7 @@ struct PlaylistDetailView: View {
                 playlistHeader(playlist)
                     .listRowBackground(Color.clear)
                     .listRowInsets(DromeTheme.DetailInsets.header)
+                    .dromeHideListSeparators()
 
                 LibraryPlayShuffleRow(
                     canPlay: canPlay,
@@ -281,6 +286,7 @@ struct PlaylistDetailView: View {
                 )
                 .listRowBackground(Color.clear)
                 .listRowInsets(DromeTheme.DetailInsets.actions)
+                .dromeHideListSeparators()
 
                 if !isSystem {
                     Button {
@@ -290,6 +296,7 @@ struct PlaylistDetailView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .listRowBackground(DromeTheme.elevated)
+                    .dromeHideListSeparators()
                 }
 
                 if isSystem {
@@ -297,13 +304,16 @@ struct PlaylistDetailView: View {
                         .font(.caption)
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 } else if playlist.isPublic == true {
                     Label("Shared — anyone with access can edit", systemImage: "person.2.fill")
                         .font(.caption)
                         .foregroundStyle(DromeTheme.accent)
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 }
             }
+            .listSectionSeparator(.hidden)
 
             Section {
                 if !songsReady {
@@ -316,10 +326,12 @@ struct PlaylistDetailView: View {
                         Spacer()
                     }
                     .listRowBackground(Color.clear)
+                    .dromeHideListSeparators()
                 } else if allSongs.isEmpty {
                     Text(isSystem ? "Nothing out of rotation." : "No songs yet. Tap Add songs.")
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 }
 
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
@@ -330,6 +342,7 @@ struct PlaylistDetailView: View {
                         }
                         .listRowBackground(DromeTheme.background)
                         .listRowInsets(DromeTheme.DetailInsets.songRow)
+                        .dromeHideListSeparators()
                 }
                 .onMove(perform: isEditing && !isSystem ? move : nil)
                 .onDelete(perform: isSystem ? nil : deleteSongs)
@@ -342,18 +355,21 @@ struct PlaylistDetailView: View {
                         Spacer()
                     }
                     .listRowBackground(Color.clear)
+                    .dromeHideListSeparators()
                     .onAppear {
                         ProgressiveSongReveal.expand(
                             visibleCount: &visibleSongCount, total: allSongs.count)
                     }
                 }
             }
+            .listSectionSeparator(.hidden)
 
             if !isSystem, songsReady, allSongs.count >= 2 {
                 suggestionsSection
             }
         }
         .listStyle(.plain)
+        .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .accessibilityIdentifier("drome.playlist.screen")
@@ -376,21 +392,25 @@ struct PlaylistDetailView: View {
                     Spacer()
                 }
                 .listRowBackground(Color.clear)
+                .dromeHideListSeparators()
             } else if let suggestionsError, suggestions.isEmpty {
                 Text(suggestionsError)
                     .font(.subheadline)
                     .foregroundStyle(DromeTheme.muted)
                     .listRowBackground(Color.clear)
+                    .dromeHideListSeparators()
             } else if suggestions.isEmpty {
                 Text("Add a few more tracks and we’ll suggest songs that match this playlist’s vibe.")
                     .font(.subheadline)
                     .foregroundStyle(DromeTheme.muted)
                     .listRowBackground(Color.clear)
+                    .dromeHideListSeparators()
             } else {
                 ForEach(suggestions) { item in
                     suggestionRow(item)
                         .listRowBackground(DromeTheme.background)
                         .listRowInsets(DromeTheme.DetailInsets.songRow)
+                        .dromeHideListSeparators()
                 }
             }
         } header: {
@@ -411,6 +431,7 @@ struct PlaylistDetailView: View {
         } footer: {
             Text("Picks similar artists and genres from what’s already in the list.")
         }
+        .listSectionSeparator(.hidden)
     }
 
     private func suggestionRow(_ item: PlaylistSongSuggester.Suggestion) -> some View {
@@ -985,7 +1006,14 @@ struct PlaylistAddSongsView: View {
     }
 
     private func add(_ song: Song) async {
+        guard !addedIDs.contains(song.id) else { return }
         do {
+            // Re-check membership so a stale set can’t create duplicates.
+            if let playlist = try? await session.client.playlist(id: playlistID),
+               playlist.songs.contains(where: { $0.id == song.id }) {
+                addedIDs.insert(song.id)
+                return
+            }
             try await session.client.updatePlaylist(id: playlistID, addSongIds: [song.id])
             addedIDs.insert(song.id)
             onAdded()
@@ -1073,8 +1101,9 @@ struct AddToPlaylistView: View {
             }
         }
         .navigationTitle("Add to Playlist")
-        .task {
+        .task(id: song.id) {
             playlists = (try? await session.client.playlists()) ?? []
+            await refreshMembership()
         }
         .alert("New Playlist", isPresented: $showCreate) {
             TextField("Name", text: $newName)
@@ -1104,7 +1133,44 @@ struct AddToPlaylistView: View {
         return "\(playlist.name), \(playlist.songCountLabel)"
     }
 
+    /// Probe visible playlists so checkmarks show before the first tap.
+    private func refreshMembership() async {
+        let songID = song.id
+        let client = session.client
+        let ids = visiblePlaylists.map(\.id)
+        guard !ids.isEmpty else {
+            alreadyInPlaylistIDs = []
+            return
+        }
+        var found = Set<String>()
+        await withTaskGroup(of: String?.self) { group in
+            var iterator = ids.makeIterator()
+            var inFlight = 0
+            func enqueueNext() {
+                guard let id = iterator.next() else { return }
+                inFlight += 1
+                group.addTask {
+                    guard let detail = try? await client.playlist(id: id),
+                          detail.songs.contains(where: { $0.id == songID })
+                    else { return nil }
+                    return id
+                }
+            }
+            for _ in 0..<min(5, ids.count) { enqueueNext() }
+            while let match = await group.next() {
+                inFlight -= 1
+                if let match { found.insert(match) }
+                enqueueNext()
+            }
+        }
+        alreadyInPlaylistIDs = found
+    }
+
     private func add(to playlist: Playlist) async {
+        guard !alreadyInPlaylistIDs.contains(playlist.id) else {
+            statusMessage = "Already in “\(playlist.name)”"
+            return
+        }
         pendingPlaylistIDs.insert(playlist.id)
         defer { pendingPlaylistIDs.remove(playlist.id) }
         do {

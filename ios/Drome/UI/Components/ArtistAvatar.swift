@@ -7,6 +7,8 @@ final class ArtistImageStore: ObservableObject {
     private let serverKey: String
     private var memory: [String: URL] = [:]
     private var inflight: [String: Task<URL?, Never>] = [:]
+    /// Negative cache so we don’t re-hit the companion for the same miss.
+    private var misses = Set<String>()
 
     init(database: AppDatabase, serverKey: String) {
         self.database = database
@@ -18,12 +20,36 @@ final class ArtistImageStore: ObservableObject {
         memory[artistId]
     }
 
+    /// Warm SQLite → memory for visible ids (list scroll / related rail).
+    func warmFromDisk(artistIds: [String]) {
+        let key = serverKey
+        let db = database
+        let ids = artistIds.filter { memory[$0] == nil && !misses.contains($0) }
+        guard !ids.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            let found: [(String, URL)] = ids.compactMap { id in
+                guard let raw = try? db.artistImageURL(serverKey: key, artistId: id),
+                      let url = URL(string: raw) else { return nil }
+                return (id, url)
+            }
+            guard !found.isEmpty else { return }
+            await MainActor.run {
+                for (id, url) in found {
+                    if self.memory[id] == nil {
+                        self.memory[id] = url
+                    }
+                }
+            }
+        }
+    }
+
     func resolve(artistId: String, name: String, wishlist: DromeWishlistClient?) async -> URL? {
         if let cached = memory[artistId] { return cached }
+        if misses.contains(artistId) { return nil }
 
         let key = serverKey
         let db = database
-        let diskURL = await Task.detached(priority: .utility) { () -> URL? in
+        let diskURL = await Task.detached(priority: .userInitiated) { () -> URL? in
             guard let raw = try? db.artistImageURL(serverKey: key, artistId: artistId)
             else { return nil }
             return URL(string: raw)
@@ -42,16 +68,23 @@ final class ArtistImageStore: ObservableObject {
             guard let self else { return nil }
             do {
                 let raw = try await wishlist.artistImageURL(name: name)
-                guard let url = URL(string: raw) else { return nil }
+                guard let url = URL(string: raw) else {
+                    self.misses.insert(artistId)
+                    return nil
+                }
                 let key = self.serverKey
                 let db = self.database
-                await Task.detached(priority: .utility) {
+                Task.detached(priority: .utility) {
                     try? db.storeArtistImage(
                         serverKey: key, artistId: artistId, artistName: name, imageURL: raw)
-                }.value
-                self.memory[artistId] = url
-                return url
+                }
+                // First write wins — never overwrite a URL already painted.
+                if self.memory[artistId] == nil {
+                    self.memory[artistId] = url
+                }
+                return self.memory[artistId]
             } catch {
+                self.misses.insert(artistId)
                 return nil
             }
         }
@@ -67,47 +100,64 @@ struct ArtistAvatar: View {
     let name: String
     var size: CGFloat = 48
     var navidromeCoverArt: String?
-    /// Library lists should stay on Navidrome covers — Spotify lookup storms
-    /// the network and thrash List cells while scrolling. Opt in on artist detail.
+    /// Prefer a stored Spotify portrait when nothing is painted yet.
+    /// Once a URL is shown, it never swaps (avoids cover → face flicker).
     var allowsSpotifyLookup: Bool = false
 
     @EnvironmentObject private var session: AppSession
-    /// Single painted URL — never Navidrome-then-Spotify swap.
     @State private var displayURL: URL?
+    @State private var locked = false
 
-    /// List-sized cover (≈2× point size) — permanent fallback when no portrait.
     private var coverURL: URL? {
-        session.artworkURL(id: navidromeCoverArt ?? artistId, size: Int(max(size * 2, 96)))
+        // Only use a real coverArt id — never invent one from artistId
+        // (that often 404s / flashes before a Spotify portrait arrives).
+        guard let navidromeCoverArt, !navidromeCoverArt.isEmpty else { return nil }
+        return session.artworkURL(id: navidromeCoverArt, size: Int(max(size * 2, 96)))
     }
 
     var body: some View {
-        RemoteImage(url: displayURL, placeholderSymbol: "person.crop.circle")
+        RemoteImage(url: displayURL, placeholderSymbol: "person.crop.circle", holdImageWhileLoading: true)
             .frame(width: size, height: size)
             .clipShape(Circle())
             .task(id: artistId) {
-                // Drop any recycled cell's previous face before resolving this id.
+                locked = false
                 displayURL = nil
                 await resolveDisplayURL()
             }
     }
 
     private func resolveDisplayURL() async {
-        // Lists: one Navidrome cover, no upgrade path.
-        guard allowsSpotifyLookup else {
-            displayURL = coverURL
-            return
-        }
-
+        // 1) Cached portrait — paint and lock.
         if let cached = session.artistImages.memoryURL(artistId: artistId) {
-            displayURL = cached
+            paint(cached)
             return
         }
 
-        // Wait for the portrait (or confirm there isn't one) before painting —
-        // avoids album-cover → Spotify face swaps on Fans also like.
-        let portrait = await session.artistImages.resolve(
+        // 2) Navidrome cover — paint and lock. Warm Spotify for *next* visit only.
+        if let cover = coverURL {
+            paint(cover)
+            if allowsSpotifyLookup {
+                Task {
+                    _ = await session.artistImages.resolve(
+                        artistId: artistId, name: name, wishlist: session.wishlist)
+                }
+            }
+            return
+        }
+
+        // 3) No cover at all — Spotify is the only option.
+        guard allowsSpotifyLookup else { return }
+        if let portrait = await session.artistImages.resolve(
             artistId: artistId, name: name, wishlist: session.wishlist)
-        guard !Task.isCancelled else { return }
-        displayURL = portrait ?? coverURL
+        {
+            paint(portrait)
+        }
+    }
+
+    private func paint(_ url: URL) {
+        guard !locked else { return }
+        displayURL = url
+        locked = true
+        ImageLoader.shared.prefetch([url], limit: 1, priority: .userInitiated)
     }
 }

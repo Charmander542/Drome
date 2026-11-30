@@ -336,8 +336,8 @@ struct OnboardingHomeMock: View {
                 Spacer(minLength: 4)
                 Image(systemName: "gearshape.circle.fill")
                     .font(.system(size: 18, weight: .regular))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(DromeTheme.accent)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(DromeTheme.accent, DromeTheme.elevated.opacity(0.94))
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -1622,8 +1622,8 @@ struct OnboardingSettingsMock: View {
                 ) {
                     Image(systemName: "gearshape.circle.fill")
                         .font(.system(size: 18))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(DromeTheme.accent)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(DromeTheme.accent, DromeTheme.elevated.opacity(0.94))
                         .frame(width: 28, height: 28)
                 }
             }

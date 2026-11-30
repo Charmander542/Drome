@@ -1,7 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Half-sheet sleep timer with a scroll wheel — set minutes, swipe down to dismiss.
+/// Sleep timer half-sheet — compact duration chips (fits the same `.medium`
+/// detent as EQ / Connect) instead of a tall radio list.
+/// Chip grid pattern adapted from Blinkist-style pill selectors:
+/// https://mobbin.com/screens/e3328e46-be3d-41b2-8731-9fa04b4300bb
 struct SleepTimerSheet: View {
     @EnvironmentObject private var sleepTimer: SleepTimerController
     @Environment(\.dismiss) private var dismiss
@@ -9,80 +12,60 @@ struct SleepTimerSheet: View {
     var onSet: ((Int) -> Void)?
     var onCleared: (() -> Void)?
 
-    @State private var minutes: Int = 15
-
-    private let minuteOptions = Array(1...120)
+    private let columns = Array(
+        repeating: GridItem(.flexible(), spacing: 10),
+        count: 3
+    )
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if let remaining = sleepTimer.remainingLabel {
-                    Text(remaining)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DromeTheme.accent)
-                        .padding(.top, 8)
-                } else {
-                    Text("Pauses music and podcasts when time’s up.")
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 8)
+            VStack(alignment: .leading, spacing: 16) {
+                if sleepTimer.isActive {
+                    statusBanner
                 }
 
-                Picker("Minutes", selection: $minutes) {
-                    ForEach(minuteOptions, id: \.self) { value in
-                        Text(value == 1 ? "1 minute" : "\(value) minutes")
-                            .tag(value)
+                Text("Stop audio in")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DromeTheme.muted)
+
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(SleepTimerController.presets, id: \.self) { minutes in
+                        durationChip(minutes: minutes)
                     }
                 }
-                .pickerStyle(.wheel)
-                .frame(maxWidth: .infinity)
-                .frame(height: 168)
-                .padding(.vertical, 4)
-                .accessibilityIdentifier("drome.sleep.wheel")
 
-                VStack(spacing: 10) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        sleepTimer.schedule(minutes: minutes)
-                        onSet?(minutes)
-                        dismiss()
-                    } label: {
-                        Text(sleepTimer.isActive ? "Restart Timer" : "Start Timer")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(DromeTheme.accent, in: Capsule(style: .continuous))
-                            .foregroundStyle(.black)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("drome.sleep.start")
+                fullWidthChip(
+                    title: "End of track",
+                    selected: sleepTimer.isEndOfTrack,
+                    systemImage: "forward.end"
+                ) {
+                    sleepTimer.scheduleEndOfTrack()
+                    onSet?(0)
+                    dismiss()
+                }
 
+                fullWidthChip(
+                    title: "Off",
+                    selected: !sleepTimer.isActive,
+                    systemImage: "moon.zzz",
+                    muted: true
+                ) {
                     if sleepTimer.isActive {
-                        Button(role: .destructive) {
-                            sleepTimer.cancel()
-                            onCleared?()
-                            dismiss()
-                        } label: {
-                            Text("Turn Off")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("drome.sleep.off")
+                        sleepTimer.cancel()
+                        onCleared?()
                     }
+                    dismiss()
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
 
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(DromeTheme.background.ignoresSafeArea())
             .navigationTitle("Sleep timer")
             .navigationBarTitleDisplayMode(.inline)
-            .accessibilityIdentifier("drome.sleep.screen")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
@@ -90,16 +73,102 @@ struct SleepTimerSheet: View {
                 }
             }
             .tint(.white)
-            .onAppear {
-                if let selected = sleepTimer.selectedMinutes,
-                   minuteOptions.contains(selected) {
-                    minutes = selected
-                } else if let endsAt = sleepTimer.endsAt {
-                    let remaining = max(1, Int(ceil(endsAt.timeIntervalSinceNow / 60)))
-                    minutes = min(120, remaining)
+            .preferredColorScheme(.dark)
+            .accessibilityIdentifier("drome.sleep.screen")
+        }
+        .presentationBackground(DromeTheme.background)
+    }
+
+    private var statusBanner: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            HStack(spacing: 10) {
+                Image(systemName: "moon.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DromeTheme.accent)
+                Text(sleepTimer.remainingLabel ?? "Timer on")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(DromeTheme.elevated)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(DromeTheme.accent.opacity(0.35), lineWidth: 1)
+                    }
+            )
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func durationChip(minutes: Int) -> some View {
+        let selected = sleepTimer.selectedMinutes == minutes
+        let title = minutes == 60 ? "1 hr" : "\(minutes) min"
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            sleepTimer.schedule(minutes: minutes)
+            onSet?(minutes)
+            dismiss()
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.bold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(selected ? DromeTheme.accent : DromeTheme.elevated2)
+                )
+                .foregroundStyle(selected ? .black : .white.opacity(0.9))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(minutes == 60 ? "1 hour" : "\(minutes) minutes")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func fullWidthChip(
+        title: String,
+        selected: Bool,
+        systemImage: String,
+        muted: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.body.weight(.semibold))
+                Text(title)
+                    .font(.body.weight(.semibold))
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.bold))
                 }
             }
-            .preferredColorScheme(.dark)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(selected && !muted
+                          ? DromeTheme.accent
+                          : DromeTheme.elevated2)
+            )
+            .foregroundStyle(
+                selected && !muted
+                    ? Color.black
+                    : (muted && selected
+                       ? Color.white.opacity(0.55)
+                       : Color.white.opacity(0.9))
+            )
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

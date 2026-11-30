@@ -113,7 +113,9 @@ struct PodcastNowPlayingView: View {
             }
             .sheet(isPresented: $showSleepTimer) {
                 SleepTimerSheet(
-                    onSet: { minutes in flash("Sleep · \(minutes)m") },
+                    onSet: { minutes in
+                        flash(minutes > 0 ? "Sleep · \(minutes)m" : "Sleep · end of track")
+                    },
                     onCleared: { flash("Sleep timer off") }
                 )
                 .environmentObject(sleepTimer)

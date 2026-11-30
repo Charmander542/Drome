@@ -28,6 +28,9 @@ struct NowPlayingView: View {
     @State private var showAddToPlaylist = false
     @State private var isSeeking = false
     @State private var seekElapsed: Double = 0
+    /// True only while the finger is on the scrubber — release keeps
+    /// `isSeeking` until the engine seek settles, but tracks published elapsed.
+    @State private var scrubFingerDown = false
     /// Brief override so skip/restart can glide the scrubber to 0.
     @State private var scrubAnimElapsed: Double?
     @State private var lastScrubDisplayed: Double = 0
@@ -187,7 +190,9 @@ struct NowPlayingView: View {
             }
             .sheet(isPresented: $showSleepTimer) {
                 SleepTimerSheet(
-                    onSet: { minutes in flash("Sleep · \(minutes)m") },
+                    onSet: { minutes in
+                        flash(minutes > 0 ? "Sleep · \(minutes)m" : "Sleep · end of track")
+                    },
                     onCleared: { flash("Sleep timer off") }
                 )
                 .environmentObject(sleepTimer)
@@ -1057,11 +1062,13 @@ struct NowPlayingView: View {
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 scrubAnimElapsed = nil
+                                scrubFingerDown = true
                                 let x = min(max(0, value.location.x), width)
                                 seekElapsed = total * Double(x / max(width, 1))
                                 if !isSeeking { isSeeking = true }
                             }
                             .onEnded { _ in
+                                scrubFingerDown = false
                                 let target = min(max(0, seekElapsed), total)
                                 seekElapsed = target
                                 if session.connect?.isRemote == true {
@@ -1069,18 +1076,21 @@ struct NowPlayingView: View {
                                         await session.connect?.sendRemote(
                                             ConnectCommandType.seek, seekTo: target)
                                     }
+                                    // Remote has no local settle token — drop override shortly.
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                        guard !scrubFingerDown else { return }
+                                        seekElapsed = min(max(0, player.elapsed), stableDuration)
+                                        isSeeking = false
+                                    }
                                 } else {
                                     player.seek(to: target)
-                                }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                                    if isSeeking {
-                                        seekElapsed = min(
-                                            max(0, player.accurateElapsed()),
-                                            stableDuration)
+                                    // Follow engine optimistic elapsed until seekSettledToken;
+                                    // safety timeout if the callback never arrives.
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                                        guard isSeeking, !scrubFingerDown else { return }
+                                        seekElapsed = min(max(0, player.elapsed), stableDuration)
+                                        isSeeking = false
                                     }
-                                }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                                    isSeeking = false
                                 }
                             }
                     )
@@ -1088,6 +1098,17 @@ struct NowPlayingView: View {
                 .frame(height: 28)
                 .accessibilityLabel("Playback position")
                 .accessibilityValue(Formatters.playbackTime(displayed))
+                .onChange(of: player.elapsed) { _, newValue in
+                    // After finger-up, track the published seek target / land —
+                    // don't keep showing the raw finger position if AV clamped.
+                    guard isSeeking, !scrubFingerDown else { return }
+                    seekElapsed = min(max(0, newValue), total)
+                }
+                .onChange(of: player.seekSettledToken) { _, _ in
+                    guard isSeeking, !scrubFingerDown else { return }
+                    seekElapsed = min(max(0, player.elapsed), stableDuration)
+                    isSeeking = false
+                }
 
                 HStack {
                     Text(Formatters.playbackTime(displayed))

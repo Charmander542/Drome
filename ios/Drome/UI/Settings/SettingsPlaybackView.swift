@@ -6,6 +6,9 @@ struct SettingsPlaybackView: View {
 
     var openEqualizer: () -> Void
 
+    @State private var mixMode = AudioFXPreferences.mixTransitionMode
+    @State private var crossfade = AudioFXPreferences.crossfadeSeconds
+
     var body: some View {
         List {
             Section {
@@ -17,53 +20,43 @@ struct SettingsPlaybackView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
-                Toggle(isOn: Binding(
-                    get: { AudioFXPreferences.mixTransitionMode != .off },
-                    set: { on in
-                        AudioFXPreferences.mixTransitionMode = on ? .soft : .off
-                    }
-                )) {
-                    Text("Crossfade")
-                }
-                .tint(DromeTheme.accent)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Mix transitions")
+                        .font(.body.weight(.semibold))
+                    Text(mixMode.detail)
+                        .font(.caption)
+                        .foregroundStyle(DromeTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                Toggle(isOn: Binding(
-                    get: { AudioFXPreferences.mixTransitionMode == .beatAligned },
-                    set: { on in
-                        if on {
-                            AudioFXPreferences.mixTransitionMode = .beatAligned
-                        } else if AudioFXPreferences.mixTransitionMode == .beatAligned {
-                            AudioFXPreferences.mixTransitionMode = .soft
+                    Picker("Mix transitions", selection: $mixMode) {
+                        ForEach(AudioFXPreferences.MixTransitionMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Mix transitions")
-                        Text("Automatically mixes one song into the next with a smart crossfade.")
-                            .font(.caption)
-                            .foregroundStyle(DromeTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
+                    .pickerStyle(.segmented)
+                    .onChange(of: mixMode) { _, mode in
+                        AudioFXPreferences.mixTransitionMode = mode
+                        crossfade = AudioFXPreferences.crossfadeSeconds
                     }
-                }
-                .tint(DromeTheme.accent)
-                .disabled(AudioFXPreferences.mixTransitionMode == .off)
 
-                if AudioFXPreferences.mixTransitionMode != .off {
-                    Picker(selection: Binding(
-                        get: {
-                            let v = AudioFXPreferences.crossfadeSeconds
-                            return v == 0 ? 6 : v
-                        },
-                        set: { AudioFXPreferences.crossfadeSeconds = $0 }
-                    )) {
-                        Text("3s").tag(3)
-                        Text("6s").tag(6)
-                        Text("9s").tag(9)
-                        Text("12s").tag(12)
-                    } label: {
-                        Text("Length")
+                    if mixMode != .off {
+                        Picker("Length", selection: $crossfade) {
+                            Text("3s").tag(3)
+                            Text("6s").tag(6)
+                            Text("9s").tag(9)
+                            Text("12s").tag(12)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: crossfade) { _, seconds in
+                            AudioFXPreferences.crossfadeSeconds = seconds
+                            if mixMode == .off {
+                                mixMode = .soft
+                                AudioFXPreferences.mixTransitionMode = .soft
+                            }
+                        }
                     }
                 }
+                .padding(.vertical, 4)
             } header: {
                 Text("Transitions")
             } footer: {
@@ -101,6 +94,32 @@ struct SettingsPlaybackView: View {
                 .pickerStyle(.menu)
             } footer: {
                 Text("Uses loudness tags from your server when present; otherwise a gentle fallback.")
+            }
+            .listRowBackground(DromeTheme.elevated)
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Lyrics output lag")
+                        Spacer()
+                        Text("\(LyricsPreferences.routeLagMs) ms")
+                            .foregroundStyle(DromeTheme.muted)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(LyricsPreferences.routeLagMs) },
+                            set: { LyricsPreferences.routeLagMs = Int($0.rounded()) }
+                        ),
+                        in: 0...500,
+                        step: 10
+                    )
+                    .tint(DromeTheme.accent)
+                }
+            } header: {
+                Text("Lyrics")
+            } footer: {
+                Text("If word highlights lead the vocal on Bluetooth speakers or a TV, raise this. AirPods usually stay at 0 — the playhead already includes that route delay. Per-song fine-tuning lives on the lyrics sheet (tap Align, then the line you’re hearing).")
             }
             .listRowBackground(DromeTheme.elevated)
 
@@ -155,5 +174,9 @@ struct SettingsPlaybackView: View {
         }
         .settingsListPage()
         .navigationTitle("Playback")
+        .onAppear {
+            mixMode = AudioFXPreferences.mixTransitionMode
+            crossfade = AudioFXPreferences.crossfadeSeconds
+        }
     }
 }

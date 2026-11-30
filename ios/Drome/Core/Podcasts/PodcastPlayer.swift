@@ -42,6 +42,8 @@ final class PodcastPlayer: ObservableObject {
 
     /// Called before podcast audio starts so music can yield the session.
     var onWillStartPlayback: (() -> Void)?
+    /// Fired when the current episode finishes naturally (sleep timer, etc.).
+    var onEpisodeEnded: (() -> Void)?
     /// Refresh the show feed and return an updated episode (fresh enclosure URL).
     /// Used when the cached audio URL 404s after CDN / tracking redirects expire.
     var onRefreshEpisode: ((PodcastEpisode) async -> PodcastEpisode?)?
@@ -687,6 +689,7 @@ final class PodcastPlayer: ObservableObject {
             position: duration,
             completed: true
         )
+        onEpisodeEnded?()
     }
 
     private func saveCurrentPosition() {

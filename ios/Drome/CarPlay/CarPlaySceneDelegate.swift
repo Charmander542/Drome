@@ -12,8 +12,9 @@ import UIKit
 /// (Made For You, Recently Played, Jump Back In / Recently Added), Shuffle
 /// All on Library, playlists on Library — not stacked on Home.
 ///
-/// Search prefers `CPSearchTemplate` (native keyboard / voice) when the OS
-/// allows it for audio apps. Fallback chooser: Voice search · Keyboard.
+/// Search tab: Spotify-style landing (Siri assistant cell · keyboard search ·
+/// Recent · Browse). Opens `CPSearchTemplate` for typing/dictation; falls back
+/// to mirroring the iPhone keyboard when the vehicle limits CarPlay keyboards.
 ///
 /// Requires `com.apple.developer.carplay-audio` on the App ID / profile.
 @MainActor
@@ -40,7 +41,6 @@ final class CarPlaySceneDelegate: UIResponder,
     private var searchArtists: [String: Artist] = [:]
     private var mirrorQueryObserver: NSObjectProtocol?
     private var listsLimited = false
-    private let customKeyboard = CarPlayKeyboard()
 
     /// Runtime list maxima (respects vehicle Limit UI).
     private var listLimits: CarPlayListPolicy.Limits {
@@ -86,7 +86,6 @@ final class CarPlaySceneDelegate: UIResponder,
         albumBrowseTemplate = nil
         albumsBrowseOffset = 0
         sessionConfiguration = nil
-        customKeyboard.reset()
         self.interfaceController = nil
         tabBar = nil
         NotificationCenter.default.removeObserver(self)
@@ -204,10 +203,11 @@ final class CarPlaySceneDelegate: UIResponder,
     }
 
     func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectedTemplate: CPTemplate) {
-        // Prefer jumping straight into system search / voice when the Search tab is selected.
+        // Refresh Recent on the landing page — don't auto-push the keyboard.
         guard selectedTemplate === searchTabTemplate,
-              let session = AppEnvironment.shared?.session else { return }
-        openSearch(session: session)
+              let session = AppEnvironment.shared?.session,
+              let searchTabTemplate else { return }
+        applySections(searchLandingSections(session: session), to: searchTabTemplate)
     }
 
 #if DEBUG
@@ -1098,44 +1098,183 @@ final class CarPlaySceneDelegate: UIResponder,
     // MARK: - Search
 
     private func makeSearchTab(session: AppSession) -> CPListTemplate {
-        // Structure from CarPlayListPolicy.buildSearchChooserSpec (same as XCTest).
-        let spec = CarPlayListPolicy.buildSearchChooserSpec()
-        var items: [CPListItem] = []
-        for item in spec.sections.flatMap(\.items) {
-            let row = CPListItem(text: item.title, detailText: item.subtitle)
-            switch item.title {
-            case "Voice search":
-                if let image = UIImage(systemName: "mic.fill") { row.setImage(image) }
-                row.handler = { [weak self] _, completion in
-                    self?.openSearch(session: session)
-                    completion()
-                }
-            case "Keyboard":
-                if let image = UIImage(systemName: "keyboard") { row.setImage(image) }
-                row.handler = { [weak self] _, completion in
-                    self?.openCustomKeyboard(session: session)
-                    completion()
-                }
-            default:
-                break
-            }
-            items.append(row)
-        }
-        let template = CPListTemplate(title: spec.title, sections: clampSections([
-            CPListSection(items: items)
-        ]))
-        template.tabTitle = spec.tabTitle ?? spec.title
+        let template = CPListTemplate(
+            title: "Search",
+            sections: clampSections(searchLandingSections(session: session)))
+        template.tabTitle = "Search"
         template.tabImage = UIImage(systemName: "magnifyingglass")
+        // System “Ask Siri to play…” row — routes through INPlayMediaIntent.
+        template.assistantCellConfiguration = CPAssistantCellConfiguration(
+            position: .top,
+            visibility: .always,
+            assistantAction: .playMedia)
         return template
+    }
+
+    /// Spotify-style landing: Search · Recent · Browse (Siri via assistant cell).
+    private func searchLandingSections(session: AppSession) -> [CPListSection] {
+        // Voice-to-text is the system keyboard mic on CPSearchTemplate (not Siri).
+        let searchRow = CPListItem(
+            text: "Search",
+            detailText: "Type, or tap the mic for voice-to-text")
+        if let image = UIImage(systemName: "magnifyingglass") {
+            searchRow.setImage(image)
+        }
+        searchRow.handler = { [weak self] _, completion in
+            self?.openSearch(session: session)
+            completion()
+        }
+
+        var sections: [CPListSection] = [
+            CPListSection(items: [searchRow])
+        ]
+
+        let recents = Array(RecentSearchesStore.load().prefix(8))
+        if !recents.isEmpty {
+            let items: [CPListItem] = recents.map { item in
+                recentSearchRow(item, session: session)
+            }
+            sections.append(CPListSection(
+                items: items, header: "Recent", sectionIndexTitle: nil))
+        }
+
+        let artists = libraryShortcut(
+            title: "Artists", detail: "Browse your artists",
+            systemImage: "person.2.fill")
+        artists.handler = { [weak self] _, completion in
+            Task {
+                await self?.showArtistsBrowse(session: session)
+                completion()
+            }
+        }
+        let albums = libraryShortcut(
+            title: "Albums", detail: "A–Z by album name",
+            systemImage: "square.stack.fill")
+        albums.handler = { [weak self] _, completion in
+            Task {
+                await self?.showAlbumsBrowse(session: session)
+                completion()
+            }
+        }
+        let genres = libraryShortcut(
+            title: "Genres", detail: "Browse by genre",
+            systemImage: "guitars")
+        genres.handler = { [weak self] _, completion in
+            Task {
+                await self?.showGenres(session: session)
+                completion()
+            }
+        }
+        sections.append(CPListSection(
+            items: [artists, albums, genres],
+            header: "Browse",
+            sectionIndexTitle: nil))
+        return sections
+    }
+
+    private func recentSearchRow(_ item: RecentSearchItem, session: AppSession) -> CPListItem {
+        let style: CarPlayArtwork.Style
+        switch item.kind {
+        case .artist: style = .artist
+        case .album: style = .album
+        case .playlist: style = .playlist
+        case .song: style = .song
+        }
+        let row = listItem(
+            text: item.title,
+            detail: item.subtitle.isEmpty ? item.kind.rawValue.capitalized : item.subtitle,
+            coverArt: item.coverArt,
+            fallbackId: item.entityId,
+            session: session,
+            style: style)
+        if item.kind == .artist || item.kind == .album || item.kind == .playlist {
+            row.accessoryType = .disclosureIndicator
+        }
+        row.handler = { [weak self] _, completion in
+            Task {
+                await self?.openRecentSearch(item, session: session)
+                completion()
+            }
+        }
+        return row
+    }
+
+    private func openRecentSearch(_ item: RecentSearchItem, session: AppSession) async {
+        RecentSearchesStore.remember(item)
+        switch item.kind {
+        case .song:
+            if let song = item.decodedSong() {
+                playSongs([song], startAt: 0, label: song.title, kind: .search, session: session)
+            } else if let song = try? await session.client.song(id: item.entityId) {
+                playSongs([song], startAt: 0, label: song.title, kind: .search, session: session)
+            }
+        case .album:
+            await showAlbum(
+                id: item.entityId,
+                name: item.title,
+                session: session,
+                coverArt: item.coverArt,
+                artist: item.decodedAlbum()?.artist,
+                year: item.decodedAlbum()?.year,
+                songCount: item.decodedAlbum()?.songCount)
+        case .artist:
+            await showArtist(
+                id: item.entityId,
+                name: item.title,
+                session: session,
+                coverArt: item.coverArt)
+        case .playlist:
+            await showPlaylist(
+                id: item.entityId,
+                name: item.title,
+                coverArt: item.coverArt,
+                session: session)
+        }
+        if let searchTabTemplate {
+            applySections(searchLandingSections(session: session), to: searchTabTemplate)
+        }
+    }
+
+    private func rememberSearchSelection(kind: String, id: String) {
+        switch kind {
+        case "song":
+            if let song = searchSongs[id] {
+                RecentSearchesStore.remember(song: song)
+            }
+        case "album":
+            if let album = searchAlbums[id] {
+                RecentSearchesStore.remember(RecentSearchItem(
+                    kind: .album,
+                    entityId: album.id,
+                    title: album.name,
+                    subtitle: [album.artist, "Album"]
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                    coverArt: album.coverArt,
+                    payloadJSON: (try? JSONEncoder().encode(album))
+                        .flatMap { String(data: $0, encoding: .utf8) }))
+            }
+        case "artist":
+            if let artist = searchArtists[id] {
+                RecentSearchesStore.remember(RecentSearchItem(
+                    kind: .artist,
+                    entityId: artist.id,
+                    title: artist.name,
+                    subtitle: artist.albumCount.map { "\($0) albums" } ?? "Artist",
+                    coverArt: artist.coverArt,
+                    payloadJSON: (try? JSONEncoder().encode(artist))
+                        .flatMap { String(data: $0, encoding: .utf8) }))
+            }
+        default:
+            break
+        }
     }
 
     /// Prefer Apple’s `CPSearchTemplate`; otherwise mirror the iPhone QWERTY.
     private func openSearch(session: AppSession) {
-        // Limit UI hides the system keyboard — go straight to the letter pad
-        // (never present an alert and push a search template at the same time).
+        // Limit UI hides the system keyboard — mirror typing on the phone.
         if let limits = sessionConfiguration?.limitedUserInterfaces,
            limits.contains(.keyboard) {
-            openCustomKeyboard(session: session)
+            openMirroredPhoneSearch(session: session)
             return
         }
 
@@ -1148,21 +1287,9 @@ final class CarPlaySceneDelegate: UIResponder,
         }
     }
 
-    private func openCustomKeyboard(session: AppSession) {
-        guard interfaceController != nil else { return }
-        stopMirrorSearch()
-        let template = customKeyboard.makeTemplate { [weak self] query in
-            Task { @MainActor in
-                await self?.showSearchResults(
-                    query: query, session: session, title: "“\(query)”")
-            }
-        }
-        pushTemplate(template, kind: .search)
-    }
-
     /// Real QWERTY on the iPhone; live hits update on CarPlay.
     private func openMirroredPhoneSearch(session: AppSession) {
-        guard let interfaceController else { return }
+        guard interfaceController != nil else { return }
         stopMirrorSearch()
 
         let placeholder = CPListItem(
@@ -1172,15 +1299,9 @@ final class CarPlaySceneDelegate: UIResponder,
             title: "Search",
             sections: [CPListSection(items: [placeholder])])
         list.trailingNavigationBarButtons = [
-            CPBarButton(title: "Voice") { [weak self] _ in
-                // Pop the mirrored overlay first — never stack another search push.
+            CPBarButton(title: "Retry") { [weak self] _ in
                 self?.replaceMirroredSearch {
                     self?.openSearch(session: session)
-                }
-            },
-            CPBarButton(title: "Keys") { [weak self] _ in
-                self?.replaceMirroredSearch {
-                    self?.openCustomKeyboard(session: session)
                 }
             }
         ]
@@ -1316,6 +1437,7 @@ final class CarPlaySceneDelegate: UIResponder,
         }
 
         Task { [weak self] in
+            self?.rememberSearchSelection(kind: kind, id: id)
             switch kind {
             case "song":
                 if let song = self?.searchSongs[id] {
@@ -1407,9 +1529,11 @@ final class CarPlaySceneDelegate: UIResponder,
         for song in songs {
             guard items.count < limit else { break }
             searchSongs[song.id] = song
+            let detail = [song.displayArtist, "Song"]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
             let item = listItem(
                 text: song.title,
-                detail: song.displayArtist,
+                detail: detail.isEmpty ? "Song" : detail,
                 coverArt: song.coverArt,
                 fallbackId: song.albumId ?? song.id,
                 session: session,
@@ -3211,7 +3335,7 @@ final class CarPlaySceneDelegate: UIResponder,
         }
     }
 
-    /// Pop the mirrored search overlay, then run `next` (Voice / Keys).
+    /// Pop the mirrored search overlay, then run `next` (Retry system search).
     private func replaceMirroredSearch(_ next: @escaping () -> Void) {
         guard let interfaceController else {
             stopMirrorSearch()

@@ -255,6 +255,9 @@ final class ImageLoader: @unchecked Sendable {
         guard let data,
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
         else {
+            if let standIn = await catalogueStandIn(for: parsed, requestURL: url, key: key, priority: priority) {
+                return standIn
+            }
             markFailed(key)
             return nil
         }
@@ -270,6 +273,9 @@ final class ImageLoader: @unchecked Sendable {
                     try? FileManager.default.removeItem(at: file)
                 }
                 return await fetchAndDecode(url: url, key: key, priority: priority, allowDisk: false)
+            }
+            if let standIn = await catalogueStandIn(for: parsed, requestURL: url, key: key, priority: priority) {
+                return standIn
             }
             markFailed(key)
             return nil
@@ -487,6 +493,31 @@ final class ImageLoader: @unchecked Sendable {
             failed.removeAll(keepingCapacity: true)
         }
         lock.unlock()
+    }
+
+    /// When Navidrome has no usable cover, paint Deezer / iTunes art instead.
+    private func catalogueStandIn(
+        for parsed: ParsedArtwork,
+        requestURL: URL,
+        key: NSString,
+        priority: TaskPriority
+    ) async -> UIImage? {
+        guard !parsed.isFile, let coverID = parsed.coverID, !coverID.isEmpty else { return nil }
+        guard let catalogueURL = await CoverFinder.shared.coverURL(for: coverID, pixels: Int(parsed.maxPixel))
+        else { return nil }
+        let result = try? await URLSession.shared.data(from: catalogueURL)
+        guard let data = result?.0,
+              let response = result?.1 as? HTTPURLResponse,
+              (200..<300).contains(response.statusCode)
+        else { return nil }
+        let image = await Task.detached(priority: priority) {
+            Self.downsampledImage(data: data, maxPixel: parsed.maxPixel)
+        }.value
+        guard let image else { return nil }
+        let cost = Self.approximateCost(of: image)
+        cache.setObject(image, forKey: key, cost: cost)
+        rememberCover(image, for: requestURL)
+        return image
     }
 
     private func acquireFetchSlot(high: Bool) async {
