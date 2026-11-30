@@ -51,3 +51,10 @@ Adapted files include (non-exhaustive):
     (preset list + end-of-track stop from Aura / Spotify-style sleep timer)
 
 Aura remains a separate project; Drome is not affiliated with Aura.
+
+---------------------------------------------------------------------------
+
+This product vendors GRDB.swift 7.11.1 (https://github.com/groue/GRDB.swift),
+Copyright (C) Gwendal Roué and contributors, licensed under the MIT License.
+See ios/Vendor/GRDB.swift/LICENSE. The unused SQLiteCustom submodule is omitted
+so Xcode package resolution does not depend on swiftlyfalling/SQLiteLib.
