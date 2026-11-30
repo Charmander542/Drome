@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// First-run walkthrough after sign-in. Device-style mocks show where
-/// controls live — skip anytime.
+/// controls live — skip anytime. Aurora wash (Aura / Login-inspired) keeps
+/// the tour lively without replacing the phone-preview teaching style.
 struct OnboardingView: View {
     let userKey: String
     var onFinished: () -> Void
@@ -21,6 +22,8 @@ struct OnboardingView: View {
     /// Bumped once per overcrowded page to flash the scroll indicator.
     @State private var scrollFlashToken = 0
     @State private var scrolledFlashPage: Int? = nil
+    /// Aurora wash scales in once — same entrance beat as Login / Aura intro.
+    @State private var appeared = false
 
     /// Grows with Dynamic Type so Large XXL captions aren’t clipped.
     @ScaledMetric(relativeTo: .body) private var captionBaseHeight: CGFloat = 72
@@ -106,15 +109,13 @@ struct OnboardingView: View {
         .padding(.horizontal, 8)
         .padding(.top, 4)
         .padding(.bottom, 2)
-        // Start at the ambient glow colour and fade out — extends under the status bar
-        // so AX5 doesn’t get a hard dark seam ~62pt down.
+        // Soft veil under Skip so AX5 doesn’t get a hard dark seam ~62pt down.
         .background(alignment: .top) {
             LinearGradient(
                 stops: [
-                    .init(color: liveAccent.opacity(0.16), location: 0),
-                    .init(color: liveAccent.opacity(0.08), location: 0.22),
-                    .init(color: DromeTheme.background.opacity(0.55), location: 0.55),
-                    .init(color: DromeTheme.background.opacity(0), location: 1),
+                    .init(color: Color.black.opacity(0.28), location: 0),
+                    .init(color: Color.black.opacity(0.1), location: 0.4),
+                    .init(color: Color.black.opacity(0), location: 1),
                 ],
                 startPoint: .top,
                 endPoint: .bottom)
@@ -129,8 +130,7 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            DromeTheme.background.ignoresSafeArea()
-            ambientGlow
+            auroraBackground
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
@@ -165,6 +165,9 @@ struct OnboardingView: View {
         }
         .onAppear {
             if page == searchPageIndex { restartSearchCycle() }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .easeOut(duration: 1.1)) {
+                appeared = true
+            }
         }
         .task(id: searchCycleToken) {
             await runSearchHighlightCycle()
@@ -174,8 +177,12 @@ struct OnboardingView: View {
     private var pageTransition: AnyTransition {
         if reduceMotion { return .opacity }
         return .asymmetric(
-            insertion: .opacity.combined(with: .offset(x: OnboardingTourChrome.pageTransitionX)),
-            removal: .opacity.combined(with: .offset(x: -OnboardingTourChrome.pageTransitionX)))
+            insertion: .opacity
+                .combined(with: .offset(x: OnboardingTourChrome.pageTransitionX))
+                .combined(with: .scale(scale: 0.97)),
+            removal: .opacity
+                .combined(with: .offset(x: -OnboardingTourChrome.pageTransitionX))
+                .combined(with: .scale(scale: 1.02)))
     }
 
     private var chromeAnimation: Animation {
@@ -459,6 +466,7 @@ struct OnboardingView: View {
                             cornerRadius: OnboardingTourChrome.continueCorner,
                             style: .continuous))
                     .foregroundStyle(DromeTheme.contrastingInk(on: liveAccent))
+                    .shadow(color: liveAccent.opacity(0.35), radius: appeared ? 16 : 0, y: 8)
                     .animation(
                         reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.78),
                         value: accentStore.preset)
@@ -471,21 +479,18 @@ struct OnboardingView: View {
         }
         .padding(.top, 8)
         .padding(.bottom, 10)
-        // Opaque fill over the whole chrome (including dots) so AX5 text can’t
-        // peek between dots; fade lives only above the bar.
+        // Let the aurora breathe through; keep a soft scrim so captions stay readable.
         .background {
-            DromeTheme.background
-                .ignoresSafeArea(edges: .bottom)
-                .padding(.top, -24)
-        }
-        .overlay(alignment: .top) {
             LinearGradient(
-                colors: [DromeTheme.background.opacity(0), DromeTheme.background],
+                stops: [
+                    .init(color: Color.black.opacity(0), location: 0),
+                    .init(color: Color.black.opacity(0.45), location: 0.35),
+                    .init(color: Color.black.opacity(0.78), location: 1),
+                ],
                 startPoint: .top,
                 endPoint: .bottom)
-                .frame(height: 24)
-                .offset(y: -24)
-                .allowsHitTesting(false)
+            .ignoresSafeArea(edges: .bottom)
+            .padding(.top, -36)
         }
     }
 
@@ -497,8 +502,13 @@ struct OnboardingView: View {
                     page = index
                 } label: {
                     Capsule()
-                        .fill(index == page ? liveAccent : Color.white.opacity(0.35))
-                        .frame(width: index == page ? 18 : 7, height: 7)
+                        .fill(index == page ? Color.white : Color.white.opacity(0.3))
+                        .frame(width: index == page ? 24 : 8, height: 8)
+                        .animation(
+                            reduceMotion
+                                ? .easeInOut(duration: 0.15)
+                                : .spring(response: 0.3, dampingFraction: 0.7),
+                            value: page)
                         // Expand hit target to 44pt without pushing neighbors apart.
                         .padding(18)
                         .contentShape(Rectangle())
@@ -524,19 +534,171 @@ struct OnboardingView: View {
         }
     }
 
-    private var ambientGlow: some View {
-        RadialGradient(
-            colors: [liveAccent.opacity(0.16), liveAccent.opacity(0.04), .clear],
-            center: UnitPoint(x: 0.5, y: 0.16),
-            startRadius: 20,
-            endRadius: 380)
+    // MARK: - Aurora (Aura / Login-inspired wash)
+
+    /// Drifting accent blobs that shift companion hues per page — Reduce Motion
+    /// gets a still wash so the tour still feels branded without motion.
+    private var auroraBackground: some View {
+        ZStack {
+            Color.black
+
+            if reduceMotion {
+                staticAuroraWash
+            } else {
+                TimelineView(.animation) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let colors = auroraColors(for: page)
+                    ZStack {
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [colors.0.opacity(0.7), colors.0.opacity(0.2), .clear],
+                                    center: .center, startRadius: 20, endRadius: 220
+                                )
+                            )
+                            .frame(width: 440, height: 440)
+                            .offset(
+                                x: -80 + CGFloat(sin(t * 0.4)) * 30,
+                                y: -200 + CGFloat(cos(t * 0.3)) * 25
+                            )
+                            .scaleEffect(appeared ? 1.15 + CGFloat(sin(t * 0.5)) * 0.05 : 0.6)
+
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [colors.1.opacity(0.5), colors.1.opacity(0.15), .clear],
+                                    center: .center, startRadius: 30, endRadius: 200
+                                )
+                            )
+                            .frame(width: 380, height: 380)
+                            .offset(
+                                x: 100 + CGFloat(cos(t * 0.35)) * 25,
+                                y: 50 + CGFloat(sin(t * 0.45)) * 30
+                            )
+                            .scaleEffect(appeared ? 1.1 + CGFloat(cos(t * 0.4)) * 0.05 : 0.6)
+
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [colors.2.opacity(0.4), colors.2.opacity(0.1), .clear],
+                                    center: .center, startRadius: 10, endRadius: 180
+                                )
+                            )
+                            .frame(width: 360, height: 360)
+                            .offset(
+                                x: -40 + CGFloat(sin(t * 0.5)) * 20,
+                                y: 250 + CGFloat(cos(t * 0.35)) * 20
+                            )
+                            .scaleEffect(appeared ? 1.2 + CGFloat(sin(t * 0.3)) * 0.06 : 0.6)
+
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [Color.white.opacity(0.14), .clear],
+                                    center: .center, startRadius: 10, endRadius: 150
+                                )
+                            )
+                            .frame(width: 300, height: 300)
+                            .offset(
+                                x: CGFloat(cos(t * 0.6)) * 60,
+                                y: -50 + CGFloat(sin(t * 0.4)) * 50
+                            )
+                            .scaleEffect(appeared ? 1.0 : 0.4)
+                    }
+                    .blur(radius: 65)
+                }
+                .animation(.easeInOut(duration: 1.2), value: page)
+                .animation(.easeInOut(duration: 0.45), value: accentStore.preset)
+                .animation(.easeInOut(duration: 0.45), value: accentStore.customRGB)
+            }
+        }
         .ignoresSafeArea()
-        .animation(
-            reduceMotion ? nil : .easeInOut(duration: 0.28),
-            value: accentStore.preset)
-        .animation(
-            reduceMotion ? nil : .easeInOut(duration: 0.28),
-            value: accentStore.customRGB)
+    }
+
+    private var staticAuroraWash: some View {
+        let colors = auroraColors(for: page)
+        return ZStack {
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [colors.0.opacity(0.55), colors.0.opacity(0.12), .clear],
+                        center: .center, startRadius: 20, endRadius: 240
+                    )
+                )
+                .frame(width: 460, height: 460)
+                .offset(x: -70, y: -210)
+            Ellipse()
+                .fill(
+                    RadialGradient(
+                        colors: [colors.1.opacity(0.35), .clear],
+                        center: .center, startRadius: 30, endRadius: 200
+                    )
+                )
+                .frame(width: 380, height: 380)
+                .offset(x: 110, y: 40)
+        }
+        .blur(radius: 70)
+        .scaleEffect(appeared ? 1.08 : 0.7)
+        .animation(.easeInOut(duration: 0.8), value: page)
+    }
+
+    /// Accent-led trio with a gentle companion shift per page (Aura page hues,
+    /// Drome brand). Final accent page snaps back to the live theme colour.
+    private func auroraColors(for page: Int) -> (Color, Color, Color) {
+        let rgb = accentRGBComponents()
+        let r = rgb[0], g = rgb[1], b = rgb[2]
+        let base = (
+            Color(red: r, green: g, blue: b),
+            Color(red: min(r * 0.72, 1), green: min(g * 0.55, 1), blue: min(b * 0.45, 1)),
+            Color(red: min(r * 1.05 + 0.08, 1), green: min(g * 0.95 + 0.12, 1), blue: min(b * 0.7 + 0.08, 1))
+        )
+        // Accent chooser page — pure theme wash.
+        if page == accentPageIndex { return base }
+
+        switch page % 4 {
+        case 0:
+            return base
+        case 1:
+            // Cooler companion.
+            return (
+                base.0,
+                Color(red: min(r * 0.45 + 0.15, 1), green: min(g * 0.4 + 0.2, 1), blue: min(b * 0.55 + 0.45, 1)),
+                Color(red: min(r * 0.35 + 0.2, 1), green: min(g * 0.5 + 0.25, 1), blue: min(b * 0.7 + 0.35, 1))
+            )
+        case 2:
+            // Teal-leaning secondary.
+            return (
+                base.0,
+                Color(red: min(r * 0.25 + 0.08, 1), green: min(g * 0.55 + 0.35, 1), blue: min(b * 0.55 + 0.4, 1)),
+                Color(red: min(r * 0.3 + 0.1, 1), green: min(g * 0.7 + 0.25, 1), blue: min(b * 0.55 + 0.3, 1))
+            )
+        default:
+            // Soft rose/magenta companion.
+            return (
+                base.0,
+                Color(red: min(r * 0.55 + 0.35, 1), green: min(g * 0.3 + 0.12, 1), blue: min(b * 0.45 + 0.35, 1)),
+                Color(red: min(r * 0.7 + 0.25, 1), green: min(g * 0.4 + 0.15, 1), blue: min(b * 0.5 + 0.3, 1))
+            )
+        }
+    }
+
+    /// Stable RGB for aurora math — system Color presets don’t expose components.
+    private func accentRGBComponents() -> [Double] {
+        switch accentStore.preset {
+        case .custom:
+            let rgb = accentStore.customRGB
+            return rgb.count == 3 ? rgb : DromeAccentColor.defaultCustomRGB
+        case .amber: return [0.95, 0.65, 0.22]
+        case .pink: return [1.0, 0.45, 0.65]
+        case .red: return [1.0, 0.27, 0.27]
+        case .orange: return [1.0, 0.58, 0.2]
+        case .yellow: return [1.0, 0.84, 0.2]
+        case .green: return [0.3, 0.78, 0.4]
+        case .teal: return [0.25, 0.72, 0.72]
+        case .blue: return [0.28, 0.55, 1.0]
+        case .indigo: return [0.42, 0.4, 0.9]
+        case .purple: return [0.72, 0.4, 0.9]
+        }
     }
 
     private func finish() {
