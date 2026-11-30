@@ -143,6 +143,15 @@ struct TVSearchView: View {
         guard let wishlist = session.wishlist else { return }
         addingID = hit.spotifyId
         defer { addingID = nil }
-        _ = try? await wishlist.add(spotifyLink: hit.spotifyUrl)
+        let trimmed = hit.spotifyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link: String
+        if !trimmed.isEmpty {
+            link = trimmed
+        } else if !hit.spotifyId.isEmpty {
+            link = "https://open.spotify.com/track/\(hit.spotifyId)"
+        } else {
+            return
+        }
+        _ = try? await wishlist.add(spotifyLink: link)
     }
 }

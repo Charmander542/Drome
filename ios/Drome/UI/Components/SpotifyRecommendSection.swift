@@ -14,9 +14,12 @@ struct SpotifyMissingTracksSection: View {
 
     @State private var hits: [SpotifySearchHit] = []
     @State private var added = Set<String>()
+    @State private var adding = Set<String>()
     @State private var isLoading = false
     @State private var didLoad = false
     @State private var error: String?
+    /// Per-row add failures — never wipe the whole recommend list.
+    @State private var addError: String?
     @State private var isExpanded = false
 
     var body: some View {
@@ -51,7 +54,7 @@ struct SpotifyMissingTracksSection: View {
                             }
                             .padding(.vertical, 4)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                         .listRowBackground(DromeTheme.background)
                     } else if isLoading {
                         HStack(spacing: 12) {
@@ -71,6 +74,7 @@ struct SpotifyMissingTracksSection: View {
                             }
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DromeTheme.accent)
+                            .buttonStyle(.borderless)
                         }
                         .listRowBackground(DromeTheme.background)
                     } else if hits.isEmpty {
@@ -79,6 +83,12 @@ struct SpotifyMissingTracksSection: View {
                             .foregroundStyle(DromeTheme.muted)
                             .listRowBackground(DromeTheme.background)
                     } else {
+                        if let addError {
+                            Text(addError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .listRowBackground(DromeTheme.background)
+                        }
                         ForEach(hits) { hit in
                             hitRow(hit)
                                 .listRowBackground(DromeTheme.background)
@@ -124,17 +134,26 @@ struct SpotifyMissingTracksSection: View {
             Button {
                 Task { await add(hit) }
             } label: {
-                if added.contains(hit.id) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(DromeTheme.accent)
-                } else {
-                    Text("Add")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DromeTheme.accent)
+                Group {
+                    if adding.contains(hit.id) {
+                        ProgressView()
+                    } else if added.contains(hit.id) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(DromeTheme.accent)
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(DromeTheme.accent)
+                    }
                 }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(added.contains(hit.id))
+            // `.plain` often swallows taps inside List rows; Wishlist uses borderless.
+            .buttonStyle(.borderless)
+            .disabled(adding.contains(hit.id) || added.contains(hit.id))
+            .accessibilityLabel(added.contains(hit.id) ? "Added to Wishlist" : "Add to Wishlist")
         }
     }
 
@@ -143,6 +162,7 @@ struct SpotifyMissingTracksSection: View {
         didLoad = true
         isLoading = true
         error = nil
+        addError = nil
         defer { isLoading = false }
 
         do {
@@ -154,20 +174,37 @@ struct SpotifyMissingTracksSection: View {
                 !Self.looksOwned(hit, owned: owned)
             }
         } catch {
-            self.error = error.localizedDescription
+            self.error = CompanionNetworkError.shortReason(for: error)
         }
     }
 
     private func add(_ hit: SpotifySearchHit) async {
-        guard let wishlist = session.wishlist else { return }
-        let url = hit.spotifyUrl.isEmpty
-            ? "https://open.spotify.com/track/\(hit.spotifyId)"
-            : hit.spotifyUrl
+        guard let wishlist = session.wishlist else {
+            addError = "Connect the wishlist companion to add tracks."
+            return
+        }
+        guard !adding.contains(hit.id), !added.contains(hit.id) else { return }
+
+        let url = hit.spotifyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link: String
+        if !url.isEmpty {
+            link = url
+        } else if !hit.spotifyId.isEmpty {
+            link = "https://open.spotify.com/track/\(hit.spotifyId)"
+        } else {
+            addError = "That track has no Spotify link."
+            return
+        }
+
+        adding.insert(hit.id)
+        addError = nil
+        defer { adding.remove(hit.id) }
+
         do {
-            _ = try await wishlist.add(spotifyLink: url)
+            _ = try await wishlist.add(spotifyLink: link)
             added.insert(hit.id)
         } catch {
-            self.error = error.localizedDescription
+            addError = CompanionNetworkError.shortReason(for: error)
         }
     }
 

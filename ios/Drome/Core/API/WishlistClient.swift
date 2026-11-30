@@ -58,6 +58,9 @@ struct WishlistPlaylistImport: Codable {
     var kind: String?
     var playlistId: String?
     var playlistName: String?
+    /// Present on `albumImport` responses (alongside `sourcePlaylistName`).
+    var albumId: String?
+    var albumName: String?
     var added: Int
     var skippedOwned: Int
     var entries: [WishlistEntry]
@@ -68,6 +71,13 @@ struct WishlistPlaylistImport: Codable {
     var navidromePlaylistCreated: Bool?
     var navidromeSongsAdded: Int?
     var playlistFile: String?
+
+    /// Display name for banners — playlist or album import.
+    var displayName: String? {
+        let candidates = [playlistName, albumName, sourcePlaylistName]
+        return candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
 }
 
 enum WishlistAddResult {
@@ -419,12 +429,33 @@ struct DromeWishlistClient {
     }
 
     private func decodeAddResult(from data: Data) throws -> WishlistAddResult {
+        // Server returns bulk payloads for playlists (`playlistImport`) and albums
+        // (`albumImport`). Both share the WishlistPlaylistImport shape. Accepting
+        // only `playlistImport` made album Adds look broken after a successful POST.
         if let importResult = try? JSONDecoder().decode(WishlistPlaylistImport.self, from: data),
-           importResult.kind == "playlistImport" {
+           Self.isBulkImportKind(importResult.kind) {
             return .playlist(importResult)
         }
-        let entry = try JSONDecoder().decode(WishlistEntry.self, from: data)
-        return .entry(entry)
+        do {
+            let entry = try JSONDecoder().decode(WishlistEntry.self, from: data)
+            return .entry(entry)
+        } catch {
+            // Last resort: import-shaped JSON without a recognized kind still
+            // means the server queued entries — don’t surface a decode failure.
+            if let importResult = try? JSONDecoder().decode(WishlistPlaylistImport.self, from: data),
+               importResult.added > 0 || !importResult.entries.isEmpty || importResult.skippedOwned > 0 {
+                return .playlist(importResult)
+            }
+            throw error
+        }
+    }
+
+    private static func isBulkImportKind(_ kind: String?) -> Bool {
+        guard let kind = kind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !kind.isEmpty else { return false }
+        return kind == "playlistimport"
+            || kind == "albumimport"
+            || kind.hasSuffix("import")
     }
 
     func delete(id: Int64) async throws {
