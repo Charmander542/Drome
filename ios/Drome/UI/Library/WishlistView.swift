@@ -11,6 +11,7 @@ struct WishlistView: View {
     @State private var isLoading = false
     @State private var isSearching = false
     @State private var addingIDs: Set<String> = []
+    @State private var addedIDs: Set<String> = []
     @State private var isAddingPaste = false
     @State private var error: String?
     @State private var importBanner: String?
@@ -448,14 +449,25 @@ struct WishlistView: View {
             Button {
                 Task { await addHit(hit) }
             } label: {
-                if addingIDs.contains(hit.id) {
-                    ProgressView()
-                } else {
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundStyle(DromeTheme.accent)
+                Group {
+                    if addingIDs.contains(hit.id) {
+                        ProgressView()
+                    } else if addedIDs.contains(hit.id) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(DromeTheme.accent)
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(DromeTheme.accent)
+                    }
                 }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .disabled(addingIDs.contains(hit.id))
+            .buttonStyle(.borderless)
+            .disabled(addingIDs.contains(hit.id) || addedIDs.contains(hit.id))
+            .accessibilityLabel(addedIDs.contains(hit.id) ? "Added to Wishlist" : "Add to Wishlist")
         }
         .listRowBackground(DromeTheme.background)
     }
@@ -682,12 +694,30 @@ struct WishlistView: View {
     }
 
     private func addHit(_ hit: SpotifySearchHit) async {
-        guard let client = session.wishlist else { return }
+        guard let client = session.wishlist else {
+            error = "Connect the wishlist companion to add tracks."
+            return
+        }
+        guard !addingIDs.contains(hit.id), !addedIDs.contains(hit.id) else { return }
+
+        let trimmed = hit.spotifyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link: String
+        if !trimmed.isEmpty {
+            link = trimmed
+        } else if !hit.spotifyId.isEmpty {
+            let kind = hit.kind.isEmpty ? "track" : hit.kind
+            link = "https://open.spotify.com/\(kind)/\(hit.spotifyId)"
+        } else {
+            error = "That result has no Spotify link."
+            return
+        }
+
         addingIDs.insert(hit.id)
         defer { addingIDs.remove(hit.id) }
         error = nil
         do {
-            try await applyAddResult(client.add(spotifyLink: hit.spotifyUrl))
+            try await applyAddResult(client.add(spotifyLink: link))
+            addedIDs.insert(hit.id)
         } catch {
             self.error = CompanionNetworkError.shortReason(for: error)
         }
@@ -763,7 +793,14 @@ struct WishlistView: View {
                     entries.insert(entry, at: 0)
                 }
             }
-            let name = imported.playlistName ?? imported.sourcePlaylistName
+            let name = imported.displayName
+            if imported.kind == "albumImport" {
+                let label = name.map { "“\($0)”" } ?? "album"
+                importBanner = "Album \(label) · added \(imported.added)"
+                    + (imported.skippedOwned > 0 ? " · skipped \(imported.skippedOwned) owned" : "")
+                await refreshDownloadStatus()
+                return
+            }
             if imported.added == 1, imported.entries.first?.kind == "playlist" {
                 if let name, !name.isEmpty {
                     importBanner = "Queued “\(name)” — downloading via SpotiFLAC (editorial playlists aren’t listable with the app token)"
@@ -793,7 +830,7 @@ struct WishlistView: View {
             }
 
             if imported.added == 0 && imported.skippedOwned > 0 {
-                let name = imported.playlistName ?? imported.sourcePlaylistName
+                let name = imported.displayName
                 if imported.navidromePlaylistCreated == true {
                     importBanner = "All \(imported.skippedOwned) tracks were already in your library · created playlist “\(name ?? "Spotify playlist")”"
                     error = nil

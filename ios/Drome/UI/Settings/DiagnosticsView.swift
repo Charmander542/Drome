@@ -10,21 +10,6 @@ struct DiagnosticsView: View {
     var body: some View {
         List {
             Section {
-                ScrollView {
-                    Text(logText.isEmpty ? "No events yet." : logText)
-                        .font(.system(.caption2, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .frame(minHeight: 280)
-            } header: {
-                Text("Recent events")
-            } footer: {
-                Text("When playback glitches, tap Copy report for Cursor and paste the whole block into chat — it includes device, route, network, live player state, and the event tail.")
-            }
-            .listRowBackground(DromeTheme.elevated)
-
-            Section {
                 Button {
                     let report = DromeDiagnostics.copyReadyReport(player: player)
                     UIPasteboard.general.string = report
@@ -59,6 +44,21 @@ struct DiagnosticsView: View {
                     DromeDiagnostics.clearLog()
                     reload()
                 }
+            } footer: {
+                Text("When playback glitches, tap Copy report for Cursor and paste the whole block into chat — it includes device, route, network, live player state, and the event tail.")
+            }
+            .listRowBackground(DromeTheme.elevated)
+
+            Section {
+                ScrollView {
+                    Text(logText.isEmpty ? "No events yet." : logText)
+                        .font(.system(.caption2, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(minHeight: 280)
+            } header: {
+                Text("Recent events")
             }
             .listRowBackground(DromeTheme.elevated)
 

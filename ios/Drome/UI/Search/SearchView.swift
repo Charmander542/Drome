@@ -651,6 +651,14 @@ struct SearchView: View {
                             .listRowBackground(DromeTheme.background)
                     }
                 } else {
+                    if let error, !spotifyHits.isEmpty {
+                        Section {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .listRowBackground(DromeTheme.background)
+                        }
+                    }
                     ForEach(spotifyHits) { hit in
                         Group {
                             if hit.kind == "track", let song = matchedSongs[hit.spotifyId] {
@@ -1210,26 +1218,36 @@ struct SearchView: View {
         }
     }
 
+    private func wishlistKey(for hit: SpotifySearchHit) -> String {
+        hit.spotifyId.isEmpty ? hit.id : hit.spotifyId
+    }
+
     private func wishlistAddButton(_ hit: SpotifySearchHit) -> some View {
-        Button {
+        let key = wishlistKey(for: hit)
+        return Button {
             Task { await addToWishlist(hit) }
         } label: {
-            if addingSpotifyIDs.contains(hit.spotifyId) {
-                ProgressView()
-            } else if addedSpotifyIDs.contains(hit.spotifyId) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(DromeTheme.accent)
-            } else {
-                Image(systemName: "plus.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(DromeTheme.accent)
+            Group {
+                if addingSpotifyIDs.contains(key) {
+                    ProgressView()
+                } else if addedSpotifyIDs.contains(key) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(DromeTheme.accent)
+                } else {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(DromeTheme.accent)
+                }
             }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(addingSpotifyIDs.contains(hit.spotifyId)
-                  || addedSpotifyIDs.contains(hit.spotifyId))
-        .accessibilityLabel("Add to Wishlist")
+        // `.plain` often swallows taps inside List rows.
+        .buttonStyle(.borderless)
+        .disabled(addingSpotifyIDs.contains(key) || addedSpotifyIDs.contains(key))
+        .accessibilityLabel(
+            addedSpotifyIDs.contains(key) ? "Added to Wishlist" : "Add to Wishlist")
     }
 
     @ViewBuilder
@@ -1579,12 +1597,31 @@ struct SearchView: View {
     }
 
     private func addToWishlist(_ hit: SpotifySearchHit) async {
-        guard let wishlist = session.wishlist else { return }
-        addingSpotifyIDs.insert(hit.spotifyId)
-        defer { addingSpotifyIDs.remove(hit.spotifyId) }
+        guard let wishlist = session.wishlist else {
+            error = "Connect the wishlist companion to add tracks."
+            return
+        }
+        let key = wishlistKey(for: hit)
+        guard !addingSpotifyIDs.contains(key), !addedSpotifyIDs.contains(key) else { return }
+
+        let trimmed = hit.spotifyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link: String
+        if !trimmed.isEmpty {
+            link = trimmed
+        } else if !hit.spotifyId.isEmpty {
+            let kind = hit.kind.isEmpty ? "track" : hit.kind
+            link = "https://open.spotify.com/\(kind)/\(hit.spotifyId)"
+        } else {
+            error = "That result has no Spotify link."
+            return
+        }
+
+        addingSpotifyIDs.insert(key)
+        defer { addingSpotifyIDs.remove(key) }
         do {
-            _ = try await wishlist.add(spotifyLink: hit.spotifyUrl)
-            addedSpotifyIDs.insert(hit.spotifyId)
+            _ = try await wishlist.add(spotifyLink: link)
+            addedSpotifyIDs.insert(key)
+            error = nil
         } catch {
             self.error = CompanionNetworkError.shortReason(for: error)
         }
