@@ -56,9 +56,25 @@ enum PlaybackResilience {
     /// Whether the Nth rebuild should invalidate the on-disk stream cache.
     /// Invalidate from attempt 1 — mid-size truncated files passed the byte
     /// floor and got reused once, wasting a rebuild before the old >=2 rule.
-    static func shouldInvalidateCache(rebuildAttempt: Int) -> Bool {
-        rebuildAttempt >= 1
+    /// `paused-wanting` is transport-stuck with a healthy buffer — nuking a
+    /// warm cache forces a fresh HTTP transcode and makes silence worse.
+    static func shouldInvalidateCache(rebuildAttempt: Int, reason: String = "") -> Bool {
+        if reason.contains("paused-wanting") { return false }
+        return rebuildAttempt >= 1
     }
+
+    /// Sticky play intent + paused transport with a ready buffer should force
+    /// `playImmediately` instead of soft-seeking or tearing the queue down.
+    static func shouldForcePlayImmediately(
+        reason: String,
+        itemReady: Bool,
+        bufferEmpty: Bool
+    ) -> Bool {
+        reason.contains("paused-wanting") && itemReady && !bufferEmpty
+    }
+
+    /// How many force-play attempts before a paused-wanting episode may rebuild.
+    static let maxPausedWantingForcePlays = 2
 
     /// Soft-seek allowed only on the first stall of a fresh track.
     static func canSoftSeek(

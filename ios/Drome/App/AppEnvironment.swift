@@ -145,8 +145,12 @@ final class AppEnvironment: ObservableObject {
         // Starting / resuming music should fully yield the podcast session.
         if let session {
             session.player.onWillStartPlayback = { [weak self] in
+                // Only tear down a live podcast session. stop() is now a no-op
+                // when idle, but skip the log spam on every music resume/skip.
+                guard let podcast = self?.podcastPlayer,
+                      podcast.currentEpisode != nil || podcast.isPlaying else { return }
                 DromeDiagnostics.logPlayer("music will start → stop podcast")
-                self?.podcastPlayer.stop()
+                podcast.stop()
             }
             let previous = session.player.onTrackStarted
             session.player.onTrackStarted = { [weak self] song in

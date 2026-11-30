@@ -221,6 +221,8 @@ final class PlayerEngine: ObservableObject {
     private var stallStartedAt: Date?
     /// Soft seeks attempted for the current stall episode.
     private var stallSoftSeekCount = 0
+    /// Force-play attempts for paused-wanting before allowing a rebuild.
+    private var pausedWantingForcePlayCount = 0
     /// After a stall rebuild, keep using MP3/cache until the next track.
     private var stallForcedResilient = false
     /// Rebuilds attempted for the current track — circuit-breaks infinite thrash.
@@ -873,6 +875,43 @@ final class PlayerEngine: ObservableObject {
         #endif
         playCurrentWhenReady()
     }
+
+    #if !os(tvOS)
+    /// Stronger than `play()` for the live-report dead state: intent says play,
+    /// item is ready with buffer, but AVPlayer stays at rate=0 / tcs=paused.
+    /// `playImmediately` bypasses stall-minimization waits that can leave the
+    /// transport parked after a session blip (podcast stop, scene hop, etc.).
+    private func forceEngagePlayback(reason: String) {
+        guard wantsToPlay, current != nil, !isRebuilding else { return }
+        guard let item = player.currentItem else {
+            playCurrentWhenReady()
+            return
+        }
+        activateAudioSession()
+        restorePlayerOutputVolume()
+        let ready = item.status == .readyToPlay
+        let empty = item.isPlaybackBufferEmpty
+        if PlaybackResilience.shouldForcePlayImmediately(
+            reason: reason, itemReady: ready, bufferEmpty: empty)
+        {
+            player.automaticallyWaitsToMinimizeStalling = false
+            itemReadyCancellable?.cancel()
+            itemReadyCancellable = nil
+            itemReadyTimeout?.cancel()
+            itemReadyTimeout = nil
+            player.playImmediately(atRate: 1.0)
+            if player.rate < 0.01 {
+                player.rate = 1.0
+            }
+            DromeDiagnostics.logPlayer(
+                "forceEngage \(reason) rate=\(String(format: "%.2f", player.rate)) tcs=\(player.timeControlStatus.rawValue)")
+            if !isPlaying { isPlaying = true }
+            pushNowPlayingInfo()
+            return
+        }
+        playCurrentWhenReady()
+    }
+    #endif
 
     /// Fully detach audible output before swapping tracks.
     ///
@@ -1590,7 +1629,7 @@ final class PlayerEngine: ObservableObject {
             guard generation == playbackGeneration, item === player.currentItem else { return }
             player.automaticallyWaitsToMinimizeStalling = false
             restorePlayerOutputVolume()
-            player.play()
+            startPlaybackTransport(item: item, preferImmediate: true)
             return
         }
         player.automaticallyWaitsToMinimizeStalling = true
@@ -1599,7 +1638,11 @@ final class PlayerEngine: ObservableObject {
             itemReadyTimeout?.cancel()
             guard generation == playbackGeneration, item === player.currentItem else { return }
             restorePlayerOutputVolume()
-            player.play()
+            // Fully buffered HTTP (warm cache / completed fill) — use
+            // playImmediately so session blips can't leave rate=0 forever.
+            let fullyBuffered = !item.isPlaybackBufferEmpty
+                && (item.isPlaybackLikelyToKeepUp || bufferedAheadSeconds(item) >= 8)
+            startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
             return
         }
         waitUntilItemReadyForPlayback(item, playbackGeneration: generation)
@@ -1607,6 +1650,36 @@ final class PlayerEngine: ObservableObject {
     }
 
     #if !os(tvOS)
+    /// Start AVPlayer transport. `playImmediately` when the buffer is already
+    /// healthy — plain `play()` can no-op into paused after audio-session blips.
+    private func startPlaybackTransport(item: AVPlayerItem, preferImmediate: Bool) {
+        if preferImmediate, item.status == .readyToPlay, !item.isPlaybackBufferEmpty {
+            player.automaticallyWaitsToMinimizeStalling = false
+            player.playImmediately(atRate: 1.0)
+            if player.rate < 0.01 {
+                player.rate = 1.0
+            }
+        } else {
+            player.play()
+        }
+    }
+
+    private func bufferedAheadSeconds(_ item: AVPlayerItem) -> TimeInterval {
+        let now = item.currentTime()
+        guard now.isNumeric else { return 0 }
+        let nowSec = CMTimeGetSeconds(now)
+        return item.loadedTimeRanges
+            .map(\.timeRangeValue)
+            .compactMap { range -> TimeInterval? in
+                guard range.start.isNumeric, range.duration.isNumeric else { return nil }
+                let start = CMTimeGetSeconds(range.start)
+                let end = start + CMTimeGetSeconds(range.duration)
+                guard end > nowSec, start <= nowSec + 0.25 else { return nil }
+                return end - nowSec
+            }
+            .max() ?? 0
+    }
+
     /// Hold play() until the first packets are buffered so remote audio
     /// doesn't start into an empty pipe (clicks / static / grain).
     /// tvOS uses `waitUntilItemReady` + `retryCurrentAfterDecodeFailure` instead.
@@ -1621,7 +1694,9 @@ final class PlayerEngine: ObservableObject {
         if itemIsSafeToStart(item) {
             guard expectedPlayback == playbackGeneration, item === player.currentItem else { return }
             restorePlayerOutputVolume()
-            player.play()
+            let fullyBuffered = !item.isPlaybackBufferEmpty
+                && (item.isPlaybackLikelyToKeepUp || bufferedAheadSeconds(item) >= 8)
+            startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
             return
         }
         let solo = current?.song.needsSoloStream == true
@@ -1641,7 +1716,10 @@ final class PlayerEngine: ObservableObject {
                 } else if self.itemIsSafeToStart(item) || item.status == .readyToPlay {
                     // readyToPlay with a thin buffer is OK — AVPlayer will wait.
                     self.restorePlayerOutputVolume()
-                    self.player.play()
+                    let fullyBuffered = !item.isPlaybackBufferEmpty
+                        && (item.isPlaybackLikelyToKeepUp
+                            || self.bufferedAheadSeconds(item) >= 8)
+                    self.startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
                 } else {
                     // Do NOT force-play into a totally empty pipe (1s blip → stall loop).
                     DromeDiagnostics.logPlayer("ready-timeout without buffer → stall recover")
@@ -1680,7 +1758,10 @@ final class PlayerEngine: ObservableObject {
                 self.itemReadyTimeout?.cancel()
                 self.itemReadyCancellable = nil
                 self.restorePlayerOutputVolume()
-                self.player.play()
+                let fullyBuffered = !item.isPlaybackBufferEmpty
+                    && (item.isPlaybackLikelyToKeepUp
+                        || self.bufferedAheadSeconds(item) >= 8)
+                self.startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
                 self.flushPendingSharePlaySnapshotIfNeeded()
                 self.schedulePrefetchAfterPlayable()
             }
@@ -2933,8 +3014,10 @@ final class PlayerEngine: ObservableObject {
             // Let the new item buffer before stall/silence detectors can fire.
             // Do NOT pretend the playhead advanced — that aborted recovery while
             // we were still sitting on a clamped early seek after rebuild.
+            // Local quiet used to be 6s — that hid paused-wanting dead states
+            // long enough for the UI to look permanently silent after a skip.
             let playingLocal = (playerItem.asset as? AVURLAsset)?.url.isFileURL == true
-            self.beginRecoveryQuietPeriod(engagePlayback ? (playingLocal ? 6.0 : 3.0) : 1.0)
+            self.beginRecoveryQuietPeriod(engagePlayback ? (playingLocal ? 2.5 : 2.0) : 1.0)
             self.lastObservedPlayhead = -1
             self.lastPlayheadAdvanceAt = .distantPast
             self.prefetchUpcomingIntoCache()
@@ -4322,14 +4405,22 @@ final class PlayerEngine: ObservableObject {
             return
         }
 
-        // Sticky play intent + paused transport: re-assert play() first. Soft
-        // seeking a fully buffered ready item just thrashes the seek epoch.
+        // Sticky play intent + paused transport: force-play first. Soft seeking
+        // or rebuilding a fully buffered ready item just thrashes the queue and
+        // leaves rate=0 with loadedRanges covering the whole track.
         if reason == "paused-wanting",
            player.currentItem?.status == .readyToPlay {
-            beginRecoveryQuietPeriod(2.0)
+            pausedWantingForcePlayCount += 1
+            beginRecoveryQuietPeriod(1.5)
             try? AVAudioSession.sharedInstance().setActive(true, options: [])
-            kickPlaybackIfNeeded()
-            armStallRebuildEscalation(position: position, reason: reason)
+            forceEngagePlayback(reason: reason)
+            // Only escalate to a rebuild after repeated force-plays fail —
+            // the buffer was already healthy, so silence+clear makes it worse.
+            if pausedWantingForcePlayCount >= PlaybackResilience.maxPausedWantingForcePlays {
+                armStallRebuildEscalation(position: position, reason: reason)
+            } else {
+                armPausedWantingRetry(position: position)
+            }
             return
         }
 
@@ -4392,7 +4483,38 @@ final class PlayerEngine: ObservableObject {
                     || item?.isPlaybackBufferEmpty == true
                     || item?.status == .failed
                 guard stillStuck else { return }
+                // One last force-play before tearing the queue down.
+                if reason.contains("paused-wanting"),
+                   item?.status == .readyToPlay,
+                   item?.isPlaybackBufferEmpty == false {
+                    self.forceEngagePlayback(reason: "\(reason)-pre-rebuild")
+                    if self.player.rate > 0.01
+                        || self.player.timeControlStatus == .playing
+                        || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                        return
+                    }
+                }
                 self.rebuildFromCacheOrStream(position: position, reason: "\(reason)-retry")
+            }
+        }
+    }
+
+    /// Re-kick paused-wanting without a destructive rebuild while force-plays remain.
+    private func armPausedWantingRetry(position: TimeInterval) {
+        guard stallRebuildTask == nil else { return }
+        stallRebuildTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.stallRebuildTask = nil
+                guard self.wantsToPlay, !self.isRebuilding else { return }
+                guard !self.playheadRecentlyAdvanced(within: 1.5) else { return }
+                let stillPaused = self.player.timeControlStatus == .paused
+                    || self.player.rate < 0.01
+                guard stillPaused else { return }
+                self.performStallRecovery(reason: "paused-wanting")
+                _ = position
             }
         }
     }
@@ -4406,6 +4528,7 @@ final class PlayerEngine: ObservableObject {
         deferredRecoverySeekTask = nil
         stallStartedAt = nil
         stallSoftSeekCount = 0
+        pausedWantingForcePlayCount = 0
         silentBufferTicks = 0
         if resetForcedResilient {
             stallForcedResilient = false
@@ -4502,7 +4625,7 @@ final class PlayerEngine: ObservableObject {
             if silentBufferTicks >= threshold {
                 silentBufferTicks = 0
                 DromeDiagnostics.logIncident("health-paused-while-wanting", player: self)
-                kickPlaybackIfNeeded()
+                forceEngagePlayback(reason: "paused-wanting")
                 scheduleStallRecovery(reason: "paused-wanting", force: true)
             }
             return
@@ -4594,7 +4717,10 @@ final class PlayerEngine: ObservableObject {
             return
         }
         // 2nd+ rebuild: nuke stream cache so we don't reattach a truncated file.
-        if PlaybackResilience.shouldInvalidateCache(rebuildAttempt: stallRebuildCountForTrack) {
+        // Skip for paused-wanting — the buffer was healthy; keep the warm file.
+        if PlaybackResilience.shouldInvalidateCache(
+            rebuildAttempt: stallRebuildCountForTrack, reason: reason)
+        {
             streamCache.invalidate(songID: song.id)
         }
         let resumeAt = PlaybackResilience.recoveryElapsed(
