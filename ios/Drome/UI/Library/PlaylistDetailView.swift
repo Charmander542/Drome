@@ -373,7 +373,9 @@ struct PlaylistDetailView: View {
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .accessibilityIdentifier("drome.playlist.screen")
-        .environment(\.editMode, .constant(isEditing ? .active : .inactive))
+        .environment(
+            \.editMode,
+            Binding<EditMode>.constant(isEditing ? .active : .inactive))
         .task(id: "\(playlistID)-\(allSongs.count)-\(suggestionRefreshToken)") {
             await loadSuggestions()
         }

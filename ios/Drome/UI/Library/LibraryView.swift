@@ -636,7 +636,9 @@ struct LibraryView: View {
                 .onMove(perform: isReorderingPlaylists ? movePlaylist : nil)
             }
         }
-        .environment(\.editMode, .constant(isReorderingPlaylists ? .active : .inactive))
+        .environment(
+            \.editMode,
+            Binding<EditMode>.constant(isReorderingPlaylists ? .active : .inactive))
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
     }
