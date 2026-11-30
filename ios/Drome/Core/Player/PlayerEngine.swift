@@ -514,13 +514,27 @@ final class PlayerEngine: ObservableObject {
 
         if airFlip || btFlip {
             if currentStreamNeedsFormatRebuild() {
-                let pending: ReferenceWritableKeyPath<PlayerEngine, Bool> =
-                    airFlip ? \.pendingAirPlayRebuild : \.pendingBluetoothRebuild
-                scheduleStreamFormatRebuild(pending: pending)
-                return
+                // MP3→FLAC (BT/AirPlay → phone speaker) mid-song is optional —
+                // keep the compressed stream until the next track so the
+                // playhead never tears down. Downgrades (FLAC→MP3) still rebuild.
+                if shouldDeferLosslessUpgradeRebuild() {
+                    DromeDiagnostics.logPlayer(
+                        "route lossless upgrade deferred → next track")
+                    lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
+                        currentStreamCompressed: currentStreamIsCompressed(),
+                        routeWantsCompressed: shouldUseResilientStream
+                            || isBluetoothRouteActive
+                            || isAirPlayRouteActive)
+                } else {
+                    let pending: ReferenceWritableKeyPath<PlayerEngine, Bool> =
+                        airFlip ? \.pendingAirPlayRebuild : \.pendingBluetoothRebuild
+                    scheduleStreamFormatRebuild(pending: pending)
+                    return
+                }
+            } else {
+                DromeDiagnostics.logPlayer(
+                    "route flipped but stream format already matches — skip rebuild")
             }
-            DromeDiagnostics.logPlayer(
-                "route flipped but stream format already matches — skip rebuild")
         }
 
         // Soft re-seat after a handoff that didn't need a new URL.
@@ -529,6 +543,26 @@ final class PlayerEngine: ObservableObject {
             playCurrentWhenReady()
         }
         #endif
+    }
+
+    /// True when the live item is compressed MP3 and the new route wants FLAC,
+    /// but playback is healthy — defer the upgrade to the next track.
+    private func shouldDeferLosslessUpgradeRebuild() -> Bool {
+        let wasCompressed = currentStreamIsCompressed() == true
+        guard let song = current?.song else { return false }
+        let wantCompressed = desiredStreamIsCompressed(for: song)
+        guard wasCompressed, !wantCompressed else { return false }
+        let itemFailed = player.currentItem?.status == .failed
+        return !PlaybackResilience.shouldRebuildForLosslessUpgrade(
+            wasCompressed: true,
+            nowCompressed: false,
+            itemFailed: itemFailed,
+            stalledOrForcedResilient: stallForcedResilient)
+    }
+
+    private func desiredStreamIsCompressed(for song: Song) -> Bool {
+        let signature = desiredStreamFormatSignature(for: song)
+        return signature.hasPrefix("server-mp3") || signature == "cache-mp3"
     }
 
     /// True when the live item's format class differs from what `playbackURL`
@@ -615,9 +649,24 @@ final class PlayerEngine: ObservableObject {
             let wasCompressed = lastCellularCompressed
             lastCellularCompressed = compressed
             if wasCompressed, !compressed {
-                // Upgraded to LAN / Wi‑Fi — rebuild onto FLAC now.
-                DromeDiagnostics.logPlayer("resilient stream → off (LAN/Wi‑Fi) → rebuild FLAC")
-                scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
+                let itemFailed = player.currentItem?.status == .failed
+                if PlaybackResilience.shouldRebuildForLosslessUpgrade(
+                    wasCompressed: true,
+                    nowCompressed: false,
+                    itemFailed: itemFailed,
+                    stalledOrForcedResilient: stallForcedResilient)
+                {
+                    DromeDiagnostics.logPlayer(
+                        "resilient stream → off (LAN/Wi‑Fi) → rebuild FLAC (stalled)")
+                    scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
+                } else {
+                    // Healthy play — keep MP3 until the next track.
+                    DromeDiagnostics.logPlayer(
+                        "resilient stream → off (LAN/Wi‑Fi) → defer FLAC to next track")
+                    lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
+                        currentStreamCompressed: currentStreamIsCompressed(),
+                        routeWantsCompressed: compressed)
+                }
             } else {
                 // Downgrade to MP3 waits for the next track to avoid mid-song stutter.
                 DromeDiagnostics.logPlayer("resilient stream → \(compressed) (next track)")
@@ -685,18 +734,41 @@ final class PlayerEngine: ObservableObject {
         }
         // Shorter quiet than stall recovery — format swaps should feel snappy.
         beginRecoveryQuietPeriod(2.0)
-        // rebuildWindow would otherwise auto-kick play at 0:00 because
-        // wantsToPlay is still true — defer until the resume seek lands.
+        // rebuildWindowStreaming finishes asynchronously (EQ attach). Keep
+        // deferRebuildPlayback true across that Task so its completion cannot
+        // kick at 0:00 before the resume seek — clearing it synchronously was
+        // the Bluetooth↔phone reset bug.
         deferRebuildPlayback = true
         eagerFormatRebuildSeek = true
+        deferredRecoverySeekTask?.cancel()
+        let resumeSongID = current?.song.id
         rebuildWindow(startPlaying: false)
-        deferRebuildPlayback = false
         if resume { setPlaybackIntent(true) }
         if position > 0.5 {
-            DromeDiagnostics.logPlayer(
-                String(format: "format rebuild resume seek → %.2fs play=%@", position, resume ? "yes" : "no"))
-            seekWhenSeekable(to: position, thenPlay: resume)
+            deferredRecoverySeekTask = Task { @MainActor [weak self] in
+                for _ in 0..<60 {
+                    guard let self else { return }
+                    if !self.isRebuilding, self.rebuildDepth == 0 { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if Task.isCancelled { return }
+                }
+                guard let self, !Task.isCancelled else { return }
+                guard self.current?.song.id == resumeSongID else {
+                    // Queue moved on during the rebuild — don't seek the new track.
+                    self.deferRebuildPlayback = false
+                    self.eagerFormatRebuildSeek = false
+                    return
+                }
+                // Seek owns playback from here — safe to clear the defer flag.
+                self.deferRebuildPlayback = false
+                DromeDiagnostics.logPlayer(
+                    String(
+                        format: "format rebuild resume seek → %.2fs play=%@",
+                        position, resume ? "yes" : "no"))
+                self.seekWhenSeekable(to: position, thenPlay: resume)
+            }
         } else {
+            deferRebuildPlayback = false
             eagerFormatRebuildSeek = false
             if resume { kickPlaybackIfNeeded() }
         }
