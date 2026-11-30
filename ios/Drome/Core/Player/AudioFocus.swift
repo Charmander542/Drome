@@ -81,10 +81,11 @@ final class AudioFocus {
         }
     }
 
-    /// Enable the transport surface that matches the current owner so CarPlay /
-    /// lock screen never show music next/prev while a podcast owns audio (and
-    /// vice versa). Both engines still register handlers; they no-op unless
-    /// they own focus — this just toggles which buttons the system presents.
+    /// Enable the transport surface that matches the current owner. Music gets
+    /// next/prev track; podcasts get ±30s skips plus next/prev (wired to the
+    /// same seeks for car Bluetooth). Both engines still register handlers;
+    /// they no-op unless they own focus — this just toggles which buttons the
+    /// system presents.
     func applyRemoteCommandSurface() {
         #if !os(tvOS)
         let center = MPRemoteCommandCenter.shared()
@@ -104,13 +105,16 @@ final class AudioFocus {
             center.playCommand.isEnabled = true
             center.pauseCommand.isEnabled = true
             center.togglePlayPauseCommand.isEnabled = true
-            center.nextTrackCommand.isEnabled = false
-            center.previousTrackCommand.isEnabled = false
+            // Car Bluetooth / steering-wheel buttons almost always send
+            // next/previous track — not skip. Keep both enabled so lock
+            // screen shows ±30s skips and car hardware seeks the same way.
+            center.nextTrackCommand.isEnabled = true
+            center.previousTrackCommand.isEnabled = true
             center.changePlaybackPositionCommand.isEnabled = true
             center.skipForwardCommand.isEnabled = true
             center.skipBackwardCommand.isEnabled = true
             center.skipForwardCommand.preferredIntervals = [30]
-            center.skipBackwardCommand.preferredIntervals = [15]
+            center.skipBackwardCommand.preferredIntervals = [30]
         case .none:
             // Keep play/pause available so a stale Now Playing tile can resume
             // whichever engine still has content; leave skips/next off.

@@ -842,6 +842,17 @@ private final class PodcastNowPlayingCenter {
             NotificationCenter.default.post(name: .podcastPlayerSkipBackward, object: nil)
             return .success
         }
+        // Car head units map physical next/back to these commands.
+        center.nextTrackCommand.addTarget { _ in
+            guard AudioFocus.shared.isOwner(.podcast) else { return .commandFailed }
+            NotificationCenter.default.post(name: .podcastPlayerSkipForward, object: nil)
+            return .success
+        }
+        center.previousTrackCommand.addTarget { _ in
+            guard AudioFocus.shared.isOwner(.podcast) else { return .commandFailed }
+            NotificationCenter.default.post(name: .podcastPlayerSkipBackward, object: nil)
+            return .success
+        }
         center.changePlaybackPositionCommand.addTarget { event in
             guard AudioFocus.shared.isOwner(.podcast) else { return .commandFailed }
             guard let event = event as? MPChangePlaybackPositionCommandEvent else {
