@@ -63,6 +63,11 @@ struct SearchView: View {
     /// Bumped on browse→text-search so the results List remounts at the top
     /// (opacity-hidden lists otherwise keep their prior scroll offset).
     @State private var resultsResetID: UInt = 0
+    /// Mini field ✕ cleared text — if that also drops `isSearchPresented`, keep
+    /// text-search instead of treating it like Cancel / browse.
+    @State private var keepSearchAfterTextClear = false
+    /// True while leaving text-search so a late re-present can’t bounce back.
+    @State private var isReturningToBrowse = false
     @State private var recentItems: [RecentSearchItem] = []
     @State private var matchedSongs: [String: Song] = [:]
     @State private var matchedAlbums: [String: Album] = [:]
@@ -171,19 +176,35 @@ struct SearchView: View {
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .background(SearchChromeOpaqueFix())
-        .onChange(of: query) { _, newValue in
+        .background(
+            SearchCancelBridge {
+                // Far-right ✕ / Cancel — including when the keyboard is already
+                // down and the searchable binding doesn’t flip on its own.
+                returnToBrowse()
+            }
+        )
+        .onChange(of: query) { oldValue, newValue in
             expandedSections = []
             scheduleSearch(newValue)
-            // Field clear (mini ✕): stay in text-search with the keyboard up.
-            // Only Cancel / the far-right dismiss returns to genre browse.
+            let oldTrim = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let newTrim = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !isBrowseMode, newTrim.isEmpty, !isSearchPresented {
+            // Mini field ✕ cleared real text. Mark it so a simultaneous
+            // isPresented drop is not treated as Cancel → browse.
+            if !isBrowseMode, !isReturningToBrowse, !oldTrim.isEmpty, newTrim.isEmpty {
+                keepSearchAfterTextClear = true
                 ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
-                isSearchPresented = true
+                if !isSearchPresented {
+                    isSearchPresented = true
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    keepSearchAfterTextClear = false
+                }
             }
         }
         .onChange(of: isSearchPresented) { _, presented in
             if presented {
+                if isReturningToBrowse { return }
                 // Results List mounting shifts contentOffset — ignore that.
                 ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
                 if isBrowseMode {
@@ -195,8 +216,13 @@ struct SearchView: View {
                 }
                 return
             }
-            // Cancel / far-right ✕ → genre browse landing.
-            // Mini field clear keeps isSearchPresented true and does not hit this.
+            // Mini ✕ race: text clear also collapsed presented — stay put.
+            if keepSearchAfterTextClear, !isBrowseMode, !isReturningToBrowse {
+                ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
+                isSearchPresented = true
+                return
+            }
+            // Cancel / far-right ✕ (also from empty Recently Searched) → browse.
             if !isBrowseMode {
                 returnToBrowse()
             }
@@ -285,8 +311,14 @@ struct SearchView: View {
     }
 
     private func returnToBrowse() {
+        guard !isReturningToBrowse else { return }
         guard !isBrowseMode || isSearchPresented || !query.isEmpty else { return }
         debounceTask?.cancel()
+        keepSearchAfterTextClear = false
+        isReturningToBrowse = true
+        // Drop presented first so the mini-✕ re-present path can’t bounce us
+        // back into text-search while browse is fading in.
+        isSearchPresented = false
         // Crossfade to genres (already painted underneath). Reset list state
         // without a second source crossfade under the cover.
         setBrowseMode(true)
@@ -307,7 +339,10 @@ struct SearchView: View {
             source = .library
             resultFilter = .all
         }
-        isSearchPresented = false
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            isReturningToBrowse = false
+        }
     }
 
     private func setBrowseMode(_ browse: Bool) {
@@ -1667,6 +1702,82 @@ private struct AnyShape: Shape {
         builder = { shape.path(in: $0) }
     }
     func path(in rect: CGRect) -> Path { builder(rect) }
+}
+
+/// Hooks the system search Cancel / far-right ✕ so empty Recently Searched
+/// (keyboard already down) still returns to Browse Genres when SwiftUI’s
+/// `isPresented` binding doesn’t flip.
+private struct SearchCancelBridge: UIViewRepresentable {
+    var onCancel: () -> Void
+
+    final class Coordinator {
+        var onCancel: () -> Void
+        weak var hookedButton: UIControl?
+        var hookedAction: UIAction?
+
+        init(onCancel: @escaping () -> Void) {
+            self.onCancel = onCancel
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCancel: onCancel)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onCancel = onCancel
+        DispatchQueue.main.async {
+            Self.attachCancelHook(from: uiView, coordinator: context.coordinator)
+        }
+    }
+
+    private static func attachCancelHook(from seed: UIView, coordinator: Coordinator) {
+        guard let searchBar = findSearchBar(from: seed) else { return }
+        // Only the system Cancel control — never the in-field clear (mini ✕).
+        guard let button = searchBar.value(forKey: "cancelButton") as? UIControl else { return }
+        if coordinator.hookedButton === button, coordinator.hookedAction != nil {
+            return
+        }
+        if let old = coordinator.hookedAction, let oldButton = coordinator.hookedButton {
+            oldButton.removeAction(old, for: .touchUpInside)
+        }
+        let action = UIAction { [weak coordinator] _ in
+            coordinator?.onCancel()
+        }
+        button.addAction(action, for: .touchUpInside)
+        coordinator.hookedButton = button
+        coordinator.hookedAction = action
+    }
+
+    private static func findSearchBar(from seed: UIView) -> UISearchBar? {
+        var responder: UIView? = seed
+        var root: UIView?
+        while let current = responder {
+            if let nav = current.next as? UINavigationController {
+                root = nav.view
+                break
+            }
+            if let vc = current.next as? UIViewController {
+                root = vc.navigationController?.view ?? vc.view
+                if root != nil { break }
+            }
+            responder = current.superview
+        }
+        guard let root else { return nil }
+        var stack: [UIView] = [root]
+        while let view = stack.popLast() {
+            if let bar = view as? UISearchBar { return bar }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
 }
 
 /// Forces the system `.searchable` field opaque so genre tiles can’t show through.
