@@ -121,7 +121,11 @@ struct SearchBrowseLanding: View {
         // Don’t auto-dismiss — parent SearchView owns keyboard focus.
         .scrollDismissesKeyboard(.never)
         .navigationDestination(item: $selectedGenre) { genre in
-            GenreDetailView(genre: genre)
+            GenreDetailView(
+                genre: genre,
+                wash: genreColors[genre.id] ?? SearchBrowsePalette.wash(for: genre.id),
+                artworkURL: genreArt[genre.id]
+            )
         }
         .task(id: serverKey) {
             seedFromCacheIfNeeded()
@@ -325,10 +329,14 @@ struct SearchBrowseLanding: View {
 
 /// Genre card — Aura / Spotify browse energy: bold title locked to the top-left,
 /// tinted album art washed into a saturated field (never a bare flat chip).
-private struct SearchGenreTile: View {
+/// Shared with `GenreDetailView` so the open page matches the tile.
+struct SearchGenreTile: View {
     let title: String
     let artworkURL: URL?
     let color: Color
+    var height: CGFloat = 112
+    var cornerRadius: CGFloat = 12
+    var titleSize: CGFloat = 20
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -363,21 +371,21 @@ private struct SearchGenreTile: View {
                 .allowsHitTesting(false)
 
             Text(title)
-                .font(.system(size: 20, weight: .heavy))
+                .font(.system(size: titleSize, weight: .heavy))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.leading)
                 .lineLimit(2)
                 .minimumScaleFactor(0.75)
                 .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                .padding(14)
+                .padding(height > 160 ? 18 : 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 112)
+        .frame(height: height)
         .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
     }

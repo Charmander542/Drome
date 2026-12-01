@@ -2274,7 +2274,9 @@ struct GenreBrowserView: View {
             } else {
                 List(genreGroups) { genre in
                     NavigationLink {
-                        GenreDetailView(genre: genre)
+                        GenreDetailView(
+                            genre: genre,
+                            wash: SearchBrowsePalette.wash(for: genre.id))
                     } label: {
                         HStack {
                             Text(genre.displayName).font(DromeTheme.rowTitle)

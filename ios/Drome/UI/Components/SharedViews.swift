@@ -570,6 +570,8 @@ struct LibraryPlayShuffleRow: View {
     var playTitle: String = "Play"
     var playSystemImage: String = "play.fill"
     var showsShuffle: Bool = true
+    /// Fully rounded ends (Aura genre / Rock page).
+    var usesCapsule: Bool = false
     var onPlay: () -> Void
     var onShuffle: () -> Void
 
@@ -582,9 +584,8 @@ struct LibraryPlayShuffleRow: View {
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
-                    .background(DromeTheme.accent, in: RoundedRectangle(
-                        cornerRadius: DromeTheme.Radius.md, style: .continuous))
                     .foregroundStyle(.white)
+                    .background { pillBackground(DromeTheme.accent) }
             }
             .buttonStyle(.plain)
             .disabled(!canPlay)
@@ -603,14 +604,21 @@ struct LibraryPlayShuffleRow: View {
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
-                    .background(
-                        Color.white.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                     .foregroundStyle(.white)
+                    .background { pillBackground(Color.white.opacity(0.12)) }
                 }
                 .buttonStyle(.plain)
                 .disabled(!canPlay)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func pillBackground(_ fill: Color) -> some View {
+        if usesCapsule {
+            Capsule(style: .continuous).fill(fill)
+        } else {
+            RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous).fill(fill)
         }
     }
 }

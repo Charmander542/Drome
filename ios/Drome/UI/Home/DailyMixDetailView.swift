@@ -68,6 +68,7 @@ struct DailyMixDetailView: View {
                     playTitle: isNonstop ? "Start" : "Play",
                     playSystemImage: isNonstop ? "infinity" : "play.fill",
                     showsShuffle: !isNonstop,
+                    usesCapsule: true,
                     onPlay: { play(mix, shuffled: false) },
                     onShuffle: { play(mix, shuffled: true) }
                 )
@@ -75,26 +76,33 @@ struct DailyMixDetailView: View {
                 .listRowInsets(DromeTheme.DetailInsets.actions)
                 .dromeHideListSeparators()
 
+                // Save lives on Daily Mix / MFY pages (not genre) — centered capsule.
                 if !isNonstop {
                     Button {
                         Task { await saveAsPlaylist(mix) }
                     } label: {
-                        HStack {
-                            Text(saved ? "Saved to Playlists" : "Save as Playlist")
-                            Spacer()
+                        HStack(spacing: 8) {
                             if isSaving {
                                 ProgressView()
                             } else if saved {
                                 Image(systemName: "checkmark")
-                                    .foregroundStyle(DromeTheme.muted)
+                            } else {
+                                Image(systemName: "plus")
                             }
+                            Text(saved ? "Saved to Playlists" : "Save as Playlist")
                         }
-                        .font(DromeTheme.rowTitle)
-                        .foregroundStyle(saved ? DromeTheme.muted : DromeTheme.accent)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(saved ? DromeTheme.muted : .white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(
+                            saved ? Color.white.opacity(0.08) : DromeTheme.accent.opacity(0.85),
+                            in: Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(allSongs.isEmpty || isSaving || saved)
-                    .listRowBackground(DromeTheme.elevated)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(DromeTheme.DetailInsets.actions)
                     .dromeHideListSeparators()
                 }
 

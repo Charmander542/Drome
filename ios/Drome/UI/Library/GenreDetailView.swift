@@ -1,9 +1,16 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// Genre playlist page — Aura Mix / Radio chrome: editorial genre cover, Play / Shuffle,
-/// Save as Playlist, Instant Mix (radio), then songs and albums.
+/// Genre playlist page — same wash + rotated cover as the Search browse card,
+/// centered capsule Play / Shuffle (Aura Rock rhythm), then songs and albums.
 struct GenreDetailView: View {
     let genre: NormalizedGenre
+    /// Browse-card wash so detail matches the tile that opened it.
+    var wash: Color? = nil
+    /// Same cover URL used on the Search browse tile.
+    var artworkURL: URL? = nil
 
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var player: PlayerEngine
@@ -13,25 +20,18 @@ struct GenreDetailView: View {
     @State private var songs: [Song] = []
     @State private var error: String?
     @State private var isLoading = true
-    @State private var isSaving = false
-    @State private var saved = false
-    @State private var statusMessage: String?
-    @State private var mixBusy = false
+    @State private var resolvedArtURL: URL?
     @State private var visibleSongCount = ProgressiveSongReveal.initial
 
-    /// Synthetic mix so `EditorialMixCover` uses the genre Archivo / duotone template.
-    private var coverMix: DailyMix {
-        DailyMix(
-            id: "mfy.genre.\(genre.displayName)",
-            index: 0,
-            title: genre.displayName,
-            subtitle: String(localized: "Genre"),
-            colors: [],
-            coverArtIds: albums.prefix(4).compactMap { $0.coverArt ?? $0.id },
-            songs: songs)
+    private var canPlay: Bool { !songs.isEmpty && !isLoading }
+
+    private var cardWash: Color {
+        wash ?? SearchBrowsePalette.wash(for: genre.id)
     }
 
-    private var canPlay: Bool { !songs.isEmpty && !isLoading }
+    private var coverURL: URL? {
+        artworkURL ?? resolvedArtURL
+    }
 
     var body: some View {
         Group {
@@ -43,7 +43,6 @@ struct GenreDetailView: View {
                 content
             }
         }
-        // Title lives on the editorial cover — keep the nav bar clear like Aura mixes.
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -64,6 +63,7 @@ struct GenreDetailView: View {
                 LibraryPlayShuffleRow(
                     canPlay: canPlay,
                     songsReady: !isLoading || !songs.isEmpty,
+                    usesCapsule: true,
                     onPlay: {
                         player.play(
                             songs, startAt: 0,
@@ -78,54 +78,6 @@ struct GenreDetailView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(DromeTheme.DetailInsets.actions)
                 .dromeHideListSeparators()
-
-                // Aura radio / mix secondary actions under Play · Shuffle.
-                HStack(spacing: 12) {
-                    Button {
-                        Task { await saveAsPlaylist() }
-                    } label: {
-                        HStack {
-                            Text(saved ? "Saved to Playlists" : "Save as Playlist")
-                            Spacer()
-                            if isSaving {
-                                ProgressView()
-                            } else if saved {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(DromeTheme.muted)
-                            }
-                        }
-                        .font(DromeTheme.rowTitle)
-                        .foregroundStyle(saved ? DromeTheme.muted : DromeTheme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(songs.isEmpty || isSaving || saved)
-
-                    Button {
-                        Task { await startGenreRadio() }
-                    } label: {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .font(.title3)
-                            .foregroundStyle(.white)
-                            .frame(width: 50, height: 40)
-                            .background(
-                                DromeTheme.elevated2,
-                                in: RoundedRectangle(
-                                    cornerRadius: DromeTheme.Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!canPlay || mixBusy)
-                    .accessibilityLabel(mixBusy ? "Starting radio" : "Start genre radio")
-                }
-                .listRowBackground(DromeTheme.elevated)
-                .dromeHideListSeparators()
-
-                if let statusMessage {
-                    Text(statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(DromeTheme.muted)
-                        .listRowBackground(Color.clear)
-                        .dromeHideListSeparators()
-                }
             }
             .listSectionSeparator(.hidden)
 
@@ -196,73 +148,34 @@ struct GenreDetailView: View {
 
     private var header: some View {
         VStack(spacing: DromeTheme.Space.rail) {
-            EditorialMixCover(
-                mix: coverMix,
-                size: 200,
+            SearchGenreTile(
+                title: genre.displayName,
+                artworkURL: coverURL,
+                color: cardWash,
+                height: 220,
                 cornerRadius: DromeTheme.Radius.md,
-                artworkURL: { session.artworkURL(id: $0, size: 800) })
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+                titleSize: 28
+            )
+            .frame(width: 220)
+            .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
 
-            // Cover already prints the genre name — keep a light kicker only.
-            Text(String(localized: "Genre"))
-                .font(.subheadline)
-                .foregroundStyle(DromeTheme.muted)
+            if !songs.isEmpty {
+                Text("\(songs.count) songs")
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
     }
 
-    @ViewBuilder
     private var pageCanvas: some View {
-        let spec = MixCoverSpec(coverMix, artworkURL: { session.artworkURL(id: $0, size: 300) })
-        if let art = MixCoverArt.cached(spec) {
-            TintedCanvas(tint: PageTint.tone(spec.accent(art)), height: 440)
-        } else if let palette = GeneratedCoverView.previewPalette(
-            for: .genre(genre.displayName)).first {
-            TintedCanvas(tint: PageTint.tone(UIColor(palette)), height: 440)
-        } else {
-            TintedCanvas(tint: nil)
-        }
-    }
-
-    private func startGenreRadio() async {
-        guard !mixBusy, let seed = songs.first else { return }
-        mixBusy = true
-        defer { mixBusy = false }
-        let mixed = await InstantMix.songs(from: seed, client: session.client)
-        guard !mixed.isEmpty else { return }
-        player.play(
-            mixed, startAt: 0,
-            context: PlaybackContext(
-                label: "Radio · \(genre.displayName)", kind: .mix))
-        NowPlayingPresenter.open()
-    }
-
-    private func saveAsPlaylist() async {
-        guard !isSaving, !songs.isEmpty else { return }
-        isSaving = true
-        defer { isSaving = false }
-        let name = genre.displayName
-        let ids = songs.map(\.id)
-        do {
-            let existing = try await session.client.playlists()
-            if let match = existing.first(where: { $0.name == name }) {
-                try await session.client.replacePlaylist(id: match.id, name: name, songIds: ids)
-            } else {
-                _ = try await session.client.createPlaylist(name: name, songIds: ids)
-            }
-            saved = true
-            statusMessage = "Saved “\(name)” to your playlists"
-        } catch {
-            statusMessage = error.localizedDescription
-        }
+        TintedCanvas(tint: PageTint.tone(UIColor(cardWash)), height: 440)
     }
 
     private func load() async {
         isLoading = true
         error = nil
-        saved = false
-        statusMessage = nil
         defer { isLoading = false }
 
         let tags = Array((genre.rawTags.isEmpty ? [genre.displayName] : genre.rawTags).prefix(8))
@@ -304,6 +217,11 @@ struct GenreDetailView: View {
                     visibleSongCount = ProgressiveSongReveal.clampInitial(total: nextSongs.count)
                     if !nextSongs.isEmpty || !nextAlbums.isEmpty {
                         isLoading = false
+                    }
+                    // Match Search browse when we weren't handed a tile URL.
+                    if artworkURL == nil, resolvedArtURL == nil,
+                       let coverId = nextAlbums.first.flatMap({ $0.coverArt ?? $0.id }) {
+                        resolvedArtURL = session.artworkURL(id: coverId, size: 600)
                     }
                 }
             }
