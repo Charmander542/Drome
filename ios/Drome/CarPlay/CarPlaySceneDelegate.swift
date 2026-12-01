@@ -683,7 +683,7 @@ final class CarPlaySceneDelegate: UIResponder,
                         }
                     }
                     items.append(radio)
-                case "Made for you":
+                case "Daily Mixes":
                     let tiles = Array(mixes.prefix(tileCap))
                     items.append(contentsOf: coverGridRows(
                         titles: tiles.map(\.title),
@@ -972,7 +972,7 @@ final class CarPlaySceneDelegate: UIResponder,
             return item
         }
         let list = CPListTemplate(
-            title: "Made for you",
+            title: "Daily Mixes",
             sections: clampSections([CPListSection(items: items)]))
         pushTemplate(list, kind: .browse)
     }
