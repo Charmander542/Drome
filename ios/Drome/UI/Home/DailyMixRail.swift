@@ -2,8 +2,8 @@ import SwiftUI
 
 struct DailyMixRail: View {
     let mixes: [DailyMix]
-    var title: String = "Daily Mixes"
-    var subtitle: String = "From your listening — refreshed on this phone."
+    var title: String = "Made for you"
+    var subtitle: String = "Time of day and Daily Mixes from your listening."
     var isLoading: Bool = false
     var loadError: String? = nil
     var onRetry: (() -> Void)? = nil

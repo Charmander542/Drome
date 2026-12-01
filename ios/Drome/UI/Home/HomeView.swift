@@ -40,18 +40,17 @@ struct HomeView: View {
 
                     VibeTuner()
 
-                    // On-device Daily Mixes (Navidrome + listening).
+                    // Made for you: time of day + Daily Mix packs (+ New Picks with wishlist).
                     DailyMixRail(
                         mixes: dailyMixes,
-                        title: "Daily Mixes",
-                        subtitle: "From your listening — refreshed on this phone.",
+                        title: "Made for you",
+                        subtitle: hasCompanion
+                            ? "Time of day, Daily Mixes, and New Picks from your wishlist."
+                            : "Time of day and Daily Mixes from your listening.",
                         isLoading: mixesLoading,
                         loadError: mixesError,
                         onRetry: { Task { await loadMixes(force: true) } }
                     )
-                    if hasCompanion {
-                        DiscoverPlaylistRail()
-                    }
 
                     if !recentEntries.isEmpty {
                         HorizontalRecentRail(
@@ -281,12 +280,12 @@ struct HomeView: View {
         if dailyMixes.isEmpty {
             let local = MadeForYouStore.cached(userKey: userKey)
             let disk = HomeRailCache.mixes(userKey: userKey)
-            // Prefer numbered Daily Mixes; skip legacy vibe/genre/daypart cards.
+            // Prefer current shelf ids; skip legacy vibe/genre/Nonstop cards.
             let usable: ([DailyMix]) -> [DailyMix] = { mixes in
                 mixes.filter {
                     $0.id.hasPrefix("daily-")
-                        || $0.id == "mfy.nonstop"
-                        || $0.id == "mfy.discovery"
+                        || $0.id.hasPrefix("mfy.daypart.")
+                        || $0.id == "mfy.newpicks"
                 }
             }
             let seedLocal = usable(local)
@@ -308,7 +307,9 @@ struct HomeView: View {
         defer { mixesLoading = false }
 
         if !force, !dailyMixes.isEmpty,
-           dailyMixes.contains(where: { $0.id.hasPrefix("daily-") }),
+           dailyMixes.contains(where: {
+               $0.id.hasPrefix("daily-") || $0.id.hasPrefix("mfy.daypart.")
+           }),
            let savedAt = HomeRailCache.mixes(userKey: userKey)?.savedAt,
            HomeRailCache.isFresh(savedAt) {
             return
@@ -334,7 +335,7 @@ struct HomeView: View {
         guard dailyMixes.isEmpty else { return }
         mixesError = MadeForYouPreferences.anyShelfEnabled
             ? "No mixes yet"
-            : "Turn on mixes in Settings → Daily Mixes"
+            : "Turn on mixes in Settings → Made for you"
     }
 
     private func warmMixCovers(_ mixes: [DailyMix]) {

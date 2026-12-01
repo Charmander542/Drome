@@ -72,7 +72,7 @@ struct MadeForYouCoverView: View {
         if id.hasPrefix("mfy.genre.") {
             return .genre(String(id.dropFirst("mfy.genre.".count)))
         }
-        if id == "mfy.discovery" {
+        if id == "mfy.newpicks" || id == "mfy.discovery" {
             return .discovery
         }
         if id == "mfy.nonstop" {
@@ -89,7 +89,7 @@ struct MadeForYouCoverView: View {
         case .vibe(let raw):
             return MoodVibe(rawValue: raw)?.title ?? raw.capitalized
         case .genre(let name): return name.capitalized
-        case .discovery: return "Fresh Finds"
+        case .discovery: return "New Picks"
         case .nonstop: return "Nonstop"
         case .retrospective(let period): return period
         case .generic(let title): return title
@@ -101,7 +101,7 @@ struct MadeForYouCoverView: View {
         case .daypart: return "Now"
         case .vibe: return "Vibe"
         case .genre: return "Genre"
-        case .discovery: return "Discover"
+        case .discovery: return "New"
         case .nonstop: return "Station"
         case .retrospective: return "Listening"
         case .generic: return "Mix"

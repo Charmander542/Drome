@@ -23,7 +23,7 @@ struct TVHomeView: View {
                 }
 
                 if !dailyMixes.isEmpty {
-                    TVRail(title: "Daily Mixes", items: dailyMixes) { mix in
+                    TVRail(title: "Made for you", items: dailyMixes) { mix in
                         TVPosterButton(
                             title: mix.title,
                             subtitle: mix.subtitle,

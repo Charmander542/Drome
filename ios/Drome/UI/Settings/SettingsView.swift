@@ -184,10 +184,10 @@ struct SettingsView: View {
                 route: .streaming,
                 accessibilityId: "drome.settings.tile.downloads")
             settingsLink(
-                title: "Daily Mixes",
+                title: "Made for you",
                 systemImage: "sparkles",
                 route: .madeForYou,
-                subtitle: "Numbered mixes from your listening",
+                subtitle: "Time of day, Daily Mixes, New Picks",
                 accessibilityId: "drome.settings.made-for-you")
             settingsLink(
                 title: "Appearance",

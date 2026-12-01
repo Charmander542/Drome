@@ -368,7 +368,7 @@ enum CarPlayListPolicy: Sendable {
         var madeForYou: [ItemSpec] = []
         if !input.mixTitles.isEmpty {
             madeForYou.append(ItemSpec(
-                title: "Daily Mixes", hasImage: true,
+                title: "Made for you", hasImage: true,
                 imageRowTitles: Array(input.mixTitles.prefix(shelfCap)),
                 role: .imageRow))
         }

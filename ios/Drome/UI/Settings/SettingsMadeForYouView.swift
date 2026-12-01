@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// Settings ▸ Daily Mixes — on-device Home shelf, length, and left-out genres.
+/// Settings ▸ Made for you — time-of-day + Daily Mix packs, length, left-out genres.
 struct SettingsMadeForYouView: View {
     @EnvironmentObject private var session: AppSession
 
+    @State private var daypart = MadeForYouPreferences.daypartEnabled
     @State private var dailyMixes = MadeForYouPreferences.dailyMixesEnabled
-    @State private var discovery = MadeForYouPreferences.discoveryEnabled
-    @State private var nonstop = MadeForYouPreferences.nonstopEnabled
     @State private var length = MadeForYouPreferences.length
     @State private var excluded: [String] = []
     @State private var allGenres: [String] = []
@@ -16,25 +15,20 @@ struct SettingsMadeForYouView: View {
     var body: some View {
         List {
             Section {
-                Toggle("Daily Mixes", isOn: $dailyMixes)
+                Toggle("Time of day", isOn: $daypart)
+                    .tint(DromeTheme.accent)
+                    .onChange(of: daypart) { _, on in
+                        MadeForYouPreferences.daypartEnabled = on
+                    }
+                Toggle("Daily Mix packs", isOn: $dailyMixes)
                     .tint(DromeTheme.accent)
                     .onChange(of: dailyMixes) { _, on in
                         MadeForYouPreferences.dailyMixesEnabled = on
                     }
-                Toggle("Nonstop", isOn: $nonstop)
-                    .tint(DromeTheme.accent)
-                    .onChange(of: nonstop) { _, on in
-                        MadeForYouPreferences.nonstopEnabled = on
-                    }
-                Toggle("Fresh finds", isOn: $discovery)
-                    .tint(DromeTheme.accent)
-                    .onChange(of: discovery) { _, on in
-                        MadeForYouPreferences.discoveryEnabled = on
-                    }
             } header: {
                 Text("Mixes")
             } footer: {
-                Text("Daily Mixes group artists you play into numbered mixes. Vibes stay on the Home Vibe Tuner — not in this rail.")
+                Text("Morning through late night follow the clock. Daily Mixes group artists you play. New Picks shows up automatically when the wishlist companion is connected.")
             }
             .listRowBackground(DromeTheme.elevated)
 
@@ -68,7 +62,7 @@ struct SettingsMadeForYouView: View {
             } header: {
                 Text("Left out")
             } footer: {
-                Text("Songs tagged with these genres never land on a Daily Mix card.")
+                Text("Songs tagged with these genres never land on a Made for you card.")
             }
             .listRowBackground(DromeTheme.elevated)
 
@@ -105,7 +99,7 @@ struct SettingsMadeForYouView: View {
             .listRowBackground(DromeTheme.elevated)
         }
         .settingsListPage()
-        .navigationTitle("Daily Mixes")
+        .navigationTitle("Made for you")
         .task { await loadGenres() }
         .onAppear {
             hydrate()
@@ -119,17 +113,15 @@ struct SettingsMadeForYouView: View {
     }
 
     private func hydrate() {
+        daypart = MadeForYouPreferences.daypartEnabled
         dailyMixes = MadeForYouPreferences.dailyMixesEnabled
-        discovery = MadeForYouPreferences.discoveryEnabled
-        nonstop = MadeForYouPreferences.nonstopEnabled
         length = MadeForYouPreferences.length
         excluded = MadeForYouPreferences.excludedGenres.sorted()
     }
 
     private func persist() {
+        MadeForYouPreferences.daypartEnabled = daypart
         MadeForYouPreferences.dailyMixesEnabled = dailyMixes
-        MadeForYouPreferences.discoveryEnabled = discovery
-        MadeForYouPreferences.nonstopEnabled = nonstop
         MadeForYouPreferences.length = length
         MadeForYouPreferences.excludedGenres = Set(excluded.map { $0.lowercased() })
     }
