@@ -22,6 +22,8 @@ struct GenreDetailView: View {
     @State private var isLoading = true
     @State private var resolvedArtURL: URL?
     @State private var visibleSongCount = ProgressiveSongReveal.initial
+    /// Nav title appears once the banner title has scrolled under the bar.
+    @State private var showNavTitle = false
 
     private var canPlay: Bool { !songs.isEmpty && !isLoading }
 
@@ -47,6 +49,15 @@ struct GenreDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(genre.displayName)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .opacity(showNavTitle ? 1 : 0)
+                    .accessibilityHidden(!showNavTitle)
+            }
+        }
         .task(id: genre.id) { await load() }
     }
 
@@ -143,20 +154,29 @@ struct GenreDetailView: View {
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
         .background(pageCanvas)
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            geo.contentOffset.y > geo.contentInsets.top + 160
+        } action: { _, shouldShow in
+            guard showNavTitle != shouldShow else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                showNavTitle = shouldShow
+            }
+        }
         .accessibilityIdentifier("drome.genre.screen")
     }
 
     private var header: some View {
         VStack(spacing: DromeTheme.Space.rail) {
+            // Match playlist hero footprint (200×200).
             SearchGenreTile(
                 title: genre.displayName,
                 artworkURL: coverURL,
                 color: cardWash,
-                height: 220,
+                height: 200,
                 cornerRadius: DromeTheme.Radius.md,
-                titleSize: 28
+                titleSize: 26
             )
-            .frame(width: 220)
+            .frame(width: 200)
             .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
 
             if !songs.isEmpty {

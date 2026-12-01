@@ -39,6 +39,8 @@ struct PlaylistDetailView: View {
     @State private var suggestionsError: String?
     @State private var addingSuggestionIDs: Set<String> = []
     @State private var suggestionRefreshToken = 0
+    /// Nav title appears once the large header name has scrolled under the bar.
+    @State private var showNavTitle = false
 
     private var isSystem: Bool {
         guard let playlist else {
@@ -217,6 +219,8 @@ struct PlaylistDetailView: View {
                 Text(playlist?.name ?? placeholder?.name ?? "Playlist")
                     .font(.headline)
                     .lineLimit(1)
+                    .opacity(showNavTitle ? 1 : 0)
+                    .accessibilityHidden(!showNavTitle)
             }
         }
         if isEditing {
@@ -361,6 +365,16 @@ struct PlaylistDetailView: View {
                     size: 800),
                 cacheKey: playlist.coverArt ?? playlist.id)
         )
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            // Reveal after the large title under the 200pt cover scrolls away.
+            geo.contentOffset.y > geo.contentInsets.top + 220
+        } action: { _, shouldShow in
+            guard !prefersInlineTitle else { return }
+            guard showNavTitle != shouldShow else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                showNavTitle = shouldShow
+            }
+        }
         .accessibilityIdentifier("drome.playlist.screen")
         .environment(
             \.editMode,
