@@ -16,6 +16,10 @@ struct HorizontalRecentRail: View {
 
     @State private var spinningVibe: MoodVibe?
 
+    /// Cover (150) + title + subtitle under — keeps Continue rail height stable
+    /// when a Daily Mix card has no caption lines.
+    private static let cardHeight: CGFloat = 204
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HomeSectionHeader(title: title, showsChevron: false)
@@ -23,7 +27,9 @@ struct HorizontalRecentRail: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(entries) { entry in
                         card(for: entry)
-                            .frame(width: 150, alignment: .topLeading)
+                            // Fixed caption footprint so cover-only mixes (Daily Mix)
+                            // don't shrink the rail height and squash playlist cards.
+                            .frame(width: 150, height: Self.cardHeight, alignment: .topLeading)
                     }
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
