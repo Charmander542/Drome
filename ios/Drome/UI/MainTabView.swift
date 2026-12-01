@@ -52,32 +52,43 @@ struct MainTabView: View {
                     disconnectedBanner
                 }
 
-                // Tab content fills remaining space ABOVE the chrome. Custom switch
-                // (not TabView) so iOS liquid-glass UITabBar never appears above the
-                // mini player. Sibling chrome — not safeAreaInset — keeps Lists clear.
-                Group {
-                    if connectivity.isOnline {
-                        tabContent
-                            .tint(accentStore.color)
-                    } else {
-                        SongNavigationStack {
-                            DownloadsView(isOfflineMode: true)
+                // Tab content fills the space above the solid tab bar. The mini
+                // player overlays that field on a clear backdrop so the pill
+                // floats instead of sitting in a black slab. Custom switch (not
+                // TabView) keeps iOS liquid-glass UITabBar from appearing.
+                ZStack(alignment: .bottom) {
+                    Group {
+                        if connectivity.isOnline {
+                            tabContent
+                                .tint(accentStore.color)
+                        } else {
+                            SongNavigationStack {
+                                DownloadsView(isOfflineMode: true)
+                            }
+                            .dromeMiniPlayerClearance()
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    floatingMiniPlayer
+                        .opacity(keyboardVisible ? 0 : 1)
+                        .allowsHitTesting(!keyboardVisible)
+                        .accessibilityHidden(keyboardVisible)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Keep mini + tabs mounted (avoids remount jumps on Search mode
-                // switches). Collapse to height 0 for the keyboard; use nil height
-                // when expanded so intrinsic size wins (never maxHeight: .infinity).
-                // Only clip while collapsed — clipping the expanded chrome shears off
-                // the tab bar's bottom safe-area fill and leaves a black home-indicator strip.
-                bottomChrome
-                    .opacity(keyboardVisible ? 0 : 1)
-                    .frame(height: keyboardVisible ? 0 : nil, alignment: .top)
-                    .modifier(ClipWhenCollapsed(collapsed: keyboardVisible))
-                    .allowsHitTesting(!keyboardVisible)
-                    .accessibilityHidden(keyboardVisible)
+                // Tab bar stays a sibling so it reserves layout height. Collapse
+                // to height 0 for the keyboard; use nil height when expanded so
+                // intrinsic size wins. Only clip while collapsed — clipping the
+                // expanded bar shears off the home-indicator fill.
+                if connectivity.isOnline {
+                    solidTabBar
+                        .opacity(keyboardVisible ? 0 : 1)
+                        .frame(height: keyboardVisible ? 0 : nil, alignment: .top)
+                        .modifier(ClipWhenCollapsed(collapsed: keyboardVisible))
+                        .allowsHitTesting(!keyboardVisible)
+                        .accessibilityHidden(keyboardVisible)
+                }
             }
             // Hide Home / tabs from the accessibility tree while NP is up.
             .accessibilityHidden(isNowPlayingPresented)
@@ -176,6 +187,12 @@ struct MainTabView: View {
             uiTestChromeSwitchers
         }
         .environment(router)
+        .environment(
+            \.miniPlayerClearance,
+            (!keyboardVisible && activeMiniPlayer != .none)
+                ? MiniPlayerMetrics.clearanceHeight
+                : 0
+        )
     }
 
     /// Invisible controls so XCUITest can flip music ↔ podcast mini chrome.
@@ -215,6 +232,7 @@ struct MainTabView: View {
             SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.home.rawValue]) {
                 HomeView()
             }
+            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .home ? 1 : 0)
             .allowsHitTesting(selectedTab == .home)
 
@@ -223,12 +241,14 @@ struct MainTabView: View {
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)
             }
+            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .search ? 1 : 0)
             .allowsHitTesting(selectedTab == .search)
 
             SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.library.rawValue]) {
                 LibraryView()
             }
+            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .library ? 1 : 0)
             .allowsHitTesting(selectedTab == .library)
 
@@ -237,42 +257,37 @@ struct MainTabView: View {
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)
             }
+            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .podcasts ? 1 : 0)
             .allowsHitTesting(selectedTab == .podcasts)
         }
     }
 
-    /// Mini player floats on a clear field; only the tab bar uses solid elevated.
+    /// Pill-only chrome over tab content; tab bar is laid out separately below.
     @ViewBuilder
-    private var bottomChrome: some View {
-        VStack(spacing: 0) {
-            switch activeMiniPlayer {
-            case .music:
-                MiniPlayerBar {
-                    withAnimation(.easeOut(duration: 0.32)) {
-                        showPodcastNowPlaying = false
-                        showNowPlaying = true
-                    }
+    private var floatingMiniPlayer: some View {
+        switch activeMiniPlayer {
+        case .music:
+            MiniPlayerBar {
+                withAnimation(.easeOut(duration: 0.32)) {
+                    showPodcastNowPlaying = false
+                    showNowPlaying = true
                 }
-                .accessibilityIdentifier("music-mini-player")
-                .animation(.spring(response: 0.35, dampingFraction: 0.85), value: player.current?.id)
-            case .podcast:
-                PodcastMiniPlayerBar {
-                    withAnimation(.easeOut(duration: 0.32)) {
-                        showNowPlaying = false
-                        showPodcastNowPlaying = true
-                    }
+            }
+            .accessibilityIdentifier("music-mini-player")
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: player.current?.id)
+        case .podcast:
+            PodcastMiniPlayerBar {
+                withAnimation(.easeOut(duration: 0.32)) {
+                    showNowPlaying = false
+                    showPodcastNowPlaying = true
                 }
-                .accessibilityIdentifier("podcast-mini-player")
-                .animation(.spring(response: 0.35, dampingFraction: 0.85),
-                           value: podcastPlayer.currentEpisode?.id)
-            case .none:
-                EmptyView()
             }
-
-            if connectivity.isOnline {
-                solidTabBar
-            }
+            .accessibilityIdentifier("podcast-mini-player")
+            .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                       value: podcastPlayer.currentEpisode?.id)
+        case .none:
+            EmptyView()
         }
     }
 

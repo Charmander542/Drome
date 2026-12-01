@@ -155,6 +155,8 @@ private struct PodcastMiniPlayerChrome: View {
         .padding(.horizontal, 8)
         .padding(.top, 6)
         .padding(.bottom, 2)
+        // Outer gaps stay clear so tab content shows through around the pill.
+        .background(Color.clear)
         .id(episode.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("podcast-mini-player")

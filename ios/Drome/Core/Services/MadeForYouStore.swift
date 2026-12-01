@@ -197,12 +197,15 @@ enum MadeForYouStore {
         let daySeed = shelfSeed(userKey: userKey)
         let served = servedIDs(userKey: userKey)
         var used = Set<String>()
+        /// Cover art ids already claimed by earlier Made for you cards on this shelf.
+        var usedCovers = Set<String>()
         var built: [DailyMix] = []
 
         func append(id: String, index: Int, title: String, subtitle: String,
                     colors: [String], songs: [Song], minimum: Int = minSongs) -> Bool {
             guard songs.count >= minimum, built.count < maxCards else { return false }
-            let covers = coverIDs(from: songs)
+            let covers = coverIDs(from: songs, excluding: usedCovers)
+            usedCovers.formUnion(covers)
             built.append(DailyMix(
                 id: id,
                 index: index,
@@ -343,13 +346,18 @@ enum MadeForYouStore {
             used: reserved,
             served: [])
         guard songs.count >= minSongs else { return mixes }
+        let takenCovers = Set(
+            mixes
+                .filter { !$0.id.hasPrefix("mfy.daypart.") }
+                .flatMap(\.coverArtIds)
+        )
         let card = DailyMix(
             id: "mfy.daypart.\(daypart.rawValue)",
             index: 0,
             title: daypart.title,
             subtitle: daypart.subtitle,
             colors: daypart.colors,
-            coverArtIds: coverIDs(from: songs),
+            coverArtIds: coverIDs(from: songs, excluding: takenCovers),
             songs: songs)
         var next = mixes.filter { !$0.id.hasPrefix("mfy.daypart.") }
         next.insert(card, at: 0)
@@ -363,6 +371,7 @@ enum MadeForYouStore {
         let songs = await buildNewPicks(session: session, length: min(MadeForYouPreferences.length, 30))
         guard songs.count >= minNewPicks else { return mixes }
         let packCount = mixes.filter { $0.id.hasPrefix("daily-") }.count
+        let takenCovers = Set(mixes.flatMap(\.coverArtIds))
         var next = mixes
         next.append(DailyMix(
             id: "mfy.newpicks",
@@ -370,7 +379,7 @@ enum MadeForYouStore {
             title: "New Picks",
             subtitle: "Fresh for you — preview, then add if you want it",
             colors: ["#2A9D8F", "#1D3557"],
-            coverArtIds: coverIDs(from: songs),
+            coverArtIds: coverIDs(from: songs, excluding: takenCovers),
             songs: songs))
         return next
     }
@@ -684,14 +693,28 @@ enum MadeForYouStore {
         return !parts.contains(where: excluded.contains)
     }
 
-    private static func coverIDs(from songs: [Song], limit: Int = 4) -> [String] {
+    private static func coverIDs(
+        from songs: [Song],
+        limit: Int = 4,
+        excluding usedCovers: Set<String> = []
+    ) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
+        // Prefer covers not already on another Made for you card this rebuild.
         for song in songs {
             let id = song.coverArt ?? song.albumId ?? song.id
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            guard !id.isEmpty, !usedCovers.contains(id), seen.insert(id).inserted else { continue }
             out.append(id)
             if out.count >= limit { break }
+        }
+        // Shelf was thin on unique art — fill remaining slots from this mix alone.
+        if out.count < limit {
+            for song in songs {
+                let id = song.coverArt ?? song.albumId ?? song.id
+                guard !id.isEmpty, seen.insert(id).inserted else { continue }
+                out.append(id)
+                if out.count >= limit { break }
+            }
         }
         return out
     }
