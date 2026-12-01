@@ -19,6 +19,87 @@ enum DeezerCatalog {
         return now.timeIntervalSince1970 + margin >= stamp
     }
 
+    /// Re-resolve a Deezer preview when the signed CDN URL is missing or past `exp=`.
+    /// Keeps the original song id / Spotify path so queue + wishlist stay stable.
+    static func refreshPreviewIfNeeded(_ song: Song) async -> Song {
+        guard song.isPreview else { return song }
+        if let preview = song.preview?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preview.isEmpty,
+           !previewExpired(preview) {
+            return song
+        }
+
+        let spotifyId: String? = {
+            if song.id.hasPrefix("preview:") {
+                let rest = String(song.id.dropFirst("preview:".count))
+                return rest.isEmpty ? nil : rest
+            }
+            return nil
+        }()
+
+        guard let fresh = await previewSong(
+            title: song.title,
+            artist: song.displayArtist,
+            album: song.album,
+            coverURL: song.coverArt,
+            spotifyURL: song.path,
+            spotifyId: spotifyId
+        ), let newPreview = fresh.preview?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !newPreview.isEmpty
+        else { return song }
+
+        if newPreview == song.preview { return song }
+
+        return Song(
+            id: song.id,
+            title: song.title,
+            album: song.album ?? fresh.album,
+            albumId: song.albumId,
+            artist: song.artist ?? fresh.artist,
+            artistId: song.artistId,
+            artists: song.artists,
+            track: song.track,
+            discNumber: song.discNumber,
+            year: song.year,
+            genre: song.genre,
+            coverArt: song.coverArt ?? fresh.coverArt,
+            size: song.size,
+            suffix: song.suffix ?? fresh.suffix,
+            duration: song.duration ?? fresh.duration,
+            bitRate: song.bitRate,
+            samplingRate: song.samplingRate,
+            bitDepth: song.bitDepth,
+            contentType: song.contentType ?? fresh.contentType,
+            path: song.path ?? fresh.path,
+            playCount: song.playCount,
+            userRating: song.userRating,
+            starred: song.starred,
+            created: song.created,
+            replayGain: song.replayGain,
+            preview: newPreview)
+    }
+
+    /// Refresh every expired preview in a queue (New Picks / Discover).
+    static func refreshPreviews(in songs: [Song]) async -> [Song] {
+        guard songs.contains(where: {
+            guard $0.isPreview, let preview = $0.preview else { return $0.isPreview }
+            return previewExpired(preview)
+        }) else { return songs }
+
+        var out = songs
+        await withTaskGroup(of: (Int, Song).self) { group in
+            for (i, song) in songs.enumerated() where song.isPreview {
+                group.addTask {
+                    (i, await refreshPreviewIfNeeded(song))
+                }
+            }
+            for await (i, song) in group {
+                out[i] = song
+            }
+        }
+        return out
+    }
+
     struct TrackHit: Decodable {
         var id: Int
         var title: String

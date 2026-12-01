@@ -12,6 +12,16 @@ struct QueueItem: Identifiable, Equatable {
         self.song = song
         self.isAutoplay = isAutoplay
     }
+
+    init(id: UUID, song: Song, isAutoplay: Bool = false) {
+        self.id = id
+        self.song = song
+        self.isAutoplay = isAutoplay
+    }
+
+    func withSong(_ song: Song) -> QueueItem {
+        QueueItem(id: id, song: song, isAutoplay: isAutoplay)
+    }
 }
 
 /// What the current queue was built from — shown as "Next from: …" in the

@@ -233,6 +233,25 @@ struct DailyMixDetailView: View {
             }
             return
         }
+        // New Picks caches Deezer CDN links that expire ~15m — refresh before play.
+        if isNewPicks || songs.contains(where: \.isPreview) {
+            Task {
+                let fresh = await DeezerCatalog.refreshPreviews(in: songs)
+                var updated = resolved ?? mix
+                updated.songs = fresh
+                resolved = updated
+                if shuffled {
+                    player.playShuffled(
+                        fresh, context: PlaybackContext(label: mix.title, kind: .mix))
+                } else {
+                    player.play(
+                        fresh,
+                        startAt: min(startAt, fresh.count - 1),
+                        context: PlaybackContext(label: mix.title, kind: .mix))
+                }
+            }
+            return
+        }
         if shuffled {
             player.playShuffled(songs, context: PlaybackContext(label: mix.title, kind: .mix))
         } else {

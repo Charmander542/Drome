@@ -84,6 +84,27 @@ enum MadeForYouStore {
         UserDefaults.standard.object(forKey: dateKey(userKey)) as? Date
     }
 
+    /// Persist a freshly re-signed Deezer preview URL into the cached shelf
+    /// without resetting the Daily Mix pack clock.
+    static func patchPreviewURL(songId: String, preview: String?, userKey: String) {
+        guard let preview, !preview.isEmpty else { return }
+        var mixes = cached(userKey: userKey)
+        var changed = false
+        for i in mixes.indices {
+            guard let j = mixes[i].songs.firstIndex(where: { $0.id == songId }) else { continue }
+            var song = mixes[i].songs[j]
+            guard song.preview != preview else { continue }
+            song.preview = preview
+            mixes[i].songs[j] = song
+            changed = true
+        }
+        guard changed else { return }
+        let bucket = UserDefaults.standard.string(forKey: bucketKey(userKey))
+            ?? Daypart.current.rawValue
+        save(mixes, userKey: userKey, bucket: bucket, touchGeneratedAt: false)
+        HomeRailCache.storeMixes(mixes, date: bucket, userKey: userKey)
+    }
+
     /// In-flight rebuild — Home / CarPlay / Settings must not race regenerates.
     private static var rebuildTask: Task<[DailyMix], Never>?
 

@@ -3055,18 +3055,38 @@ final class PlayerEngine: ObservableObject {
             }
             guard self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
-            guard let playerItem = self.makePlayerItem(for: queueItem.song) else {
+            // Deezer CDN links expire (~15m). New Picks caches them for hours —
+            // refresh before insert or AVPlayer fails with PlayerRemoteXPC / nw_connection.
+            var playSong = queueItem.song
+            if playSong.isPreview {
+                let refreshed = await DeezerCatalog.refreshPreviewIfNeeded(playSong)
+                if refreshed.preview != playSong.preview {
+                    playSong = refreshed
+                    if self.current?.id == queueItem.id {
+                        self.current = queueItem.withSong(playSong)
+                    }
+                    self.replaceSongInQueues(playSong)
+                    MadeForYouStore.patchPreviewURL(
+                        songId: playSong.id,
+                        preview: playSong.preview,
+                        userKey: self.client.account.userKey)
+                }
+            }
+            guard self.playbackGeneration == rebuildGen,
+                  self.current?.id == queueItem.id else { return }
+            guard let playerItem = self.makePlayerItem(for: playSong) else {
                 self.pendingAdvanceAfterRebuild = true
                 return
             }
             await self.attachEqualizer(to: playerItem)
             guard self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
-            self.window.append((playerItem, queueItem))
+            let liveItem = queueItem.withSong(playSong)
+            self.window.append((playerItem, liveItem))
             self.player.replaceCurrentItem(with: playerItem)
-            self.iosActivePlaybackItemID = queueItem.id
+            self.iosActivePlaybackItemID = liveItem.id
             self.updateActionAtItemEnd()
-            self.refineDurationMatchingSong(for: playerItem, song: queueItem.song)
+            self.refineDurationMatchingSong(for: playerItem, song: playSong)
 
             if self.wantsToPlay {
                 self.activateAudioSession()
@@ -3083,8 +3103,11 @@ final class PlayerEngine: ObservableObject {
             self.prefetchUpcomingIntoCache()
             // Warm the current track into the disk cache in the background so a
             // later Tailscale / BT blip can rebuild onto a local file.
-            let song = queueItem.song
-            let shouldWarm = !playingLocal && (self.shouldUseResilientStream || self.isBluetoothRouteActive)
+            // Catalogue previews are short CDN clips — skip stream-cache warm.
+            let song = playSong
+            let shouldWarm = !song.isPreview
+                && !playingLocal
+                && (self.shouldUseResilientStream || self.isBluetoothRouteActive)
             if shouldWarm, self.streamCache.cachedURL(for: song.id) == nil {
                 Task { [weak self] in
                     _ = try? await self?.streamCache.fileURL(
@@ -3092,6 +3115,22 @@ final class PlayerEngine: ObservableObject {
                 }
             }
             self.scheduleLosslessAhead()
+        }
+    }
+
+    /// Keep Up Next / context queues in sync when a preview CDN URL is refreshed.
+    private func replaceSongInQueues(_ song: Song) {
+        func patch(_ items: inout [QueueItem]) {
+            for i in items.indices where items[i].song.id == song.id {
+                items[i] = items[i].withSong(song)
+            }
+        }
+        patch(&contextQueue)
+        patch(&originalContextOrder)
+        patch(&userQueue)
+        patch(&history)
+        for i in fullContextSongs.indices where fullContextSongs[i].id == song.id {
+            fullContextSongs[i] = song
         }
     }
 
