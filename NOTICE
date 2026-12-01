@@ -19,6 +19,14 @@ Adapted files include (non-exhaustive):
     (from Aura PageTint / TintedCanvas / ArtworkCanvas)
   - ios/Drome/UI/Home/GeneratedCoverView.swift
     (from Aura GeneratedCoverView)
+  - ios/Drome/UI/Covers/CoverKit.swift
+  - ios/Drome/UI/Covers/CoverPortrait.swift
+  - ios/Drome/UI/Covers/CoverTemplates.swift
+  - ios/Drome/UI/Covers/EditorialCovers.swift
+  - ios/Drome/UI/Covers/FaceFraming.swift
+    (Aura editorial Made for you cover stack + face framing)
+  - ios/Drome/Resources/Fonts/Archivo*.ttf
+    (Archivo ExtraCondensed / Expanded, SIL Open Font License — see Archivo-OFL.txt)
   - ios/Drome/UI/Home/HomeFullLists.swift
     (Home “see all” lists from Aura HomeFullLists pattern)
   - ios/Drome/UI/Home/MixCollageView.swift
