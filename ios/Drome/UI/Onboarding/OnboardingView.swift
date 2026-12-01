@@ -278,7 +278,7 @@ struct OnboardingView: View {
             ? bottomChromeHeight
             : 20
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if page == 0 {
                 Text("DROME")
                     .font(DromeTheme.brandFont)
