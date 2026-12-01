@@ -100,7 +100,7 @@ struct SpotifyMissingTracksSection: View {
                     }
                 } footer: {
                     if isExpanded && !hits.isEmpty {
-                        Text("Preview a track, then add it to your wishlist to download into Navidrome.")
+                        Text("Tap a track to preview, then + to add it to your wishlist.")
                     }
                 }
             }
@@ -132,17 +132,6 @@ struct SpotifyMissingTracksSection: View {
             }
             Spacer(minLength: 0)
             Button {
-                Task { await playPreview(hit) }
-            } label: {
-                Image(systemName: "play.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(DromeTheme.accent)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Play preview")
-            Button {
                 Task { await add(hit) }
             } label: {
                 Group {
@@ -165,6 +154,10 @@ struct SpotifyMissingTracksSection: View {
             .buttonStyle(.borderless)
             .disabled(adding.contains(hit.id) || added.contains(hit.id))
             .accessibilityLabel(added.contains(hit.id) ? "Added to Wishlist" : "Add to Wishlist")
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Task { await playPreview(hit) }
         }
     }
 

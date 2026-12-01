@@ -463,24 +463,11 @@ struct DiscoverPlaylistRail: View {
                     .padding(.horizontal, 16)
 
                     VStack(spacing: 0) {
-                        ForEach(picks) { pick in
+                        ForEach(Array(picks.enumerated()), id: \.element.id) { index, pick in
                             HStack(spacing: 12) {
-                                Button {
-                                    Task { await playPreview(pick) }
-                                } label: {
-                                    RemoteImage(url: URL(string: pick.coverUrl ?? ""))
-                                        .frame(width: 48, height: 48)
-                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                        .overlay(alignment: .bottomTrailing) {
-                                            Image(systemName: "play.circle.fill")
-                                                .font(.caption)
-                                                .symbolRenderingMode(.palette)
-                                                .foregroundStyle(.white, .black.opacity(0.55))
-                                                .padding(2)
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(previewBusy.contains(pick.id))
+                                RemoteImage(url: URL(string: pick.coverUrl ?? ""))
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(pick.title)
@@ -496,15 +483,37 @@ struct DiscoverPlaylistRail: View {
                                 Button {
                                     Task { await get(pick) }
                                 } label: {
-                                    Text(buttonTitle(for: pick))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(DromeTheme.accent)
+                                    Group {
+                                        if added.contains(pick.id) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.title2)
+                                                .foregroundStyle(DromeTheme.accent)
+                                        } else if failed.contains(pick.id) {
+                                            Image(systemName: "arrow.clockwise.circle")
+                                                .font(.title2)
+                                                .foregroundStyle(DromeTheme.accent)
+                                        } else {
+                                            Image(systemName: "plus.circle.fill")
+                                                .font(.title2)
+                                                .foregroundStyle(DromeTheme.accent)
+                                        }
+                                    }
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.borderless)
                                 .disabled(added.contains(pick.id))
+                                .accessibilityLabel(
+                                    added.contains(pick.id) ? "Added to Wishlist"
+                                        : (failed.contains(pick.id) ? "Retry add" : "Add to Wishlist"))
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                Task { await playDiscover(from: index) }
+                            }
+                            .opacity(previewBusy.contains("playlist") ? 0.55 : 1)
                         }
                     }
                 }
@@ -548,12 +557,6 @@ struct DiscoverPlaylistRail: View {
         .accessibilityHidden(true)
     }
 
-    private func buttonTitle(for pick: OutsidePick) -> String {
-        if added.contains(pick.id) { return "Added" }
-        if failed.contains(pick.id) { return "Retry" }
-        return "Add"
-    }
-
     private func load() async {
         defer {
             isLoading = false
@@ -575,22 +578,54 @@ struct DiscoverPlaylistRail: View {
         picks = (try? await client.outsidePicks(artists: artists)) ?? []
     }
 
-    private func playPreview(_ pick: OutsidePick) async {
-        previewBusy.insert(pick.id)
-        defer { previewBusy.remove(pick.id) }
-        let link = pick.spotifyUrl.isEmpty
-            ? "https://open.spotify.com/track/\(pick.spotifyId)"
-            : pick.spotifyUrl
-        guard let song = await DeezerCatalog.previewSong(
-            title: pick.title,
-            artist: pick.artist,
-            album: pick.album,
-            coverURL: pick.coverUrl,
-            spotifyURL: link,
-            spotifyId: pick.spotifyId)
-        else { return }
+    /// Resolve Deezer previews for the Discover list and queue them in order
+    /// from the tapped index (playlist-style — not a lone preview).
+    private func playDiscover(from startIndex: Int) async {
+        guard picks.indices.contains(startIndex) else { return }
+        guard !previewBusy.contains("playlist") else { return }
+        previewBusy.insert("playlist")
+        defer { previewBusy.remove("playlist") }
+
+        let snapshot = picks
+        var resolved: [Song?] = Array(repeating: nil, count: snapshot.count)
+        await withTaskGroup(of: (Int, Song?).self) { group in
+            for (i, pick) in snapshot.enumerated() {
+                group.addTask {
+                    let link = pick.spotifyUrl.isEmpty
+                        ? "https://open.spotify.com/track/\(pick.spotifyId)"
+                        : pick.spotifyUrl
+                    let song = await DeezerCatalog.previewSong(
+                        title: pick.title,
+                        artist: pick.artist,
+                        album: pick.album,
+                        coverURL: pick.coverUrl,
+                        spotifyURL: link,
+                        spotifyId: pick.spotifyId)
+                    return (i, song)
+                }
+            }
+            for await (i, song) in group {
+                resolved[i] = song
+            }
+        }
+
+        let songs = resolved.compactMap { $0 }
+        guard !songs.isEmpty else { return }
+        // Map tapped pick → first resolvable song at or after that index.
+        var startAt = 0
+        if let song = resolved[startIndex] {
+            startAt = songs.firstIndex(where: { $0.id == song.id }) ?? 0
+        } else if startIndex + 1 < resolved.count {
+            for i in (startIndex + 1)..<resolved.count {
+                if let song = resolved[i],
+                   let idx = songs.firstIndex(where: { $0.id == song.id }) {
+                    startAt = idx
+                    break
+                }
+            }
+        }
         session.player.play(
-            [song], startAt: 0,
+            songs, startAt: startAt,
             context: PlaybackContext(label: "Discover", kind: .search))
         NowPlayingPresenter.open()
     }

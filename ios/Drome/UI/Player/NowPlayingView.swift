@@ -57,6 +57,8 @@ struct NowPlayingView: View {
     @State private var equalizerDetent: PresentationDetent = .medium
     @State private var queueDetent: PresentationDetent = .medium
     @State private var moreDetent: PresentationDetent = .medium
+    @State private var wishlistAdding = false
+    @State private var wishlistAdded = false
     /// Dual backdrops so album color + blur can crossfade on track change.
     @State private var backdropFront = NowPlayingBackdrop.Layer()
     @State private var backdropBack = NowPlayingBackdrop.Layer()
@@ -932,7 +934,9 @@ struct NowPlayingView: View {
 
             if let song {
                 HStack(spacing: 2) {
-                    if !song.isPreview {
+                    if song.isPreview {
+                        nowPlayingWishlistButton(for: song, height: titleLineHeight)
+                    } else {
                         nowPlayingDownloadButton(for: song, height: titleLineHeight)
                     }
                     Button {
@@ -949,6 +953,48 @@ struct NowPlayingView: View {
                     .accessibilityIdentifier("drome.nowplaying.more")
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func nowPlayingWishlistButton(for song: Song, height: CGFloat) -> some View {
+        Button {
+            Task { await addCurrentPreviewToWishlist(song) }
+        } label: {
+            Group {
+                if wishlistAdding {
+                    ProgressView()
+                        .tint(.white.opacity(0.7))
+                        .scaleEffect(0.85)
+                } else {
+                    Image(systemName: wishlistAdded ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(wishlistAdded ? DromeTheme.accent : Color.white.opacity(0.7))
+                }
+            }
+            .frame(width: 36, height: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(wishlistAdding || wishlistAdded || song.wishlistSpotifyURL == nil || session.wishlist == nil)
+        .accessibilityLabel(wishlistAdded ? "Added to Wishlist" : "Add to Wishlist")
+        .accessibilityIdentifier("drome.nowplaying.wishlist")
+        .onChange(of: song.id) { _, _ in
+            wishlistAdding = false
+            wishlistAdded = false
+        }
+    }
+
+    private func addCurrentPreviewToWishlist(_ song: Song) async {
+        guard let link = song.wishlistSpotifyURL, let wishlist = session.wishlist else { return }
+        wishlistAdding = true
+        defer { wishlistAdding = false }
+        do {
+            _ = try await wishlist.add(spotifyLink: link)
+            wishlistAdded = true
+            flash("Added to Wishlist")
+        } catch {
+            flash(CompanionNetworkError.shortReason(for: error))
         }
     }
 
@@ -1552,18 +1598,10 @@ struct NowPlayingMoreSheet: View {
             List {
                 if song.isPreview {
                     Section {
-                        Text("Thirty-second preview — not in your library yet.")
+                        Text("Thirty-second preview — use + next to the title to add it to your wishlist.")
                             .font(.caption)
                             .foregroundStyle(DromeTheme.muted)
                             .listRowBackground(DromeTheme.elevated)
-                        if let link = song.wishlistSpotifyURL, session.wishlist != nil {
-                            Button {
-                                Task { await addPreviewToWishlist(link) }
-                            } label: {
-                                Label("Add to Wishlist", systemImage: "plus.circle")
-                            }
-                            .listRowBackground(DromeTheme.elevated)
-                        }
                     } header: {
                         Text("Preview")
                     }
@@ -1778,12 +1816,6 @@ struct NowPlayingMoreSheet: View {
             .tint(.white)
         }
         .preferredColorScheme(.dark)
-    }
-
-    private func addPreviewToWishlist(_ link: String) async {
-        guard let wishlist = session.wishlist else { return }
-        _ = try? await wishlist.add(spotifyLink: link)
-        isPresented = false
     }
 
     private func startInstantMix(save: Bool) async {

@@ -1153,6 +1153,10 @@ struct SearchView: View {
                 session.player.play([song], startAt: 0,
                             context: PlaybackContext(label: "Library", kind: .search))
                 NowPlayingPresenter.open()
+            } else if hit.kind == "track" || hit.kind.isEmpty {
+                // Unmatched Spotify track: tap card for a single preview
+                // (empty queue after — no autoplay tail).
+                Task { await playSpotifyPreview(hit) }
             }
         })
     }
@@ -1201,30 +1205,12 @@ struct SearchView: View {
         case "artist":
             EmptyView()
         default:
-            if let song = matchedSongs[hit.spotifyId] {
-                Button {
-                    session.player.play([song], startAt: 0,
-                                context: PlaybackContext(label: "Library", kind: .search))
-                    NowPlayingPresenter.open()
-                } label: {
-                    Image(systemName: "play.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(DromeTheme.accent)
-                }
-                .buttonStyle(.plain)
+            if matchedSongs[hit.spotifyId] != nil {
+                // Library match: play lives on the card tap; no trailing chrome.
+                EmptyView()
             } else {
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await playSpotifyPreview(hit) }
-                    } label: {
-                        Image(systemName: "play.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(DromeTheme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Play preview")
-                    wishlistAddButton(hit)
-                }
+                // Spotify-style: plus only — card tap plays the preview.
+                wishlistAddButton(hit)
             }
         }
     }

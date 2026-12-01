@@ -1139,7 +1139,10 @@ final class PlayerEngine: ObservableObject {
             history.removeAll()
             // Direct user tap — always honor the chosen track even if low-rated.
             setCurrent(QueueItem(song: startSong), startPlaying: true, allowLowRated: true)
-            ensureAutoplayBuffer()
+            // Catalogue previews never seed Infinite Shuffle.
+            if !startSong.isPreview {
+                ensureAutoplayBuffer()
+            }
             persistSessionSoon()
             broadcastSharePlayIfNeeded()
         }
@@ -3779,6 +3782,15 @@ final class PlayerEngine: ObservableObject {
             }
             return
         }
+        // Catalogue previews stop cleanly — no Infinite Shuffle after Deezer.
+        if finished.song.isPreview {
+            player.pause()
+            player.rate = 0
+            setPlayhead(elapsed: duration)
+            setPlaybackIntent(false)
+            pushNowPlayingInfo()
+            return
+        }
         // Infinite Shuffle must keep going — never silently stop at the end.
         if autoplayEnabled, repeatMode == .off {
             setPlaybackIntent(true)
@@ -3916,6 +3928,7 @@ final class PlayerEngine: ObservableObject {
     /// empty Up Next list.
     private func ensureAutoplayBuffer() {
         guard !applyingSharePlay, autoplayEnabled, repeatMode == .off, current != nil else { return }
+        if current?.song.isPreview == true { return }
         if sticksToOutOfRotationPool {
             // Drop any library Infinite Shuffle fillers that attached before
             // we recognized this as OOR listening (short playlists + Keep Playing).
@@ -4036,6 +4049,7 @@ final class PlayerEngine: ObservableObject {
             extendOutOfRotationContextIfNeeded(force: force)
             return
         }
+        if current?.song.isPreview == true { return }
         guard !applyingSharePlay, autoplayEnabled, repeatMode == .off, autoplayTask == nil,
               let provider = autoplayProvider, current != nil else { return }
         if !force {
