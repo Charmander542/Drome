@@ -280,6 +280,9 @@ func diskFindTrack(musicDir, title, artist string) (string, string) {
 		default:
 			return nil
 		}
+		if !audioFileLooksValid(path) {
+			return nil
+		}
 		if !titlesMatch(fileTitleKey(d.Name()), title) {
 			return nil
 		}

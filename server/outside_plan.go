@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -14,8 +16,13 @@ import (
 type outsidePlanConfig struct {
 	Enabled    bool
 	Users      []string
-	Interval   time.Duration
+	Interval   time.Duration // used only when DailyAt is empty
 	RunOnStart bool
+	// DailyAt is local wall-clock "H:MM" or "HH:MM" (e.g. "5:00"). When set,
+	// the planner runs once per day at that time instead of on Interval.
+	DailyAt string
+	// Timezone for DailyAt (IANA name). Empty → process local / TZ env.
+	Timezone string
 	// PerRun is how many new tracks to queue for each user per tick.
 	PerRun int
 	// PerArtist caps picks from one seed artist in a single run.
@@ -50,10 +57,12 @@ func outsidePlanConfigFromEnv() outsidePlanConfig {
 		Users:       users,
 		Interval:    envDuration("DROME_OUTSIDE_PLAN_INTERVAL", 24*time.Hour),
 		RunOnStart:  onStart == "1" || onStart == "true" || onStart == "yes",
-		PerRun:      envInt("DROME_OUTSIDE_PLAN_PER_RUN", 3),
-		PerArtist:   envInt("DROME_OUTSIDE_PLAN_PER_ARTIST", 1),
-		SeedArtists: envInt("DROME_OUTSIDE_PLAN_SEED_ARTISTS", 4),
-		MaxActive:   envInt("DROME_OUTSIDE_PLAN_MAX_ACTIVE", 8),
+		DailyAt:     strings.TrimSpace(envOr("DROME_OUTSIDE_PLAN_AT", "5:00")),
+		Timezone:    strings.TrimSpace(envOr("DROME_OUTSIDE_PLAN_TZ", "America/Los_Angeles")),
+		PerRun:      envInt("DROME_OUTSIDE_PLAN_PER_RUN", 50),
+		PerArtist:   envInt("DROME_OUTSIDE_PLAN_PER_ARTIST", 3),
+		SeedArtists: envInt("DROME_OUTSIDE_PLAN_SEED_ARTISTS", 25),
+		MaxActive:   envInt("DROME_OUTSIDE_PLAN_MAX_ACTIVE", 100),
 	}
 	if cfg.PerRun < 1 {
 		cfg.PerRun = 1
@@ -84,6 +93,48 @@ func newOutsidePlanner(cfg outsidePlanConfig, srv *server) *outsidePlanner {
 	return &outsidePlanner{cfg: cfg, server: srv}
 }
 
+func (p *outsidePlanner) location() *time.Location {
+	if p.cfg.Timezone == "" {
+		return time.Local
+	}
+	loc, err := time.LoadLocation(p.cfg.Timezone)
+	if err != nil {
+		logf("outside planner: bad timezone %q (%v) — using local", p.cfg.Timezone, err)
+		return time.Local
+	}
+	return loc
+}
+
+// parseDailyAt parses "H:MM" / "HH:MM" (24h). Returns hour, minute.
+func parseDailyAt(raw string) (hour, min int, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0, fmt.Errorf("empty")
+	}
+	parts := strings.Split(raw, ":")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("want H:MM, got %q", raw)
+	}
+	hour, err = strconv.Atoi(parts[0])
+	if err != nil || hour < 0 || hour > 23 {
+		return 0, 0, fmt.Errorf("bad hour in %q", raw)
+	}
+	min, err = strconv.Atoi(parts[1])
+	if err != nil || min < 0 || min > 59 {
+		return 0, 0, fmt.Errorf("bad minute in %q", raw)
+	}
+	return hour, min, nil
+}
+
+func nextDailyAt(now time.Time, hour, min int, loc *time.Location) time.Time {
+	now = now.In(loc)
+	next := time.Date(now.Year(), now.Month(), now.Day(), hour, min, 0, 0, loc)
+	if !now.Before(next) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next
+}
+
 func (p *outsidePlanner) Run(ctx context.Context) {
 	if p == nil || p.server == nil {
 		return
@@ -96,19 +147,48 @@ func (p *outsidePlanner) Run(ctx context.Context) {
 		logf("outside planner enabled but DROME_OUTSIDE_PLAN_USERS is empty")
 		return
 	}
-	if p.cfg.Interval < time.Minute {
-		p.cfg.Interval = time.Minute
-	}
-	logf("outside planner enabled every %s for %s (perRun=%d perArtist=%d maxActive=%d)",
-		p.cfg.Interval, strings.Join(p.cfg.Users, ","), p.cfg.PerRun, p.cfg.PerArtist, p.cfg.MaxActive)
 
-	if p.cfg.RunOnStart {
-		// Short delay so Mornye/bootstrap and operator creds can settle.
+	loc := p.location()
+	hour, minute, atErr := parseDailyAt(p.cfg.DailyAt)
+	useDaily := atErr == nil
+
+	if useDaily {
+		logf("outside planner daily at %02d:%02d %s for %s (perRun=%d perArtist=%d)",
+			hour, minute, loc.String(), strings.Join(p.cfg.Users, ","), p.cfg.PerRun, p.cfg.PerArtist)
+	} else {
+		if p.cfg.Interval < time.Minute {
+			p.cfg.Interval = time.Minute
+		}
+		logf("outside planner every %s for %s (perRun=%d perArtist=%d) — set DROME_OUTSIDE_PLAN_AT for day-start",
+			p.cfg.Interval, strings.Join(p.cfg.Users, ","), p.cfg.PerRun, p.cfg.PerArtist)
+	}
+
+	// Catch-up shortly after boot: if today's list is missing and we're past
+	// the daily time (or ON_START), fill once so opening the app isn't empty.
+	if p.cfg.RunOnStart || useDaily {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(3 * time.Minute):
-			p.runOnce(ctx)
+		case <-time.After(90 * time.Second):
+		}
+		if p.needsTodayPlan(loc) {
+			logf("outside planner: catch-up — building today's Discover")
+			p.runOnce(ctx, true)
+		}
+	}
+
+	if useDaily {
+		for {
+			next := nextDailyAt(time.Now(), hour, minute, loc)
+			logf("outside planner: next run %s", next.Format(time.RFC3339))
+			timer := time.NewTimer(time.Until(next))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				p.runOnce(ctx, true)
+			}
 		}
 	}
 
@@ -119,12 +199,24 @@ func (p *outsidePlanner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			p.runOnce(ctx)
+			p.runOnce(ctx, true)
 		}
 	}
 }
 
-func (p *outsidePlanner) runOnce(ctx context.Context) {
+func (p *outsidePlanner) needsTodayPlan(loc *time.Location) bool {
+	if p.server == nil || p.server.store == nil {
+		return true
+	}
+	for _, owner := range p.cfg.Users {
+		if !p.server.store.discoverInboxFreshToday(owner, loc) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *outsidePlanner) runOnce(ctx context.Context, replaceDay bool) {
 	if p.server.spotify == nil || !p.server.spotify.hasAPICreds() {
 		logf("outside planner: skip (Spotify API not configured)")
 		return
@@ -150,7 +242,7 @@ func (p *outsidePlanner) runOnce(ctx context.Context) {
 			logf("outside planner: skip %s (Navidrome session is %q)", owner, sessionUser)
 			continue
 		}
-		n, err := p.planForUser(ctx, owner, creds)
+		n, err := p.planForUser(ctx, owner, creds, replaceDay)
 		if err != nil {
 			logf("outside planner: %s: %v", owner, err)
 			continue
@@ -163,16 +255,22 @@ func (p *outsidePlanner) runOnce(ctx context.Context) {
 	}
 }
 
-func (p *outsidePlanner) planForUser(ctx context.Context, owner string, creds subsonicCreds) (int, error) {
+func (p *outsidePlanner) planForUser(ctx context.Context, owner string, creds subsonicCreds, replaceDay bool) (int, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
 		return 0, nil
 	}
 
-	planCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	planCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
-	picks, note := p.server.planOutsidePicks(planCtx, owner, creds, nil, p.cfg.SeedArtists, p.cfg.PerArtist, p.cfg.PerRun)
+	// Over-fetch candidates so owned skips can be replaced until PerRun.
+	want := p.cfg.PerRun
+	fetch := want * 4
+	if fetch < 20 {
+		fetch = 20
+	}
+	picks, note := p.server.planOutsidePicks(planCtx, owner, creds, nil, p.cfg.SeedArtists, p.cfg.PerArtist, fetch)
 	if len(picks) == 0 {
 		if note != "" {
 			logf("outside planner: %s: %s", owner, note)
@@ -180,8 +278,17 @@ func (p *outsidePlanner) planForUser(ctx context.Context, owner string, creds su
 		return 0, nil
 	}
 
+	if replaceDay {
+		if err := p.server.store.clearDiscoverInbox(owner); err != nil {
+			logf("outside planner: clear discover %s: %v", owner, err)
+		}
+	}
+
 	added := 0
 	for _, pick := range picks {
+		if added >= want {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return added, err
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -33,6 +34,33 @@ func TestChooseOutsidePicksSkipsOwnedAndWishlist(t *testing.T) {
 	}
 	if picks[0].Reason != "Not in your library · Radiohead" {
 		t.Fatalf("reason %q", picks[0].Reason)
+	}
+}
+
+func TestChooseOutsidePicksFillsLimitAfterOwnedSkips(t *testing.T) {
+	// First five are owned; next ones should still fill a limit of 3.
+	cands := []outsideCandidate{
+		{Title: "Have 1", Artist: "A", SpotifyURL: "https://open.spotify.com/track/h1", SpotifyID: "h1", Because: "A"},
+		{Title: "Have 2", Artist: "A", SpotifyURL: "https://open.spotify.com/track/h2", SpotifyID: "h2", Because: "A"},
+		{Title: "Have 3", Artist: "B", SpotifyURL: "https://open.spotify.com/track/h3", SpotifyID: "h3", Because: "B"},
+		{Title: "Have 4", Artist: "B", SpotifyURL: "https://open.spotify.com/track/h4", SpotifyID: "h4", Because: "B"},
+		{Title: "Have 5", Artist: "C", SpotifyURL: "https://open.spotify.com/track/h5", SpotifyID: "h5", Because: "C"},
+		{Title: "New 1", Artist: "A", SpotifyURL: "https://open.spotify.com/track/n1", SpotifyID: "n1", Because: "A"},
+		{Title: "New 2", Artist: "B", SpotifyURL: "https://open.spotify.com/track/n2", SpotifyID: "n2", Because: "B"},
+		{Title: "New 3", Artist: "C", SpotifyURL: "https://open.spotify.com/track/n3", SpotifyID: "n3", Because: "C"},
+		{Title: "New 4", Artist: "D", SpotifyURL: "https://open.spotify.com/track/n4", SpotifyID: "n4", Because: "D"},
+	}
+	owned := func(title, artist string) bool {
+		return strings.HasPrefix(title, "Have")
+	}
+	picks := chooseOutsidePicks(cands, owned, nil, 2, 3)
+	if len(picks) != 3 {
+		t.Fatalf("got %d picks, want 3 after skipping owned", len(picks))
+	}
+	for _, p := range picks {
+		if strings.HasPrefix(p.Title, "Have") {
+			t.Fatalf("kept owned %q", p.Title)
+		}
 	}
 }
 

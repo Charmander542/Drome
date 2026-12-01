@@ -240,11 +240,13 @@ func (s *server) addResolvedEntry(r *http.Request, kind, id string) (*entry, boo
 		entry.Status = statusSkipped
 	}
 
-	if existing, err := s.store.findActiveByTitleArtist(entry.Owner, entry.Kind, entry.Title, entry.Artist); err == nil && existing != nil {
+	if existing, err := s.store.findActiveByTitleArtistAlbum(entry.Owner, entry.Kind, entry.Title, entry.Artist, entry.Album); err == nil && existing != nil {
 		return existing, true, nil
 	}
 
-	if entry.Kind == "track" && s.alreadyHave(r, entry.Title, entry.Artist) {
+	// Only skip when the recording is already under this album. If it exists
+	// elsewhere, still queue so the worker can place a tagged second copy.
+	if entry.Kind == "track" && s.alreadyHaveOnAlbum(r, entryRecordingQuery(entry)) {
 		entry.Status = statusSkipped
 		entry.StatusMsg = "already in library"
 		return entry, true, nil
@@ -260,16 +262,30 @@ func (s *server) addResolvedEntry(r *http.Request, kind, id string) (*entry, boo
 }
 
 func (s *server) alreadyHave(r *http.Request, title, artist string) bool {
-	if strings.TrimSpace(title) == "" {
+	return s.alreadyHaveOnAlbum(r, recordingQuery{Title: title, Artist: artist})
+}
+
+func (s *server) alreadyHaveOnAlbum(r *http.Request, q recordingQuery) bool {
+	if strings.TrimSpace(q.Title) == "" && strings.TrimSpace(q.ISRC) == "" {
 		return false
 	}
-	user, token, salt := requestCreds(r)
-	if s.navidrome != nil && user != "" &&
-		s.navidrome.libraryOwns(r.Context(), user, token, salt, title, artist) {
+	musicDir := ""
+	if s.downloads != nil {
+		musicDir = s.downloads.cfg.MusicDir
+	}
+	if musicDir != "" && recordingOwnedOnAlbum(musicDir, q) {
 		return true
 	}
-	if s.downloads != nil && diskHasTrack(s.downloads.cfg.MusicDir, title, artist) {
-		return true
+	// Without album identity, fall back to Navidrome/disk title+artist (legacy).
+	if strings.TrimSpace(q.Album) == "" && strings.TrimSpace(q.UPC) == "" && strings.TrimSpace(q.SpotifyAlbumID) == "" {
+		user, token, salt := requestCreds(r)
+		if s.navidrome != nil && user != "" &&
+			s.navidrome.libraryOwns(r.Context(), user, token, salt, q.Title, q.Artist) {
+			return true
+		}
+		if musicDir != "" && diskHasTrack(musicDir, q.Title, q.Artist) {
+			return true
+		}
 	}
 	return false
 }
@@ -337,14 +353,6 @@ func (s *server) importAlbumTracks(r *http.Request, albumID string) (playlistImp
 		if t.CoverURL == "" {
 			t.CoverURL = cover
 		}
-		if s.alreadyHave(r, t.Title, t.Artist) {
-			skippedOwned++
-			continue
-		}
-		if existing, err := s.store.findActiveByTitleArtist(owner, "track", t.Title, t.Artist); err == nil && existing != nil {
-			skippedOwned++
-			continue
-		}
 		e := entry{
 			Owner:              owner,
 			Kind:               "track",
@@ -354,11 +362,22 @@ func (s *server) importAlbumTracks(r *http.Request, albumID string) (playlistImp
 			Artist:             t.Artist,
 			AlbumArtist:        t.AlbumArtist,
 			Album:              t.Album,
+			UPC:                t.UPC,
+			ISRC:               t.ISRC,
+			SpotifyAlbumID:     t.SpotifyAlbumID,
 			CoverURL:           t.CoverURL,
 			Status:             status,
 			SourcePlaylistID:   albumID,
 			SourcePlaylistName: name,
 			CreatedAt:          now,
+		}
+		if s.alreadyHaveOnAlbum(r, entryRecordingQuery(&e)) {
+			skippedOwned++
+			continue
+		}
+		if existing, err := s.store.findActiveByTitleArtistAlbum(owner, "track", t.Title, t.Artist, t.Album); err == nil && existing != nil {
+			skippedOwned++
+			continue
 		}
 		if err := s.store.insert(&e); err != nil {
 			continue
@@ -482,6 +501,9 @@ func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playl
 			Artist:             t.Artist,
 			AlbumArtist:        t.AlbumArtist,
 			Album:              t.Album,
+			UPC:                t.UPC,
+			ISRC:               t.ISRC,
+			SpotifyAlbumID:     t.SpotifyAlbumID,
 			CoverURL:           t.CoverURL,
 			Status:             status,
 			SourcePlaylistID:   playlistID,

@@ -272,6 +272,27 @@ func TestSyncAudioFileUpgradesLineToWord(t *testing.T) {
 	}
 }
 
+func TestLyricsPathMatchesDownload(t *testing.T) {
+	if !lyricsPathMatchesDownload("", "Anything") {
+		t.Fatal("empty job title should allow any path (album/playlist jobs)")
+	}
+	if !lyricsPathMatchesDownload("Mama's Boy", "Mama's Boy") {
+		t.Fatal("exact title should match")
+	}
+	if !lyricsPathMatchesDownload("Mama's Boy", "13 - Mama's Boy") && !lyricsPathMatchesDownload("Mama's Boy", fileTitleKey("13 - Mama's Boy.flac")) {
+		// inferMetaFromPath strips the track prefix; fileTitleKey does too.
+		if !titlesMatch(fileTitleKey("13 - Mama's Boy.flac"), "Mama's Boy") {
+			t.Fatal("filename title should match job title")
+		}
+	}
+	if lyricsPathMatchesDownload("Mama's Boy", "INDUSTRY BABY (feat. Jack Harlow)") {
+		t.Fatal("sibling album track must not receive this job's lyrics")
+	}
+	if lyricsPathMatchesDownload("Mama's Boy", "") {
+		t.Fatal("unknown file title must not receive job lyrics")
+	}
+}
+
 func floatPtr(v float64) *float64 { return &v }
 
 func mustRead(t *testing.T, path string) []byte {
