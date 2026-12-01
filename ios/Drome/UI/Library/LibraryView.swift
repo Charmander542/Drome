@@ -519,37 +519,39 @@ struct LibraryView: View {
                 .listSectionSeparator(.hidden)
             }
 
-            // Auto shelves — look like playlists, sit above your own lists.
-            Section {
-                NavigationLink {
-                    DownloadsView()
-                } label: {
-                    libraryShelfPlaylistRow(
-                        title: "Downloaded",
-                        subtitle: downloads.downloadedCount > 0
-                            ? Playlist.songCountLabel(downloads.downloadedCount)
-                            : "Offline copies",
-                        systemImage: "arrow.down.circle.fill",
-                        colors: [
-                            Color(red: 0.18, green: 0.55, blue: 0.92),
-                            Color(red: 0.08, green: 0.22, blue: 0.48),
-                        ])
-                }
-                .listRowBackground(DromeTheme.background)
+            // Auto shelves stay on the unfiltered list only — Mine/Shared hide them (Aura).
+            if playlistOwnershipFilter == nil {
+                Section {
+                    NavigationLink {
+                        DownloadsView()
+                    } label: {
+                        libraryShelfPlaylistRow(
+                            title: "Downloaded",
+                            subtitle: downloads.downloadedCount > 0
+                                ? Playlist.songCountLabel(downloads.downloadedCount)
+                                : "Offline copies",
+                            systemImage: "arrow.down.circle.fill",
+                            colors: [
+                                Color(red: 0.18, green: 0.55, blue: 0.92),
+                                Color(red: 0.08, green: 0.22, blue: 0.48),
+                            ])
+                    }
+                    .listRowBackground(DromeTheme.background)
 
-                NavigationLink {
-                    RatedCollectionDetailView(collection: .fourPlus, allowsModeSwitch: true)
-                } label: {
-                    libraryShelfPlaylistRow(
-                        title: "Top Rated",
-                        subtitle: "4★ & 5★ tracks",
-                        systemImage: "star.fill",
-                        colors: [
-                            Color(red: 0.95, green: 0.62, blue: 0.12),
-                            Color(red: 0.72, green: 0.28, blue: 0.08),
-                        ])
+                    NavigationLink {
+                        RatedCollectionDetailView(collection: .fourPlus, allowsModeSwitch: true)
+                    } label: {
+                        libraryShelfPlaylistRow(
+                            title: "Top Rated",
+                            subtitle: "4★ & 5★ tracks",
+                            systemImage: "star.fill",
+                            colors: [
+                                Color(red: 0.95, green: 0.62, blue: 0.12),
+                                Color(red: 0.72, green: 0.28, blue: 0.08),
+                            ])
+                    }
+                    .listRowBackground(DromeTheme.background)
                 }
-                .listRowBackground(DromeTheme.background)
             }
 
             Section {
@@ -737,7 +739,7 @@ struct LibraryView: View {
                 let selected = playlistOwnershipFilter == chip
                 Button {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        // Tap again to clear — show every playlist.
+                        // Both off, or one on — tap active to clear, tap other to swap.
                         playlistOwnershipFilter = selected ? nil : chip
                     }
                 } label: {
@@ -758,6 +760,10 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(chip.title)
+                .accessibilityHint(
+                    selected
+                        ? "Clears filter and shows Downloaded and Top Rated"
+                        : "Shows \(chip.title.lowercased()) playlists only")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
