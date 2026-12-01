@@ -160,15 +160,18 @@ struct DailyMixDetailView: View {
 
     @ViewBuilder
     private func mixCanvas(for mix: DailyMix) -> some View {
-        if let coverId = mix.coverArtIds.first ?? mix.songs.first.flatMap({ $0.coverArt ?? $0.albumId }) {
+        // Prefer the editorial cover’s band colour when a photo has loaded;
+        // otherwise wash from lead album art / hashed mix seed.
+        let spec = MixCoverSpec(mix, artworkURL: { session.artworkURL(id: $0, size: 300) })
+        if let art = MixCoverArt.cached(spec) {
+            TintedCanvas(tint: PageTint.tone(spec.accent(art)), height: 440)
+        } else if let coverId = mix.coverArtIds.first
+                    ?? mix.songs.first.flatMap({ $0.coverArt ?? $0.albumId }) {
             ArtworkCanvas(
                 coverURL: session.artworkURL(id: coverId, size: 300),
                 cacheKey: coverId)
-        } else if let nature = GeneratedCoverView.nature(for: mix),
-                  let top = GeneratedCoverView.previewPalette(for: nature).first {
-            TintedCanvas(tint: UIColor(top), height: 440)
         } else {
-            TintedCanvas(tint: nil)
+            TintedCanvas(tint: PageTint.tone(spec.accent(nil)), height: 440)
         }
     }
 
