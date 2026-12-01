@@ -7,21 +7,8 @@ struct DownloadsView: View {
     @EnvironmentObject private var player: PlayerEngine
 
     @State private var isEditing = false
-
-    private var active: [DownloadRecord] {
-        downloads.records.filter {
-            $0.state == "downloading" || $0.state == "queued" || $0.state == "failed"
-        }
-    }
-
-    private var downloadedSongs: [Song] {
-        downloads.records
-            .filter { $0.state == "done" }
-            .compactMap(song(from:))
-            .sorted {
-                $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-            }
-    }
+    @State private var downloadedSongs: [Song] = []
+    @State private var active: [DownloadRecord] = []
 
     private var playbackContext: PlaybackContext {
         PlaybackContext(label: isOfflineMode ? "Offline Library" : "Downloaded", kind: .mix)
@@ -108,7 +95,7 @@ struct DownloadsView: View {
                         SongRow(
                             song: song,
                             showAlbum: true,
-                            trailing: (isEditing && canEdit)
+                            trailing: isEditing && canEdit
                                 ? AnyView(deleteSongButton(song.id))
                                 : nil,
                             onPlay: {
@@ -117,6 +104,8 @@ struct DownloadsView: View {
                                     context: playbackContext)
                             }
                         )
+                        // Include edit state so rows refresh without animating the whole List.
+                        .id("\(song.id)-edit-\(isEditing)")
                         .listRowBackground(Color.clear)
                         .listRowInsets(DromeTheme.DetailInsets.songRow)
                         .dromeHideListSeparators()
@@ -138,14 +127,16 @@ struct DownloadsView: View {
             if canEdit {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(isEditing ? "Done" : "Edit") {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                            isEditing.toggle()
-                        }
+                        // No withAnimation — animating every row’s trailing trash froze large libraries.
+                        isEditing.toggle()
                     }
                     .fontWeight(.semibold)
                 }
             }
         }
+        .onAppear { refreshLists() }
+        .onChange(of: downloads.downloadedCount) { _, _ in refreshLists() }
+        .onChange(of: downloads.records.count) { _, _ in refreshLists() }
         .onChange(of: downloadedSongs.isEmpty) { _, empty in
             if empty { isEditing = false }
         }
@@ -206,6 +197,19 @@ struct DownloadsView: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Delete download")
+    }
+
+    private func refreshLists() {
+        let records = downloads.records
+        active = records.filter {
+            $0.state == "downloading" || $0.state == "queued" || $0.state == "failed"
+        }
+        downloadedSongs = records
+            .filter { $0.state == "done" }
+            .compactMap(song(from:))
+            .sorted {
+                $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
     }
 
     private func song(from record: DownloadRecord) -> Song? {
