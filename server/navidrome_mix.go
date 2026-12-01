@@ -133,36 +133,6 @@ func (v *navidromeVerifier) mixSnapshot(ctx context.Context, creds subsonicCreds
 	return songs
 }
 
-func (v *navidromeVerifier) similarByArtists(ctx context.Context, creds subsonicCreds, artistIDs []string, per int) map[string][]mixTrack {
-	out := make(map[string][]mixTrack, len(artistIDs))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
-	for _, id := range artistIDs {
-		if id == "" {
-			continue
-		}
-		wg.Add(1)
-		go func(artistID string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			list := v.getSimilarSongs(ctx, creds, artistID, per)
-			tracks := make([]mixTrack, 0, len(list))
-			for _, s := range list {
-				if t := s.asMix(); t.ID != "" {
-					tracks = append(tracks, t)
-				}
-			}
-			mu.Lock()
-			out[artistID] = tracks
-			mu.Unlock()
-		}(id)
-	}
-	wg.Wait()
-	return out
-}
-
 func (v *navidromeVerifier) getStarredSongs(ctx context.Context, creds subsonicCreds) []ndSong {
 	raw, err := v.subsonicGET(ctx, "getStarred2", creds, nil)
 	if err != nil {
@@ -195,44 +165,6 @@ func (v *navidromeVerifier) getRandomSongs(ctx context.Context, creds subsonicCr
 		return nil
 	}
 	return body.RandomSongs.Song
-}
-
-func (v *navidromeVerifier) getSimilarSongs(ctx context.Context, creds subsonicCreds, artistID string, count int) []ndSong {
-	extra := url.Values{}
-	extra.Set("id", artistID)
-	extra.Set("count", itoa(count))
-	raw, err := v.subsonicGET(ctx, "getSimilarSongs2", creds, extra)
-	if err != nil {
-		return nil
-	}
-	var body struct {
-		Similar struct {
-			Song ndSongList `json:"song"`
-		} `json:"similarSongs2"`
-	}
-	if json.Unmarshal(raw, &body) != nil {
-		return nil
-	}
-	return body.Similar.Song
-}
-
-func (v *navidromeVerifier) getSongsByGenre(ctx context.Context, creds subsonicCreds, genre string, count int) []ndSong {
-	extra := url.Values{}
-	extra.Set("genre", genre)
-	extra.Set("count", itoa(count))
-	raw, err := v.subsonicGET(ctx, "getSongsByGenre", creds, extra)
-	if err != nil {
-		return nil
-	}
-	var body struct {
-		Songs struct {
-			Song ndSongList `json:"song"`
-		} `json:"songsByGenre"`
-	}
-	if json.Unmarshal(raw, &body) != nil {
-		return nil
-	}
-	return body.Songs.Song
 }
 
 func (v *navidromeVerifier) frequentAlbumSongs(ctx context.Context, creds subsonicCreds, albumLimit int) []ndSong {
@@ -298,30 +230,3 @@ func (v *navidromeVerifier) getAlbumSongs(ctx context.Context, creds subsonicCre
 	return body.Album.Song
 }
 
-func (v *navidromeVerifier) vibeGenreSongs(ctx context.Context, creds subsonicCreds, vibe string) []mixTrack {
-	spec, ok := vibeSpecs[vibe]
-	if !ok || len(spec.genres) == 0 {
-		return nil
-	}
-	var (
-		mu  sync.Mutex
-		out []mixTrack
-	)
-	var wg sync.WaitGroup
-	for g := range spec.genres {
-		wg.Add(1)
-		go func(genre string) {
-			defer wg.Done()
-			list := v.getSongsByGenre(ctx, creds, genre, 40)
-			mu.Lock()
-			for _, s := range list {
-				if t := s.asMix(); t.ID != "" {
-					out = append(out, t)
-				}
-			}
-			mu.Unlock()
-		}(g)
-	}
-	wg.Wait()
-	return out
-}

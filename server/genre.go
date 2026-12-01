@@ -5,8 +5,8 @@ import (
 	"unicode"
 )
 
-// normalizeGenre maps messy tags onto a small curated set so Daily Mixes
-// cluster by taste, not by whatever string the files happened to carry.
+// normalizeGenre maps messy tags onto a small curated set (shared helpers /
+// tests; on-device Made for you does its own genre normalization).
 func normalizeGenre(raw string) string {
 	key := genreKey(raw)
 	if key == "" {
