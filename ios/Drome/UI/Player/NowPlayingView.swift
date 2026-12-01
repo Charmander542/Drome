@@ -410,23 +410,20 @@ struct NowPlayingView: View {
     }
 
     private var dismissGesture: some Gesture {
-        // Low threshold so the sheet tracks the finger immediately — no
-        // rubber-band / layout settle before dismissY moves.
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+        // Wait for a clear downward commitment before locking. A low threshold
+        // let tiny vertical wobble during horizontal art swipes steal the pan.
+        DragGesture(minimumDistance: 20, coordinateSpace: .global)
             .onChanged { value in
                 guard !isDismissClosing else { return }
                 let dy = value.translation.height
                 let dx = value.translation.width
                 if !isDismissDragging {
-                    guard dy > 6, dy >= abs(dx) * 1.05 else { return }
+                    // Art swipe already owns this pan — don't yank it away.
+                    guard artDragX == 0 else { return }
+                    // Need real downward travel and clear vertical dominance so
+                    // near-horizontal album-art skips survive a little dy noise.
+                    guard dy > 28, dy >= abs(dx) * 1.75 else { return }
                     isDismissDragging = true
-                    // Cancel any in-progress art drag so an angled swipe can't
-                    // both dismiss and skip to the next track.
-                    if artDragX != 0 {
-                        var artTxn = Transaction()
-                        artTxn.disablesAnimations = true
-                        withTransaction(artTxn) { artDragX = 0 }
-                    }
                     if frozenPaneHeight == nil {
                         frozenPaneHeight = max(0, sheetHeight - (Self.windowSafeAreaInsets.top + 96))
                     }
@@ -438,7 +435,7 @@ struct NowPlayingView: View {
                 }
             }
             .onEnded { value in
-                guard !isDismissClosing else { return }
+                guard !isDismissClosing, isDismissDragging else { return }
                 finishDismiss(
                     translation: value.translation.height,
                     predicted: value.predictedEndTranslation.height)
@@ -663,12 +660,12 @@ struct NowPlayingView: View {
         DragGesture(minimumDistance: 20)
             .onChanged { value in
                 guard !artSwipeAnimating else { return }
-                // Yield to sheet dismiss — angled downs must not also scrub art.
+                // Yield to sheet dismiss — clear downs must not also scrub art.
                 guard !isDismissDragging, !isDismissClosing else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                // Clearly horizontal only (was 0.7 — angled swipes double-fired).
-                guard abs(dx) > abs(dy) * 1.35 else { return }
+                // Prefer horizontal once dx leads; allow modest vertical wobble.
+                guard abs(dx) > 16, abs(dx) > abs(dy) * 1.15 else { return }
                 var limited = dx
                 if limited > 0, !canSwipeArtPrevious {
                     limited = rubberBand(limited, limit: containerWidth * 0.22)
@@ -690,8 +687,8 @@ struct NowPlayingView: View {
                 let dx = value.translation.width
                 let dy = value.translation.height
                 let predicted = value.predictedEndTranslation.width
-                // Prefer close over skip when the finger traveled meaningfully down.
-                guard abs(dx) > abs(dy) * 1.35 else {
+                // Prefer close over skip only when the pan was clearly vertical.
+                guard abs(dx) > abs(dy) * 1.15 else {
                     withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
                         artDragX = 0
                     }
