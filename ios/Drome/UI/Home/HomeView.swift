@@ -48,7 +48,7 @@ struct HomeView: View {
                             subtitle: "From ratings, plays, and similar artists — refreshes daily.",
                             isLoading: mixesLoading,
                             loadError: mixesError,
-                            onRetry: { Task { await loadMixes() } }
+                            onRetry: { Task { await loadMixes(force: true) } }
                         )
                         // Temporarily hidden — revisit OutsidePicksRail / "Get these".
                         // OutsidePicksRail()
@@ -78,10 +78,12 @@ struct HomeView: View {
                     if let error, recentEntries.isEmpty && newest.isEmpty {
                         if dynamicTypeSize.isAccessibilitySize {
                             ErrorStateView(message: error, expandsToFill: false) {
-                                Task { await loadAll() }
+                                Task { await loadAll(force: true) }
                             }
                         } else {
-                            ErrorStateView(message: error) { Task { await loadAll() } }
+                            ErrorStateView(message: error) {
+                                Task { await loadAll(force: true) }
+                            }
                         }
                     } else if !isLoading && recentEntries.isEmpty
                                 && newest.isEmpty && dailyMixes.isEmpty {
@@ -114,8 +116,8 @@ struct HomeView: View {
         .overlay(alignment: .topTrailing) {
             stickySettingsButton
         }
-        .task(id: session.id) { await loadAll() }
-        .refreshable { await loadAll() }
+        .task(id: session.id) { await loadAll(force: false) }
+        .refreshable { await loadAll(force: true) }
         .onChange(of: tabPopToRootTrigger) { _, trigger in
             guard trigger > 0 else { return }
             dismissHomeSheets()
@@ -199,16 +201,16 @@ struct HomeView: View {
         showSettings = false
     }
 
-    private func loadAll() async {
-        // Home rails + mixes in parallel. Each paints from disk first so a
-        // slow non-VPN library/companion path doesn't leave placeholders up.
-        async let home: Void = loadHome()
-        async let mixes: Void = loadMixes()
+    private func loadAll(force: Bool) async {
+        // Aura Home pattern: paint disk snapshot first, refresh in parallel,
+        // skip network within TTL unless pull-to-refresh.
+        async let home: Void = loadHome(force: force)
+        async let mixes: Void = loadMixes(force: force)
         await home
         await mixes
     }
 
-    private func loadHome() async {
+    private func loadHome(force: Bool) async {
         error = nil
         let userKey = session.account.userKey
         let serverKey = session.account.serverKey
@@ -227,14 +229,27 @@ struct HomeView: View {
             }
             homePlaylists = Self.rankedHomePlaylists(visible, recent: recent)
         }
+        var newestSavedAt: Date?
         if let cachedNewest = HomeRailCache.newest(serverKey: serverKey),
-           !cachedNewest.isEmpty {
-            newest = cachedNewest
+           !cachedNewest.albums.isEmpty {
+            newest = cachedNewest.albums
+            newestSavedAt = cachedNewest.savedAt
         }
 
         let paintedFromCache = !homePlaylists.isEmpty || !newest.isEmpty || !recent.isEmpty
         isLoading = !paintedFromCache
         defer { isLoading = false }
+
+        // Aura `applyCache`: warm art as soon as rails exist so cards aren't grey.
+        if paintedFromCache {
+            warmHomeCovers(recent: recent, albums: newest, playlists: homePlaylists)
+        }
+
+        // Aura 60s throttle — keep the snapshot unless the user pulled.
+        if !force, paintedFromCache, let savedAt = newestSavedAt,
+           HomeRailCache.isFresh(savedAt) {
+            return
+        }
 
         do {
             // Short timeouts — session defaults are 180s for streaming and would
@@ -260,7 +275,7 @@ struct HomeView: View {
         }
     }
 
-    private func loadMixes() async {
+    private func loadMixes(force: Bool) async {
         guard let client = session.wishlist else {
             dailyMixes = []
             mixesLoading = false
@@ -270,8 +285,9 @@ struct HomeView: View {
         let userKey = session.account.userKey
 
         // Instant paint from yesterday's / today's last successful fetch.
+        let cachedMixes = HomeRailCache.mixes(userKey: userKey)
         if dailyMixes.isEmpty,
-           let cached = HomeRailCache.mixes(userKey: userKey),
+           let cached = cachedMixes,
            !cached.mixes.isEmpty {
             let cleaned = Self.withoutOutOfRotation(
                 cached.mixes, excluded: session.rotation.excludedIDs)
@@ -279,10 +295,17 @@ struct HomeView: View {
             dailyMixesDate = cached.date
             mixesLoading = false
             mixesError = nil
+            warmMixCovers(cleaned)
         } else if dailyMixes.isEmpty {
             mixesLoading = true
         }
         defer { mixesLoading = false }
+
+        if !force, !dailyMixes.isEmpty,
+           let savedAt = cachedMixes?.savedAt,
+           HomeRailCache.isFresh(savedAt) {
+            return
+        }
 
         // OOR refresh is already kicked from session startup — don't block the
         // companion mixes GET on another getPlaylists round-trip.
@@ -317,9 +340,7 @@ struct HomeView: View {
             dailyMixesDate = response.date
             mixesError = nil
             HomeRailCache.storeMixes(cleaned, date: response.date, userKey: userKey)
-            let mixCovers = cleaned.flatMap { $0.coverArtIds.prefix(4) }
-            let mixURLs = mixCovers.compactMap { session.artworkURL(id: $0, size: 300) }
-            ImageLoader.shared.prefetch(mixURLs, limit: 24, priority: .userInitiated)
+            warmMixCovers(cleaned)
         } catch is CancellationError {
             return
         } catch {
@@ -329,6 +350,12 @@ struct HomeView: View {
             dailyMixesDate = nil
             mixesError = CompanionNetworkError.shortReason(for: error)
         }
+    }
+
+    private func warmMixCovers(_ mixes: [DailyMix]) {
+        let mixCovers = mixes.flatMap { $0.coverArtIds.prefix(4) }
+        let mixURLs = mixCovers.compactMap { session.artworkURL(id: $0, size: 300) }
+        ImageLoader.shared.prefetch(mixURLs, limit: 24, priority: .userInitiated)
     }
 
     /// Prefer recently played playlists, then frequently updated / larger ones.

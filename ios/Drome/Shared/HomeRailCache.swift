@@ -1,8 +1,12 @@
 import Foundation
 
-/// Disk-backed Home rails so restart paints Daily Mixes / Newest before the
-/// slow non-VPN library round-trip finishes. Playlists reuse `LibraryListCatalog`.
+/// Disk-backed Home rails — Aura `HomeDataCache` shape (GPL-3.0, see NOTICE):
+/// paint the last snapshot before any network, then refresh quietly.
+/// Playlists reuse `LibraryListCatalog`.
 enum HomeRailCache {
+    /// Aura-style in-session skip: don't re-hit the library within this window
+    /// unless the user pull-to-refreshes.
+    static let refreshTTL: TimeInterval = 60
     private struct MixFile: Codable {
         var date: String?
         var mixes: [DailyMix]
@@ -20,18 +24,18 @@ enum HomeRailCache {
 
     // MARK: - Daily mixes (keyed by userKey)
 
-    static func mixes(userKey: String) -> (date: String?, mixes: [DailyMix])? {
+    static func mixes(userKey: String) -> (date: String?, mixes: [DailyMix], savedAt: Date)? {
         lock.lock()
         if let mem = mixesMem[userKey] {
             lock.unlock()
-            return (mem.date, mem.mixes)
+            return (mem.date, mem.mixes, mem.savedAt)
         }
         lock.unlock()
         guard let file = read(MixFile.self, name: "mixes-\(safe(userKey)).json") else { return nil }
         lock.lock()
         mixesMem[userKey] = file
         lock.unlock()
-        return (file.date, file.mixes)
+        return (file.date, file.mixes, file.savedAt)
     }
 
     static func storeMixes(_ mixes: [DailyMix], date: String?, userKey: String) {
@@ -44,11 +48,11 @@ enum HomeRailCache {
 
     // MARK: - Newest albums (keyed by serverKey)
 
-    static func newest(serverKey: String) -> [Album]? {
+    static func newest(serverKey: String) -> (albums: [Album], savedAt: Date)? {
         lock.lock()
         if let mem = newestMem[serverKey] {
             lock.unlock()
-            return mem.albums
+            return (mem.albums, mem.savedAt)
         }
         lock.unlock()
         guard let file = read(NewestFile.self, name: "newest-\(safe(serverKey)).json") else {
@@ -57,7 +61,7 @@ enum HomeRailCache {
         lock.lock()
         newestMem[serverKey] = file
         lock.unlock()
-        return file.albums
+        return (file.albums, file.savedAt)
     }
 
     static func storeNewest(_ albums: [Album], serverKey: String) {
@@ -66,6 +70,10 @@ enum HomeRailCache {
         newestMem[serverKey] = file
         lock.unlock()
         write(file, name: "newest-\(safe(serverKey)).json")
+    }
+
+    static func isFresh(_ savedAt: Date, now: Date = Date()) -> Bool {
+        now.timeIntervalSince(savedAt) < refreshTTL
     }
 
     // MARK: - Disk
