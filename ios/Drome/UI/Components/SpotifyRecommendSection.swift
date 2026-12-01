@@ -9,6 +9,8 @@ struct SpotifyMissingTracksSection: View {
     let query: String
     /// Local tracks used to filter out songs already owned.
     let ownedSongs: [Song]
+    /// Album pages omit the secondary caption for a cleaner Aura-like row.
+    var showsSubtitle: Bool = true
 
     @EnvironmentObject private var session: AppSession
 
@@ -42,10 +44,12 @@ struct SpotifyMissingTracksSection: View {
                                     Text(buttonTitle)
                                         .font(DromeTheme.rowTitle)
                                         .foregroundStyle(.white)
-                                    Text("Search Spotify for popular tracks missing from your library")
-                                        .font(.caption)
-                                        .foregroundStyle(DromeTheme.muted)
-                                        .lineLimit(2)
+                                    if showsSubtitle {
+                                        Text("Search Spotify for popular tracks missing from your library")
+                                            .font(.caption)
+                                            .foregroundStyle(DromeTheme.muted)
+                                            .lineLimit(2)
+                                    }
                                 }
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right")

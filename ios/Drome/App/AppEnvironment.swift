@@ -484,7 +484,8 @@ final class AppSession: ObservableObject, Identifiable {
     }
 
     /// Prefer locally downloaded cover art when present (offline-safe).
-    /// Remote / Funnel hosts clamp `size` via `PlaybackPreferences.remoteCoverMaxSize`.
+    /// Remote / Funnel hosts clamp `size` via `PlaybackPreferences.remoteCoverMaxSize`
+    /// (floor `minimumCoverSize` so we never pull muddy thumbs).
     /// Local files are tagged with `?size=` so ImageLoader downsamples for list cells
     /// instead of painting hero-resolution bitmaps in every row.
     func artworkURL(id: String?, size: Int = 600) -> URL? {

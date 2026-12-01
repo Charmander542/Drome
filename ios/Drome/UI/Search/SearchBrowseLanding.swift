@@ -313,7 +313,7 @@ struct SearchBrowseLanding: View {
             let pick = candidates[genre.id]?.first { !used.contains($0) }
             guard let coverId = pick else { continue }
             used.insert(coverId)
-            if let url = session.artworkURL(id: coverId, size: 300) {
+            if let url = session.artworkURL(id: coverId, size: 600) {
                 urls[genre.id] = url
             }
         }
@@ -323,51 +323,61 @@ struct SearchBrowseLanding: View {
     }
 }
 
-/// Genre card — no blend modes (they were wiping the title inside NavigationLink).
+/// Genre card — Aura / Spotify browse energy: bold title locked to the top-left,
+/// tinted album art washed into a saturated field (never a bare flat chip).
 private struct SearchGenreTile: View {
     let title: String
     let artworkURL: URL?
     let color: Color
 
     var body: some View {
-        // Opaque fill (not Color.clear) so the Button always owns the hit box —
-        // clear frames can drop taps until artwork finishes loading.
         ZStack(alignment: .topLeading) {
-            color
+            // Saturated field so the title always reads, even before art arrives.
+            LinearGradient(
+                colors: [color, color.opacity(0.72)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing)
+
             if let artworkURL {
-                RemoteImage(url: artworkURL, holdImageWhileLoading: true)
-                    .scaledToFill()
-                    .grayscale(1)
-                    .opacity(0.58)
-                    .colorMultiply(color)
-                    .allowsHitTesting(false)
+                GeometryReader { geo in
+                    RemoteImage(url: artworkURL, holdImageWhileLoading: true)
+                        .scaledToFill()
+                        .frame(width: geo.size.width * 0.72, height: geo.size.height * 0.92)
+                        .rotationEffect(.degrees(18))
+                        .offset(x: geo.size.width * 0.42, y: geo.size.height * 0.18)
+                        .opacity(0.55)
+                        .allowsHitTesting(false)
+                }
+                .allowsHitTesting(false)
             }
+
+            // Keep the title legible over the rotated cover.
             LinearGradient(
                 colors: [
-                    Color.black.opacity(0.72),
-                    Color.black.opacity(0.28),
+                    Color.black.opacity(0.55),
+                    Color.black.opacity(0.12),
                     .clear,
                 ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing)
+                .allowsHitTesting(false)
 
             Text(title)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundColor(.white)
+                .font(.system(size: 20, weight: .heavy))
+                .foregroundStyle(.white)
                 .multilineTextAlignment(.leading)
                 .lineLimit(2)
-                .minimumScaleFactor(0.8)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                .padding(12)
+                .minimumScaleFactor(0.75)
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 104)
+        .frame(height: 112)
         .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
     }

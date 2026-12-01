@@ -115,9 +115,14 @@ enum PlaybackPreferences {
     /// to spare home upload when resilient streaming is on.
     nonisolated static var remoteMaxBitRate: Int { 192 }
 
-    /// Cap getCoverArt `size=` over Funnel/remote so grids don't pull 600–1200px.
+    /// Cap getCoverArt `size=` over Funnel/remote. Kept high enough that album /
+    /// playlist heroes stay sharp — 200px looked soft on modern phones.
     /// `nonisolated`: pure constant; called from nonisolated `SubsonicClient`.
-    nonisolated static var remoteCoverMaxSize: Int { 200 }
+    nonisolated static var remoteCoverMaxSize: Int { 800 }
+
+    /// Never ask the server for a cover smaller than this — tiny thumbs look muddy
+    /// once UIKit upscales them into list cells and rails.
+    nonisolated static var minimumCoverSize: Int { 160 }
 
     /// Offline download quality. Defaults to High — Spotify-sized storage instead
     /// of shipping full FLAC onto the phone.
@@ -151,12 +156,14 @@ enum PlaybackPreferences {
         return cellularMaxBitRate
     }
 
-    /// Clamp requested cover pixel size when the server host is remote.
+    /// Clamp requested cover pixel size when the server host is remote, and
+    /// enforce a floor so we never pull muddy thumbs.
     /// `nonisolated`: pure (host + constant); safe off the main actor.
     nonisolated static func clampedCoverSize(_ requested: Int, serverHost: String?) -> Int {
         guard requested > 0 else { return requested }
-        if isLocalNetworkHost(serverHost) { return requested }
-        return min(requested, remoteCoverMaxSize)
+        let floored = max(requested, minimumCoverSize)
+        if isLocalNetworkHost(serverHost) { return floored }
+        return min(floored, remoteCoverMaxSize)
     }
 
     /// True when `host` looks like a LAN address (not Tailscale CGNAT / public).
