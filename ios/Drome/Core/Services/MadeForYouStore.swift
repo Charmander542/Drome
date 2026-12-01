@@ -83,12 +83,18 @@ enum MadeForYouStore {
         UserDefaults.standard.object(forKey: dateKey(userKey)) as? Date
     }
 
-    /// Cheap no-op when the shelf is still fresh for this daypart.
+    /// In-flight rebuild — Home / CarPlay / Settings must not race regenerates.
+    private static var rebuildTask: Task<[DailyMix], Never>?
+
+    /// Cheap no-op when the shelf is still fresh. Daypart card can swap in place
+    /// without reshuffling Daily Mix packs; New Picks never forces a full rebuild.
     static func refreshIfNeeded(session: AppSession) async -> [DailyMix] {
         let userKey = session.account.userKey
-        let mixes = cached(userKey: userKey)
-        // Drop vibe / genre / Nonstop shelf cards from older builds.
-        if mixes.contains(where: {
+        let raw = cached(userKey: userKey)
+        var mixes = usable(raw)
+
+        // Legacy shelf shapes → one rebuild, then stick.
+        if raw.contains(where: {
             $0.id.hasPrefix("mfy.vibe.")
                 || $0.id.hasPrefix("mfy.genre.")
                 || $0.id == "mfy.nonstop"
@@ -96,39 +102,84 @@ enum MadeForYouStore {
         }) {
             return await regenerate(session: session)
         }
-        if MadeForYouPreferences.daypartEnabled,
-           !mixes.contains(where: { $0.id.hasPrefix("mfy.daypart.") }) {
+
+        if mixes.isEmpty || needsFullRebuild(userKey: userKey) {
             return await regenerate(session: session)
         }
-        let wantsNewPicks = session.wishlist != nil
-        let hasNewPicks = mixes.contains(where: { $0.id == "mfy.newpicks" })
-        if wantsNewPicks != hasNewPicks {
-            return await regenerate(session: session)
+
+        var changed = false
+
+        // Time-of-day changed: refresh only that card; keep Daily Mix packs.
+        if MadeForYouPreferences.daypartEnabled {
+            let daypart = Daypart.current
+            let daypartID = "mfy.daypart.\(daypart.rawValue)"
+            if !mixes.contains(where: { $0.id == daypartID }) {
+                let next = await replaceDaypartCard(in: mixes, session: session, daypart: daypart)
+                if next.map(\.id) != mixes.map(\.id)
+                    || next.first(where: { $0.id.hasPrefix("mfy.daypart.") })?.coverArtIds
+                    != mixes.first(where: { $0.id.hasPrefix("mfy.daypart.") })?.coverArtIds {
+                    mixes = next
+                    changed = true
+                }
+            }
+        } else if mixes.contains(where: { $0.id.hasPrefix("mfy.daypart.") }) {
+            mixes = mixes.filter { !$0.id.hasPrefix("mfy.daypart.") }
+            changed = true
         }
-        let bucket = Daypart.current.rawValue
-        if needsRegeneration(userKey: userKey, hasMixes: !mixes.isEmpty, bucket: bucket) {
-            return await regenerate(session: session)
+
+        // Companion New Picks: try once per day when missing; never drop packs.
+        if session.wishlist != nil,
+           !mixes.contains(where: { $0.id == "mfy.newpicks" }),
+           shouldRetryNewPicks(userKey: userKey) {
+            let next = await appendNewPicksIfPossible(to: mixes, session: session)
+            if next.contains(where: { $0.id == "mfy.newpicks" }) {
+                mixes = next
+                changed = true
+                clearNewPicksRetry(userKey: userKey)
+            } else {
+                markNewPicksRetry(userKey: userKey)
+            }
+        }
+
+        if changed {
+            // Don't reset the 8h pack clock — only the daypart / New Picks patch changed.
+            save(mixes, userKey: userKey, bucket: Daypart.current.rawValue, touchGeneratedAt: false)
+            HomeRailCache.storeMixes(mixes, date: Daypart.current.rawValue, userKey: userKey)
         }
         return mixes
     }
 
     static func regenerate(session: AppSession) async -> [DailyMix] {
+        if let existing = rebuildTask {
+            return await existing.value
+        }
+        let task = Task<[DailyMix], Never> { @MainActor in
+            await rebuildShelf(session: session)
+        }
+        rebuildTask = task
+        let result = await task.value
+        if rebuildTask != nil { rebuildTask = nil }
+        return result
+    }
+
+    private static func rebuildShelf(session: AppSession) async -> [DailyMix] {
         guard MadeForYouPreferences.anyShelfEnabled else {
             clear(userKey: session.account.userKey)
             return []
         }
 
         let userKey = session.account.userKey
+        let previous = usable(cached(userKey: userKey))
         let length = MadeForYouPreferences.length
         let daypart = Daypart.current
+        let daySeed = shelfSeed(userKey: userKey)
         let served = servedIDs(userKey: userKey)
         var used = Set<String>()
         var built: [DailyMix] = []
-        var packIndex = 0
 
         func append(id: String, index: Int, title: String, subtitle: String,
-                    colors: [String], songs: [Song], minimum: Int = minSongs) {
-            guard songs.count >= minimum, built.count < maxCards else { return }
+                    colors: [String], songs: [Song], minimum: Int = minSongs) -> Bool {
+            guard songs.count >= minimum, built.count < maxCards else { return false }
             let covers = coverIDs(from: songs)
             built.append(DailyMix(
                 id: id,
@@ -139,6 +190,7 @@ enum MadeForYouStore {
                 coverArtIds: covers,
                 songs: songs))
             used.formUnion(songs.map(\.id))
+            return true
         }
 
         if MadeForYouPreferences.daypartEnabled {
@@ -148,7 +200,7 @@ enum MadeForYouStore {
                 length: length,
                 used: used,
                 served: served)
-            append(
+            _ = append(
                 id: "mfy.daypart.\(daypart.rawValue)",
                 index: 0,
                 title: daypart.title,
@@ -158,45 +210,82 @@ enum MadeForYouStore {
         }
 
         if MadeForYouPreferences.dailyMixesEnabled {
-            let clusters = await listeningClusters(session: session)
-            for cluster in clusters {
+            let clusters = await listeningClusters(session: session, seed: daySeed)
+            var packIndex = 0
+            for (clusterIndex, cluster) in clusters.enumerated() {
                 guard packIndex < maxDailyMixes else { break }
                 let songs = await fillCluster(
                     cluster,
                     session: session,
                     length: length,
                     used: used,
-                    served: served)
-                packIndex += 1
-                append(
-                    id: "daily-\(packIndex)",
-                    index: packIndex,
-                    title: "Daily Mix \(packIndex)",
+                    served: served,
+                    seed: daySeed &+ UInt64(clusterIndex) &+ 17)
+                let next = packIndex + 1
+                if append(
+                    id: "daily-\(next)",
+                    index: next,
+                    title: "Daily Mix \(next)",
                     subtitle: cluster.subtitle,
-                    colors: mixPalettes[(packIndex - 1) % mixPalettes.count],
+                    colors: mixPalettes[(next - 1) % mixPalettes.count],
                     songs: songs)
+                {
+                    packIndex = next
+                }
+            }
+
+            // Prefer a stable pack count: fill gaps from the previous shelf.
+            if packIndex < maxDailyMixes {
+                var keptSongSets = Set(
+                    built.filter { $0.id.hasPrefix("daily-") }.map { Set($0.songs.map(\.id)) }
+                )
+                let previousPacks = previous
+                    .filter { $0.id.hasPrefix("daily-") && $0.songs.count >= minSongs }
+                    .sorted { $0.index < $1.index }
+                for old in previousPacks {
+                    guard packIndex < maxDailyMixes else { break }
+                    // Keep existing slot ids; only append packs we don't already have.
+                    guard !built.contains(where: { $0.id == old.id }) else { continue }
+                    let songSet = Set(old.songs.map(\.id))
+                    guard keptSongSets.insert(songSet).inserted else { continue }
+                    packIndex += 1
+                    let id = "daily-\(packIndex)"
+                    if old.id == id, old.index == packIndex {
+                        built.append(old)
+                    } else {
+                        built.append(DailyMix(
+                            id: id,
+                            index: packIndex,
+                            title: "Daily Mix \(packIndex)",
+                            subtitle: old.subtitle,
+                            colors: mixPalettes[(packIndex - 1) % mixPalettes.count],
+                            coverArtIds: old.coverArtIds,
+                            songs: old.songs))
+                    }
+                    used.formUnion(old.songs.map(\.id))
+                }
             }
         }
 
-        // Wishlist companion: New Picks from the discover inbox (preview queue).
-        if session.wishlist != nil, built.count < maxCards {
+        // Wishlist companion: New Picks (optional — failure must not wipe packs).
+        if session.wishlist != nil {
             let songs = await buildNewPicks(session: session, length: min(length, 30))
-            append(
-                id: "mfy.newpicks",
-                index: packIndex + 1,
-                title: "New Picks",
-                subtitle: "Fresh for you — preview, then add if you want it",
-                colors: ["#2A9D8F", "#1D3557"],
-                songs: songs,
-                minimum: minNewPicks)
+            if songs.count >= minNewPicks {
+                let packCount = built.filter { $0.id.hasPrefix("daily-") }.count
+                _ = append(
+                    id: "mfy.newpicks",
+                    index: packCount + 1,
+                    title: "New Picks",
+                    subtitle: "Fresh for you — preview, then add if you want it",
+                    colors: ["#2A9D8F", "#1D3557"],
+                    songs: songs,
+                    minimum: minNewPicks)
+            } else if let old = previous.first(where: { $0.id == "mfy.newpicks" }) {
+                built.append(old)
+            }
         }
 
         if built.isEmpty {
-            let previous = cached(userKey: userKey).filter {
-                !$0.id.hasPrefix("mfy.vibe.")
-                    && !$0.id.hasPrefix("mfy.genre.")
-                    && $0.id != "mfy.nonstop"
-            }
             if !previous.isEmpty { return previous }
             return []
         }
@@ -205,6 +294,73 @@ enum MadeForYouStore {
         recordServed(built.flatMap { $0.songs.map(\.id) }, userKey: userKey)
         HomeRailCache.storeMixes(built, date: daypart.rawValue, userKey: userKey)
         return built
+    }
+
+    private static func usable(_ mixes: [DailyMix]) -> [DailyMix] {
+        mixes.filter {
+            $0.id.hasPrefix("daily-")
+                || $0.id.hasPrefix("mfy.daypart.")
+                || $0.id == "mfy.newpicks"
+        }
+    }
+
+    private static func replaceDaypartCard(
+        in mixes: [DailyMix],
+        session: AppSession,
+        daypart: Daypart
+    ) async -> [DailyMix] {
+        // Keep Daily Mix / New Picks song IDs reserved so packs don't lose their covers.
+        var reserved = Set<String>()
+        for mix in mixes where mix.id.hasPrefix("daily-") || mix.id == "mfy.newpicks" {
+            reserved.formUnion(mix.songs.map(\.id))
+        }
+        let songs = await buildVibe(
+            daypart.vibe,
+            session: session,
+            length: MadeForYouPreferences.length,
+            used: reserved,
+            served: [])
+        guard songs.count >= minSongs else { return mixes }
+        let card = DailyMix(
+            id: "mfy.daypart.\(daypart.rawValue)",
+            index: 0,
+            title: daypart.title,
+            subtitle: daypart.subtitle,
+            colors: daypart.colors,
+            coverArtIds: coverIDs(from: songs),
+            songs: songs)
+        var next = mixes.filter { !$0.id.hasPrefix("mfy.daypart.") }
+        next.insert(card, at: 0)
+        return next
+    }
+
+    private static func appendNewPicksIfPossible(
+        to mixes: [DailyMix],
+        session: AppSession
+    ) async -> [DailyMix] {
+        let songs = await buildNewPicks(session: session, length: min(MadeForYouPreferences.length, 30))
+        guard songs.count >= minNewPicks else { return mixes }
+        let packCount = mixes.filter { $0.id.hasPrefix("daily-") }.count
+        var next = mixes
+        next.append(DailyMix(
+            id: "mfy.newpicks",
+            index: packCount + 1,
+            title: "New Picks",
+            subtitle: "Fresh for you — preview, then add if you want it",
+            colors: ["#2A9D8F", "#1D3557"],
+            coverArtIds: coverIDs(from: songs),
+            songs: songs))
+        return next
+    }
+
+    /// Stable per user + calendar day so packs don't reshuffle on every Home visit.
+    private static func shelfSeed(userKey: String) -> UInt64 {
+        let day = ISO8601DateFormatter().string(from: Calendar.current.startOfDay(for: Date()))
+        var hash: UInt64 = 5381
+        for b in (userKey + "|" + day).utf8 {
+            hash = ((hash &<< 5) &+ hash) &+ UInt64(b)
+        }
+        return hash == 0 ? 1 : hash
     }
 
     private static var maxCards: Int { 1 + maxDailyMixes + 1 }
@@ -227,7 +383,7 @@ enum MadeForYouStore {
     }
 
     /// Top listening artists grouped by genre (companion-style Daily Mix seeds).
-    private static func listeningClusters(session: AppSession) async -> [ArtistCluster] {
+    private static func listeningClusters(session: AppSession, seed: UInt64) async -> [ArtistCluster] {
         let history = (try? session.database.playHistorySongs(
             userKey: session.account.userKey, limit: 250)) ?? []
         var artistScore: [String: Double] = [:]
@@ -279,11 +435,15 @@ enum MadeForYouStore {
             byGenre[bucket, default: []].append((key, score))
         }
 
-        let buckets = byGenre
-            .map { genre, artists -> (genre: String, artists: [(key: String, score: Double)], score: Double) in
+        let buckets = seededStableSort(
+            byGenre.map { genre, artists -> (genre: String, artists: [(key: String, score: Double)], score: Double) in
                 (genre, artists.sorted { $0.score > $1.score }, artists.reduce(0) { $0 + $1.score })
-            }
-            .sorted { $0.score > $1.score }
+            },
+            seed: seed
+        ) { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.genre < rhs.genre
+        }
 
         var used = Set<String>()
         var clusters: [ArtistCluster] = []
@@ -324,7 +484,8 @@ enum MadeForYouStore {
         session: AppSession,
         length: Int,
         used: Set<String>,
-        served: Set<String>
+        served: Set<String>,
+        seed: UInt64
     ) async -> [Song] {
         let client = session.client
         var pool: [Song] = []
@@ -349,7 +510,7 @@ enum MadeForYouStore {
             pool += (try? await client.randomSongs(size: 60)) ?? []
         }
         pool = applyGenreExclusions(pool)
-        return rested(pool, used: used, served: served, length: length)
+        return rested(pool, used: used, served: served, length: length, seed: seed)
     }
 
     // MARK: - Builders
@@ -428,12 +589,13 @@ enum MadeForYouStore {
         _ songs: [Song],
         used: Set<String>,
         served: Set<String>,
-        length: Int
+        length: Int,
+        seed: UInt64
     ) -> [Song] {
         var seen = Set<String>()
         var fresh: [Song] = []
         var recycle: [Song] = []
-        for song in songs.shuffled() {
+        for song in seededShuffle(songs, seed: seed) {
             guard seen.insert(song.id).inserted else { continue }
             if used.contains(song.id) { continue }
             if !allowsGenre(song) { continue }
@@ -445,6 +607,39 @@ enum MadeForYouStore {
             if fresh.count >= length { return Array(fresh.prefix(length)) }
         }
         return Array((fresh + recycle).prefix(length))
+    }
+
+    private struct SeededGenerator: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state = state &* 6364136223846793005 &+ 1
+            return state
+        }
+    }
+
+    private static func seededShuffle<T>(_ items: [T], seed: UInt64) -> [T] {
+        var rng = SeededGenerator(state: seed == 0 ? 1 : seed)
+        return items.shuffled(using: &rng)
+    }
+
+    private static func seededStableSort<T>(
+        _ items: [T],
+        seed: UInt64,
+        areInOrder: (T, T) -> Bool
+    ) -> [T] {
+        // Score-primary sort; seed only breaks equal runs so the day stays fixed.
+        let keyed = items.enumerated().map { offset, value -> (T, UInt64, Int) in
+            var hash = seed &+ UInt64(offset) &* 0x9E3779B97F4A7C15
+            hash ^= hash &>> 30
+            hash &*= 0xBF58476D1CE4E5B9
+            return (value, hash, offset)
+        }
+        return keyed.sorted { a, b in
+            if areInOrder(a.0, b.0) { return true }
+            if areInOrder(b.0, a.0) { return false }
+            if a.1 != b.1 { return a.1 < b.1 }
+            return a.2 < b.2
+        }.map(\.0)
     }
 
     private static func applyGenreExclusions(_ songs: [Song]) -> [Song] {
@@ -481,19 +676,25 @@ enum MadeForYouStore {
 
     // MARK: - Cache
 
-    private static func needsRegeneration(userKey: String, hasMixes: Bool, bucket: String) -> Bool {
-        guard hasMixes,
-              UserDefaults.standard.string(forKey: bucketKey(userKey)) == bucket,
-              let last = generatedAt(userKey: userKey)
-        else { return true }
+    /// Full rebuild only when empty or the shelf is older than `staleAfter`.
+    /// Daypart changes are handled in place — they must not reshuffle Daily Mixes.
+    private static func needsFullRebuild(userKey: String) -> Bool {
+        guard let last = generatedAt(userKey: userKey) else { return true }
         return Date().timeIntervalSince(last) > staleAfter
     }
 
-    private static func save(_ mixes: [DailyMix], userKey: String, bucket: String) {
+    private static func save(
+        _ mixes: [DailyMix],
+        userKey: String,
+        bucket: String,
+        touchGeneratedAt: Bool = true
+    ) {
         if let data = try? JSONEncoder().encode(mixes) {
             UserDefaults.standard.set(data, forKey: contentsKey(userKey))
         }
-        UserDefaults.standard.set(Date(), forKey: dateKey(userKey))
+        if touchGeneratedAt {
+            UserDefaults.standard.set(Date(), forKey: dateKey(userKey))
+        }
         UserDefaults.standard.set(bucket, forKey: bucketKey(userKey))
     }
 
@@ -501,7 +702,27 @@ enum MadeForYouStore {
         UserDefaults.standard.removeObject(forKey: contentsKey(userKey))
         UserDefaults.standard.removeObject(forKey: dateKey(userKey))
         UserDefaults.standard.removeObject(forKey: bucketKey(userKey))
+        clearNewPicksRetry(userKey: userKey)
         HomeRailCache.storeMixes([], date: nil, userKey: userKey)
+    }
+
+    private static func newPicksRetryKey(_ userKey: String) -> String {
+        "mfy.newpicks.retry.\(userKey)"
+    }
+
+    private static func shouldRetryNewPicks(userKey: String) -> Bool {
+        guard let last = UserDefaults.standard.object(forKey: newPicksRetryKey(userKey)) as? Date
+        else { return true }
+        // Don't hammer Deezer / rediscover on every Home appear.
+        return Date().timeIntervalSince(last) > 30 * 60
+    }
+
+    private static func markNewPicksRetry(userKey: String) {
+        UserDefaults.standard.set(Date(), forKey: newPicksRetryKey(userKey))
+    }
+
+    private static func clearNewPicksRetry(userKey: String) {
+        UserDefaults.standard.removeObject(forKey: newPicksRetryKey(userKey))
     }
 
     private static func servedIDs(userKey: String) -> Set<String> {

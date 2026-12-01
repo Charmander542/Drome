@@ -292,26 +292,29 @@ struct HomeView: View {
             let seedDisk = usable(disk?.mixes ?? [])
             let seed = !seedLocal.isEmpty ? seedLocal : seedDisk
             if !seed.isEmpty {
-                let cleaned = Self.withoutOutOfRotation(
-                    seed, excluded: session.rotation.excludedIDs)
-                dailyMixes = cleaned
+                // Paint the cached shelf as-is — OOR filtering must not drop cards.
+                dailyMixes = seed
                 dailyMixesDate = disk?.date
                     ?? MadeForYouStore.Daypart.current.rawValue
                 mixesLoading = false
                 mixesError = nil
-                warmMixCovers(cleaned)
+                warmMixCovers(seed)
             } else {
                 mixesLoading = true
             }
         }
         defer { mixesLoading = false }
 
+        // Stick with the painted shelf unless pull-to-refresh or the MFY cache is stale.
         if !force, !dailyMixes.isEmpty,
            dailyMixes.contains(where: {
                $0.id.hasPrefix("daily-") || $0.id.hasPrefix("mfy.daypart.")
            }),
-           let savedAt = HomeRailCache.mixes(userKey: userKey)?.savedAt,
-           HomeRailCache.isFresh(savedAt) {
+           MadeForYouStore.generatedAt(userKey: userKey) != nil,
+           !(MadeForYouStore.cached(userKey: userKey).isEmpty) {
+            // Still allow a quiet daypart / New Picks patch without reshuffling packs.
+            let built = await MadeForYouStore.refreshIfNeeded(session: session)
+            applyMixesIfStable(built)
             return
         }
 
@@ -323,12 +326,7 @@ struct HomeView: View {
             ? await MadeForYouStore.regenerate(session: session)
             : await MadeForYouStore.refreshIfNeeded(session: session)
         if !built.isEmpty {
-            let cleaned = Self.withoutOutOfRotation(
-                built, excluded: session.rotation.excludedIDs)
-            dailyMixes = cleaned
-            dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
-            mixesError = nil
-            warmMixCovers(cleaned)
+            applyMixesIfStable(built)
             return
         }
 
@@ -336,6 +334,51 @@ struct HomeView: View {
         mixesError = MadeForYouPreferences.anyShelfEnabled
             ? "No mixes yet"
             : "Turn on mixes in Settings → Made for you"
+    }
+
+    /// Update the rail only when the shelf identity is meaningfully better — never
+    /// flash away Daily Mix packs because OOR / network flake shrunk the list.
+    private func applyMixesIfStable(_ built: [DailyMix]) {
+        let next = built.filter {
+            $0.id.hasPrefix("daily-")
+                || $0.id.hasPrefix("mfy.daypart.")
+                || $0.id == "mfy.newpicks"
+        }
+        guard !next.isEmpty else { return }
+
+        let previousPacks = dailyMixes.filter { $0.id.hasPrefix("daily-") }.count
+        let nextPacks = next.filter { $0.id.hasPrefix("daily-") }.count
+        // Don't replace a healthy pack rail with a thinner one mid-session.
+        if !dailyMixes.isEmpty, nextPacks < previousPacks, previousPacks > 0 {
+            // Allow daypart / New Picks patches while keeping existing packs.
+            var merged = dailyMixes.filter { $0.id.hasPrefix("daily-") }
+            if let daypart = next.first(where: { $0.id.hasPrefix("mfy.daypart.") }) {
+                merged.removeAll { $0.id.hasPrefix("mfy.daypart.") }
+                merged.insert(daypart, at: 0)
+            }
+            if let picks = next.first(where: { $0.id == "mfy.newpicks" }),
+               !merged.contains(where: { $0.id == "mfy.newpicks" }) {
+                merged.append(picks)
+            }
+            if merged.map(\.id) != dailyMixes.map(\.id) {
+                dailyMixes = merged
+                dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
+                warmMixCovers(merged)
+            }
+            mixesError = nil
+            return
+        }
+
+        if next.map(\.id) == dailyMixes.map(\.id),
+           next.map(\.coverArtIds) == dailyMixes.map(\.coverArtIds) {
+            mixesError = nil
+            return
+        }
+
+        dailyMixes = next
+        dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
+        mixesError = nil
+        warmMixCovers(next)
     }
 
     private func warmMixCovers(_ mixes: [DailyMix]) {
@@ -397,17 +440,6 @@ struct HomeView: View {
     }
 
     /// Drop Out of Rotation tracks from mixes; keep the mix card even if short.
-    private static func withoutOutOfRotation(_ mixes: [DailyMix],
-                                             excluded: Set<String>) -> [DailyMix] {
-        guard !excluded.isEmpty else { return mixes }
-        return mixes.compactMap { mix in
-            let songs = mix.songs.filter { !excluded.contains($0.id) }
-            guard !songs.isEmpty else { return nil }
-            var cleaned = mix
-            cleaned.songs = songs
-            return cleaned
-        }
-    }
 }
 
 /// Horizontal rail skeleton — same footprint as album/playlist/continue cards.
