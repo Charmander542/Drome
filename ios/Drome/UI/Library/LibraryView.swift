@@ -85,6 +85,7 @@ struct LibraryView: View {
     /// Server playlists currently hidden on this account (local only).
     @State private var hiddenPlaylists: [Playlist] = []
     @State private var scanStatusText: String?
+    @Namespace private var filterUnderlineNamespace
     /// Tabs the user has opened — kept mounted so switches stay instant.
     @State private var visitedFilters: Set<LibraryFilter> = [.playlists]
 
@@ -288,53 +289,90 @@ struct LibraryView: View {
     private var filterBar: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
+                // Horizontal scroll + intrinsic labels → no mid-word wraps ("Al-bums").
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 4) {
                         ForEach(LibraryFilter.topBarCases) { item in
-                            filterChip(item, expands: false)
+                            Button {
+                                filter = item
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Text(item.shortTitle)
+                                        .font(.caption.weight(filter == item ? .bold : .semibold))
+                                        .foregroundStyle(filter == item ? Color.white : Color.white.opacity(0.55))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    ZStack {
+                                        Capsule()
+                                            .fill(Color.clear)
+                                            .frame(height: 2)
+                                        if filter == item {
+                                            Capsule()
+                                                .fill(DromeTheme.accent)
+                                                .frame(height: 2)
+                                                .matchedGeometryEffect(
+                                                    id: "libraryFilterUnderline",
+                                                    in: filterUnderlineNamespace)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.top, 10)
+                                .padding(.bottom, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.rawValue)
+                            .accessibilityIdentifier(item.accessibilityIdentifier)
+                            .accessibilityAddTraits(filter == item ? .isSelected : [])
                         }
                     }
-                    .padding(.horizontal, DromeTheme.Space.screen)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 8)
                 }
-                .frame(height: max(filterBarHeightScaled + 20, 56))
+                .frame(height: max(filterBarHeightScaled, 52))
             } else {
-                // Equal-width capsules so all five tabs sit across one row.
-                HStack(spacing: 6) {
+                // Match main at default / XXXL (equal-width, fixed 44pt).
+                HStack(spacing: 0) {
                     ForEach(LibraryFilter.topBarCases) { item in
-                        filterChip(item, expands: true)
+                        Button {
+                            filter = item
+                        } label: {
+                            VStack(spacing: 6) {
+                                Text(item.shortTitle)
+                                    .font(.caption.weight(filter == item ? .bold : .semibold))
+                                    .foregroundStyle(filter == item ? Color.white : Color.white.opacity(0.55))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.65)
+                                ZStack {
+                                    Capsule()
+                                        .fill(Color.clear)
+                                        .frame(height: 2)
+                                    if filter == item {
+                                        Capsule()
+                                            .fill(DromeTheme.accent)
+                                            .frame(height: 2)
+                                            .matchedGeometryEffect(
+                                                id: "libraryFilterUnderline",
+                                                in: filterUnderlineNamespace)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.rawValue)
+                        .accessibilityIdentifier(item.accessibilityIdentifier)
+                        .accessibilityAddTraits(filter == item ? .isSelected : [])
                     }
                 }
-                .padding(.horizontal, DromeTheme.Space.screen)
-                .padding(.vertical, 10)
-                .frame(height: 48)
+                .padding(.horizontal, 4)
+                .frame(height: 44)
             }
         }
         .background(DromeTheme.background)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: filter)
-    }
-
-    private func filterChip(_ item: LibraryFilter, expands: Bool) -> some View {
-        let selected = filter == item
-        return Button {
-            filter = item
-        } label: {
-            Text(item.shortTitle)
-                .font(.caption.weight(selected ? .bold : .semibold))
-                .foregroundStyle(selected ? Color.black : Color.white.opacity(0.78))
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .padding(.horizontal, expands ? 4 : 14)
-                .padding(.vertical, 8)
-                .frame(maxWidth: expands ? .infinity : nil)
-                .background(
-                    selected ? DromeTheme.accent : DromeTheme.elevated2,
-                    in: Capsule(style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.rawValue)
-        .accessibilityIdentifier(item.accessibilityIdentifier)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
