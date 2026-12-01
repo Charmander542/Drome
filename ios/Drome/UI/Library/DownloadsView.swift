@@ -5,7 +5,8 @@ struct DownloadsView: View {
 
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var player: PlayerEngine
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @State private var isEditing = false
 
     private var active: [DownloadRecord] {
         downloads.records.filter {
@@ -26,56 +27,70 @@ struct DownloadsView: View {
         PlaybackContext(label: isOfflineMode ? "Offline Library" : "Downloaded", kind: .mix)
     }
 
+    private var canEdit: Bool {
+        !isOfflineMode && !downloadedSongs.isEmpty
+    }
+
     var body: some View {
         List {
+            Section {
+                downloadsHero
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(DromeTheme.DetailInsets.header)
+                    .dromeHideListSeparators()
+
+                LibraryPlayShuffleRow(
+                    canPlay: !downloadedSongs.isEmpty,
+                    usesCapsule: true,
+                    onPlay: {
+                        player.play(downloadedSongs, startAt: 0, context: playbackContext)
+                    },
+                    onShuffle: {
+                        player.playShuffled(downloadedSongs, context: playbackContext)
+                    }
+                )
+                .listRowBackground(Color.clear)
+                .listRowInsets(DromeTheme.DetailInsets.actions)
+                .dromeHideListSeparators()
+
+                if isEditing, canEdit {
+                    Button(role: .destructive) {
+                        downloads.removeAll()
+                        isEditing = false
+                    } label: {
+                        Label("Delete All Downloads", systemImage: "trash")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(
+                                Color.red.opacity(0.18),
+                                in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(DromeTheme.DetailInsets.actions)
+                    .dromeHideListSeparators()
+                }
+            }
+            .listSectionSeparator(.hidden)
+
             if !active.isEmpty {
-                Section("In progress") {
+                Section {
                     ForEach(active, id: \.songId) { record in
                         ActiveDownloadRow(record: record, progress: downloads.liveProgress) {
                             downloads.cancel(songId: record.songId)
                         }
-                        .listRowBackground(DromeTheme.elevated)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.songRow)
+                        .dromeHideListSeparators()
                     }
+                } header: {
+                    Text("In progress")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .textCase(nil)
                 }
-            }
-
-            Section {
-                downloadsHeader
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
-
-                if !downloadedSongs.isEmpty {
-                    HStack(spacing: 12) {
-                        Button {
-                            player.play(downloadedSongs, startAt: 0, context: playbackContext)
-                        } label: {
-                            downloadsActionLabel("Play", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(DromeTheme.accent)
-                        .foregroundStyle(.white)
-
-                        Button {
-                            player.playShuffled(downloadedSongs, context: playbackContext)
-                        } label: {
-                            downloadsActionLabel("Shuffle", systemImage: "shuffle")
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
-                    }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                }
-
-                if !isOfflineMode, !downloadedSongs.isEmpty {
-                    Button(role: .destructive) {
-                        downloads.removeAll()
-                    } label: {
-                        Label("Remove All Downloads", systemImage: "trash")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .listRowBackground(DromeTheme.elevated)
-                }
+                .listSectionSeparator(.hidden)
             }
 
             Section {
@@ -87,97 +102,110 @@ struct DownloadsView: View {
                             ? "Connect to your server, then download albums or playlists for offline listening."
                             : "Download albums or playlists from their detail screens for offline listening.")
                         .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
                 } else {
                     ForEach(Array(downloadedSongs.enumerated()), id: \.element.id) { index, song in
                         SongRow(
                             song: song,
                             showAlbum: true,
-                            trailing: isOfflineMode ? nil : AnyView(
-                                Button(role: .destructive) {
-                                    downloads.remove(songId: song.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.plain)
-                            ),
+                            trailing: (isEditing && canEdit)
+                                ? AnyView(deleteSongButton(song.id))
+                                : nil,
                             onPlay: {
                                 player.play(
                                     downloadedSongs, startAt: index,
                                     context: playbackContext)
                             }
                         )
-                        .listRowBackground(DromeTheme.elevated)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.songRow)
+                        .dromeHideListSeparators()
                     }
                 }
             }
+            .listSectionSeparator(.hidden)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(DromeTheme.Space.section)
+        .listStyle(.plain)
+        .listSectionSpacing(0)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
-        .navigationTitle(isOfflineMode ? "Offline Library" : "Downloaded")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar {
+            if canEdit {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isEditing ? "Done" : "Edit") {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            isEditing.toggle()
+                        }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .onChange(of: downloadedSongs.isEmpty) { _, empty in
+            if empty { isEditing = false }
+        }
         .accessibilityIdentifier("drome.downloads.screen")
     }
 
-    /// Avoid mid-word wraps at AX sizes: single-line + scale, or stack icon/title.
-    @ViewBuilder
-    private func downloadsActionLabel(_ title: String, systemImage: String) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 4) {
-                Image(systemName: systemImage)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+    private var downloadsHero: some View {
+        VStack(spacing: DromeTheme.Space.rail) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.18, green: 0.55, blue: 0.92),
+                                Color(red: 0.08, green: 0.22, blue: 0.48),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 64, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
             }
-            .frame(maxWidth: .infinity)
-        } else {
-            Label {
-                Text(title)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            } icon: {
-                Image(systemName: systemImage)
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
+            .frame(width: 180, height: 180)
+            .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
 
-    private var downloadsHeader: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "arrow.down.to.line")
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(DromeTheme.accent)
-                .frame(width: 56, height: 56)
-                .background(DromeTheme.elevated2, in: Circle())
-
-            VStack(spacing: 6) {
-                Text(isOfflineMode ? "Offline Library" : "Downloaded")
-                    .font(.title2.bold())
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-
-                Text(headerSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(DromeTheme.muted)
-            }
+            Text(isOfflineMode ? "Offline Library" : "Downloaded")
+                .font(.title2.bold())
+                .foregroundStyle(.white)
+            Text(headerSubtitle)
+                .font(.subheadline)
+                .foregroundStyle(DromeTheme.muted)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.top, 12)
     }
 
     private var headerSubtitle: String {
         let count = downloadedSongs.count
-        let songs = count == 1 ? "1 song" : "\(count) songs"
-        let size = Formatters.fileSize(downloads.totalBytesUsed)
         let quality = PlaybackPreferences.downloadQuality.title
         if count == 0 {
             return "New downloads · \(quality)"
         }
-        return "\(songs) · \(size) · \(quality)"
+        let size = Formatters.fileSize(downloads.totalBytesUsed)
+        return "\(Playlist.songCountLabel(count)) · \(size) · \(quality)"
+    }
+
+    private func deleteSongButton(_ songId: String) -> some View {
+        Button {
+            downloads.remove(songId: songId)
+        } label: {
+            Image(systemName: "trash")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.red.opacity(0.9))
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Delete download")
     }
 
     private func song(from record: DownloadRecord) -> Song? {

@@ -117,19 +117,6 @@ struct RatedCollectionDetailView: View {
         }
         .navigationTitle(allowsModeSwitch ? "Top Rated" : activeCollection.rawValue)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !songs.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        player.play(
-                            songs, startAt: 0,
-                            context: PlaybackContext(label: activeCollection.rawValue, kind: .mix))
-                    } label: {
-                        Image(systemName: "play.fill")
-                    }
-                }
-            }
-        }
         .task {
             await load(forceDiscover: false)
         }
