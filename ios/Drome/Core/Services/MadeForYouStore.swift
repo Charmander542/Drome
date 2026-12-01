@@ -1,16 +1,23 @@
 import Foundation
 
-/// On-device Made for you shelf — daypart, vibes, genre mixes, Nonstop, fresh finds.
-///
-/// Built from Navidrome genre pulls + `VibeEngine` (same stack as Vibe Tuner),
-/// with genre / Nonstop builders adapted from Aura’s `MixGenerator` (GPL-3.0).
-/// Cached per account; rotated so the next rebuild prefers tracks that were
-/// not on the last two shelves.
+/// On-device Made for you shelf — time-of-day mix, numbered Daily Mix packs,
+/// and (with wishlist companion) New Picks from the discover inbox.
+/// Vibes stay on the Vibe Tuner dial; genre cards are not part of this rail.
 @MainActor
 enum MadeForYouStore {
-    private static let maxCards = 10
+    private static let maxDailyMixes = 5
     private static let minSongs = 8
+    private static let minNewPicks = 4
     private static let staleAfter: TimeInterval = 8 * 3600
+
+    private static let mixPalettes: [[String]] = [
+        ["#1DB954", "#191414"],
+        ["#509BF5", "#283EA2"],
+        ["#E91429", "#410000"],
+        ["#AF2896", "#2D0735"],
+        ["#E8115B", "#450014"],
+        ["#F59B23", "#3D2200"],
+    ]
 
     // MARK: - Daypart
 
@@ -44,7 +51,6 @@ enum MadeForYouStore {
             }
         }
 
-        /// Closest Vibe Tuner station for this part of the day.
         var vibe: MoodVibe {
             switch self {
             case .morning: return .feelGood
@@ -81,6 +87,24 @@ enum MadeForYouStore {
     static func refreshIfNeeded(session: AppSession) async -> [DailyMix] {
         let userKey = session.account.userKey
         let mixes = cached(userKey: userKey)
+        // Drop vibe / genre / Nonstop shelf cards from older builds.
+        if mixes.contains(where: {
+            $0.id.hasPrefix("mfy.vibe.")
+                || $0.id.hasPrefix("mfy.genre.")
+                || $0.id == "mfy.nonstop"
+                || $0.id == "mfy.discovery"
+        }) {
+            return await regenerate(session: session)
+        }
+        if MadeForYouPreferences.daypartEnabled,
+           !mixes.contains(where: { $0.id.hasPrefix("mfy.daypart.") }) {
+            return await regenerate(session: session)
+        }
+        let wantsNewPicks = session.wishlist != nil
+        let hasNewPicks = mixes.contains(where: { $0.id == "mfy.newpicks" })
+        if wantsNewPicks != hasNewPicks {
+            return await regenerate(session: session)
+        }
         let bucket = Daypart.current.rawValue
         if needsRegeneration(userKey: userKey, hasMixes: !mixes.isEmpty, bucket: bucket) {
             return await regenerate(session: session)
@@ -100,10 +124,11 @@ enum MadeForYouStore {
         let served = servedIDs(userKey: userKey)
         var used = Set<String>()
         var built: [DailyMix] = []
-        var index = 0
+        var packIndex = 0
 
-        func append(id: String, title: String, subtitle: String, colors: [String], songs: [Song]) {
-            guard songs.count >= minSongs, built.count < maxCards else { return }
+        func append(id: String, index: Int, title: String, subtitle: String,
+                    colors: [String], songs: [Song], minimum: Int = minSongs) {
+            guard songs.count >= minimum, built.count < maxCards else { return }
             let covers = coverIDs(from: songs)
             built.append(DailyMix(
                 id: id,
@@ -114,7 +139,6 @@ enum MadeForYouStore {
                 coverArtIds: covers,
                 songs: songs))
             used.formUnion(songs.map(\.id))
-            index += 1
         }
 
         if MadeForYouPreferences.daypartEnabled {
@@ -126,88 +150,206 @@ enum MadeForYouStore {
                 served: served)
             append(
                 id: "mfy.daypart.\(daypart.rawValue)",
+                index: 0,
                 title: daypart.title,
                 subtitle: daypart.subtitle,
                 colors: daypart.colors,
                 songs: songs)
         }
 
-        let daypartVibe = MadeForYouPreferences.daypartEnabled ? daypart.vibe : nil
-        for vibe in MadeForYouPreferences.shelfVibes
-        where MadeForYouPreferences.vibeEnabled(vibe) && vibe != daypartVibe {
-            let songs = await buildVibe(
-                vibe,
-                session: session,
-                length: length,
-                used: used,
-                served: served)
-            append(
-                id: "mfy.vibe.\(vibe.rawValue)",
-                title: "\(vibe.title) Mix",
-                subtitle: vibe.blurb,
-                colors: vibeColors(vibe),
-                songs: songs)
-        }
-
-        if MadeForYouPreferences.genreMixesEnabled, built.count < maxCards {
-            let genres = await topGenreNames(session: session)
-            for genre in genres {
-                guard built.count < maxCards else { break }
-                let songs = await buildGenre(
-                    genre,
+        if MadeForYouPreferences.dailyMixesEnabled {
+            let clusters = await listeningClusters(session: session)
+            for cluster in clusters {
+                guard packIndex < maxDailyMixes else { break }
+                let songs = await fillCluster(
+                    cluster,
                     session: session,
                     length: length,
                     used: used,
                     served: served)
+                packIndex += 1
                 append(
-                    id: "mfy.genre.\(genre.lowercased())",
-                    title: "\(genre) Mix",
-                    subtitle: "Your \(genre.lowercased()) favorites",
-                    colors: genreColors(genre),
+                    id: "daily-\(packIndex)",
+                    index: packIndex,
+                    title: "Daily Mix \(packIndex)",
+                    subtitle: cluster.subtitle,
+                    colors: mixPalettes[(packIndex - 1) % mixPalettes.count],
                     songs: songs)
             }
         }
 
-        if MadeForYouPreferences.nonstopEnabled, built.count < maxCards {
-            let songs = await buildNonstop(
-                session: session,
-                length: max(length, 50),
-                used: used,
-                served: served)
+        // Wishlist companion: New Picks from the discover inbox (preview queue).
+        if session.wishlist != nil, built.count < maxCards {
+            let songs = await buildNewPicks(session: session, length: min(length, 30))
             append(
-                id: "mfy.nonstop",
-                title: "Nonstop",
-                subtitle: "What you like, and more around it — without end",
-                colors: ["#2A9D8F", "#0B132B"],
-                songs: songs)
-        }
-
-        if MadeForYouPreferences.discoveryEnabled, built.count < maxCards {
-            let songs = await buildDiscovery(
-                session: session,
-                length: length,
-                used: used,
-                served: served)
-            append(
-                id: "mfy.discovery",
-                title: "Fresh Finds",
-                subtitle: "Near what you play — not the same tracks again",
+                id: "mfy.newpicks",
+                index: packIndex + 1,
+                title: "New Picks",
+                subtitle: "Fresh for you — preview, then add if you want it",
                 colors: ["#2A9D8F", "#1D3557"],
-                songs: songs)
+                songs: songs,
+                minimum: minNewPicks)
         }
 
         if built.isEmpty {
-            // Keep the last shelf if the library was quiet this pass.
-            let previous = cached(userKey: userKey)
+            let previous = cached(userKey: userKey).filter {
+                !$0.id.hasPrefix("mfy.vibe.")
+                    && !$0.id.hasPrefix("mfy.genre.")
+                    && $0.id != "mfy.nonstop"
+            }
             if !previous.isEmpty { return previous }
             return []
         }
 
         save(built, userKey: userKey, bucket: daypart.rawValue)
         recordServed(built.flatMap { $0.songs.map(\.id) }, userKey: userKey)
-        // Keep Home / CarPlay disk rails in sync with Settings rebuilds.
         HomeRailCache.storeMixes(built, date: daypart.rawValue, userKey: userKey)
         return built
+    }
+
+    private static var maxCards: Int { 1 + maxDailyMixes + 1 }
+
+    // MARK: - Daily Mix clusters
+
+    private struct ArtistCluster {
+        var artistNames: [String]
+        var genre: String
+
+        var subtitle: String {
+            let names = artistNames.prefix(3)
+            guard !names.isEmpty else {
+                return genre.isEmpty ? "From your listening" : genre
+            }
+            if names.count == 1 { return names[0] }
+            if names.count == 2 { return "\(names[0]) · \(names[1])" }
+            return "\(names[0]) · \(names[1]) · \(names[2])"
+        }
+    }
+
+    /// Top listening artists grouped by genre (companion-style Daily Mix seeds).
+    private static func listeningClusters(session: AppSession) async -> [ArtistCluster] {
+        let history = (try? session.database.playHistorySongs(
+            userKey: session.account.userKey, limit: 250)) ?? []
+        var artistScore: [String: Double] = [:]
+        var artistGenre: [String: String] = [:]
+        var artistDisplay: [String: String] = [:]
+
+        func weigh(_ song: Song, weight: Double) {
+            let name = (song.artist ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            let key = name.lowercased()
+            artistScore[key, default: 0] += weight
+            if artistDisplay[key] == nil { artistDisplay[key] = name }
+            if artistGenre[key] == nil || artistGenre[key]?.isEmpty == true {
+                if let raw = song.genre, !raw.isEmpty {
+                    artistGenre[key] = GenreNormalizer.shared.normalize(raw) ?? raw
+                }
+            }
+        }
+
+        for (i, entry) in history.enumerated() {
+            let recency = max(0.35, 1.0 - Double(i) / 250.0)
+            var w = recency
+            if (entry.song.userRating ?? 0) >= 4 { w += 1.5 }
+            if entry.song.starred != nil { w += 1.0 }
+            weigh(entry.song, weight: w)
+        }
+
+        if let starred = try? await session.client.starred() {
+            for song in starred.song ?? [] {
+                weigh(song, weight: 2.0)
+            }
+        }
+
+        // Memory top artists fill gaps when history is thin.
+        for name in session.ratings.memory.topPlayedArtists(limit: 20) {
+            let key = name.lowercased()
+            if artistScore[key] == nil {
+                artistScore[key] = 1.0
+                artistDisplay[key] = name
+            }
+        }
+
+        let ranked = artistScore.sorted { $0.value > $1.value }.prefix(40)
+        var byGenre: [String: [(key: String, score: Double)]] = [:]
+        for (key, score) in ranked {
+            let genre = artistGenre[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bucket = (genre?.isEmpty == false ? genre! : "Mix")
+            byGenre[bucket, default: []].append((key, score))
+        }
+
+        let buckets = byGenre
+            .map { genre, artists -> (genre: String, artists: [(key: String, score: Double)], score: Double) in
+                (genre, artists.sorted { $0.score > $1.score }, artists.reduce(0) { $0 + $1.score })
+            }
+            .sorted { $0.score > $1.score }
+
+        var used = Set<String>()
+        var clusters: [ArtistCluster] = []
+        for bucket in buckets {
+            var names: [String] = []
+            for a in bucket.artists {
+                guard !used.contains(a.key) else { continue }
+                guard let display = artistDisplay[a.key] else { continue }
+                names.append(display)
+                used.insert(a.key)
+                if names.count >= 5 { break }
+            }
+            guard !names.isEmpty else { continue }
+            clusters.append(ArtistCluster(artistNames: names, genre: bucket.genre))
+            if clusters.count >= maxDailyMixes { break }
+        }
+
+        // Artist fallback when genres collapsed into one bucket.
+        if clusters.count < 3 {
+            let need = maxDailyMixes - clusters.count
+            var extra: [ArtistCluster] = []
+            for (key, _) in ranked {
+                guard !used.contains(key), let display = artistDisplay[key] else { continue }
+                used.insert(key)
+                extra.append(ArtistCluster(
+                    artistNames: [display],
+                    genre: artistGenre[key] ?? ""))
+                if extra.count >= need { break }
+            }
+            clusters.append(contentsOf: extra)
+        }
+
+        return Array(clusters.prefix(maxDailyMixes))
+    }
+
+    private static func fillCluster(
+        _ cluster: ArtistCluster,
+        session: AppSession,
+        length: Int,
+        used: Set<String>,
+        served: Set<String>
+    ) async -> [Song] {
+        let client = session.client
+        var pool: [Song] = []
+        await withTaskGroup(of: [Song].self) { group in
+            for name in cluster.artistNames.prefix(5) {
+                group.addTask {
+                    var batch: [Song] = []
+                    if let match = try? await client.search(
+                        name, artistCount: 1, albumCount: 0, songCount: 0),
+                       let artist = match.artists.first {
+                        batch += (try? await client.topSongs(artistName: artist.name, count: 20)) ?? []
+                        batch += (try? await client.similarSongs(artistId: artist.id, count: 25)) ?? []
+                    } else {
+                        batch += (try? await client.topSongs(artistName: name, count: 20)) ?? []
+                    }
+                    return batch
+                }
+            }
+            for await batch in group { pool += batch }
+        }
+        if pool.count < length {
+            pool += (try? await client.randomSongs(size: 60)) ?? []
+        }
+        pool = applyGenreExclusions(pool)
+        return rested(pool, used: used, served: served, length: length)
     }
 
     // MARK: - Builders
@@ -243,98 +385,42 @@ enum MadeForYouStore {
         return picked
     }
 
-    private static func buildGenre(
-        _ genre: String,
-        session: AppSession,
-        length: Int,
-        used: Set<String>,
-        served: Set<String>
-    ) async -> [Song] {
-        let client = session.client
-        let count = max(60, length + 10)
-        let total = await genreSongCount(genre, session: session)
-        let offset = Self.randomOffset(in: total, taking: count)
-        var pool = (try? await client.songsByGenre(genre, count: count, offset: offset)) ?? []
-        pool = applyGenreExclusions(pool)
-        return rested(pool, used: used, served: served, length: length)
-    }
-
-    /// Liked + nearby + unheard — seed for Infinite Shuffle / Nonstop.
-    private static func buildNonstop(
-        session: AppSession,
-        length: Int,
-        used: Set<String>,
-        served: Set<String>
-    ) async -> [Song] {
-        let client = session.client
-        var pool: [Song] = []
-
-        if let starred = try? await client.starred() {
-            pool += starred.song ?? []
+    /// Companion discover inbox → Deezer preview songs for the New Picks card.
+    private static func buildNewPicks(session: AppSession, length: Int) async -> [Song] {
+        guard let client = session.wishlist else { return [] }
+        var picks = (try? await client.discoverPicks()) ?? []
+        if picks.isEmpty {
+            if session.ratings.memory.topPlayedArtists(limit: 1).isEmpty {
+                await session.ratings.rebuildMemory()
+            }
+            let artists = session.ratings.memory.topPlayedArtists(limit: 6)
+            picks = (try? await client.outsidePicks(artists: artists)) ?? []
         }
+        guard !picks.isEmpty else { return [] }
 
-        let topArtists = session.ratings.memory.topPlayedArtists(limit: 4)
-        await withTaskGroup(of: [Song].self) { group in
-            for name in topArtists {
+        let slice = Array(picks.prefix(length))
+        var resolved: [Song?] = Array(repeating: nil, count: slice.count)
+        await withTaskGroup(of: (Int, Song?).self) { group in
+            for (i, pick) in slice.enumerated() {
                 group.addTask {
-                    if let match = try? await client.search(name, artistCount: 1, albumCount: 0, songCount: 0),
-                       let artist = match.artists.first {
-                        return (try? await client.similarSongs(artistId: artist.id, count: 25)) ?? []
-                    }
-                    return (try? await client.topSongs(artistName: name, count: 15)) ?? []
+                    let link = pick.spotifyUrl.isEmpty
+                        ? "https://open.spotify.com/track/\(pick.spotifyId)"
+                        : pick.spotifyUrl
+                    let song = await DeezerCatalog.previewSong(
+                        title: pick.title,
+                        artist: pick.artist,
+                        album: pick.album,
+                        coverURL: pick.coverUrl,
+                        spotifyURL: link,
+                        spotifyId: pick.spotifyId)
+                    return (i, song)
                 }
             }
-            for await batch in group { pool += batch }
-        }
-
-        if pool.count < length {
-            pool += (try? await client.randomSongs(size: 80)) ?? []
-        }
-
-        pool = applyGenreExclusions(pool)
-        // Prefer unserved / unused first so Nonstop feels fresh each rebuild.
-        return rested(pool, used: used, served: served, length: length)
-    }
-
-    private static func buildDiscovery(
-        session: AppSession,
-        length: Int,
-        used: Set<String>,
-        served: Set<String>
-    ) async -> [Song] {
-        let client = session.client
-        let artists = session.ratings.memory.topPlayedArtists(limit: 5)
-        var pool: [Song] = []
-        await withTaskGroup(of: [Song].self) { group in
-            for name in artists {
-                group.addTask {
-                    if let match = try? await client.search(name, artistCount: 1, albumCount: 0, songCount: 0),
-                       let artist = match.artists.first {
-                        return (try? await client.similarSongs(artistId: artist.id, count: 30)) ?? []
-                    }
-                    return (try? await client.topSongs(artistName: name, count: 20)) ?? []
-                }
-            }
-            for await batch in group {
-                pool.append(contentsOf: batch)
+            for await (i, song) in group {
+                resolved[i] = song
             }
         }
-        if pool.count < 20 {
-            pool += (try? await client.randomSongs(size: 80)) ?? []
-        }
-
-        let known = used
-            .union(served)
-            .union(session.rotation.excludedIDs)
-        var seen = Set<String>()
-        var fresh: [Song] = []
-        for song in pool.shuffled() {
-            guard seen.insert(song.id).inserted, !known.contains(song.id) else { continue }
-            if !allowsGenre(song) { continue }
-            fresh.append(song)
-            if fresh.count >= length { break }
-        }
-        return fresh
+        return resolved.compactMap { $0 }
     }
 
     /// Prefer songs the last two shelves didn't serve; fill from the rest.
@@ -359,49 +445,6 @@ enum MadeForYouStore {
             if fresh.count >= length { return Array(fresh.prefix(length)) }
         }
         return Array((fresh + recycle).prefix(length))
-    }
-
-    private static func topGenreNames(session: AppSession) async -> [String] {
-        let picked = MadeForYouPreferences.preferredGenres
-        let excluded = MadeForYouPreferences.excludedGenres
-        if !picked.isEmpty {
-            return Array(picked.filter { !excluded.contains($0.lowercased()) }.prefix(4))
-        }
-
-        // From recent play weights in ListenerMemory via top artists' songs —
-        // fall back to the library's biggest genres.
-        var counts: [String: Int] = [:]
-        let history = (try? session.database.playHistorySongs(
-            userKey: session.account.userKey, limit: 200)) ?? []
-        for entry in history {
-            guard let raw = entry.song.genre, !raw.isEmpty else { continue }
-            let name = GenreNormalizer.shared.normalize(raw) ?? raw
-            guard !excluded.contains(name.lowercased()) else { continue }
-            counts[name, default: 0] += 1
-        }
-        let fromListening = counts.sorted { $0.value > $1.value }.map(\.key)
-        if !fromListening.isEmpty {
-            return Array(fromListening.prefix(4))
-        }
-
-        let all = (try? await session.client.genres()) ?? []
-        return all
-            .sorted { ($0.songCount ?? 0) > ($1.songCount ?? 0) }
-            .map(\.value)
-            .filter { !excluded.contains($0.lowercased()) && !$0.isEmpty }
-            .prefix(4)
-            .map { $0 }
-    }
-
-    private static func genreSongCount(_ genre: String, session: AppSession) async -> Int {
-        let all = (try? await session.client.genres()) ?? []
-        return all.first { $0.value.caseInsensitiveCompare(genre) == .orderedSame }?.songCount ?? 0
-    }
-
-    /// Somewhere in the genre, not always at its start (Aura MixGenerator).
-    private static func randomOffset(in total: Int, taking count: Int) -> Int {
-        guard total > count else { return 0 }
-        return Int.random(in: 0...(total - count))
     }
 
     private static func applyGenreExclusions(_ songs: [Song]) -> [Song] {
@@ -434,52 +477,6 @@ enum MadeForYouStore {
             if out.count >= limit { break }
         }
         return out
-    }
-
-    private static func vibeColors(_ vibe: MoodVibe) -> [String] {
-        switch vibe {
-        case .focus: return ["#C4B896", "#1E1C16"]
-        case .chill: return ["#40916C", "#081C15"]
-        case .feelGood: return ["#F4A261", "#9B2226"]
-        case .hype: return ["#E76F51", "#370617"]
-        case .lateNight: return ["#6B8CFF", "#0B132B"]
-        case .heartbreak: return ["#C9184A", "#370617"]
-        case .lucky: return ["#2A9D8F", "#1D3557"]
-        }
-    }
-
-    private static func genreColors(_ genre: String) -> [String] {
-        var h = 5381
-        for b in genre.lowercased().utf8 { h = ((h &* 33) &+ Int(b)) & 0x7fffffff }
-        let hue = Double(h % 360) / 360.0
-        // Approximate hex from hue for the DailyMix color list (templated cover wins).
-        let top = String(format: "#%02X%02X%02X",
-                         Int(max(0, min(1, hueToRGB(hue, 0.70, 0.78).0)) * 255),
-                         Int(max(0, min(1, hueToRGB(hue, 0.70, 0.78).1)) * 255),
-                         Int(max(0, min(1, hueToRGB(hue, 0.70, 0.78).2)) * 255))
-        let bot = String(format: "#%02X%02X%02X",
-                         Int(max(0, min(1, hueToRGB(hue + 0.09, 0.82, 0.42).0)) * 255),
-                         Int(max(0, min(1, hueToRGB(hue + 0.09, 0.82, 0.42).1)) * 255),
-                         Int(max(0, min(1, hueToRGB(hue + 0.09, 0.82, 0.42).2)) * 255))
-        return [top, bot]
-    }
-
-    private static func hueToRGB(_ h: Double, _ s: Double, _ b: Double) -> (Double, Double, Double) {
-        let hue = h.truncatingRemainder(dividingBy: 1)
-        // Simple HSB → RGB.
-        let c = b * s
-        let x = c * (1 - abs((hue * 6).truncatingRemainder(dividingBy: 2) - 1))
-        let m = b - c
-        let rgb: (Double, Double, Double)
-        switch Int(hue * 6) {
-        case 0: rgb = (c, x, 0)
-        case 1: rgb = (x, c, 0)
-        case 2: rgb = (0, c, x)
-        case 3: rgb = (0, x, c)
-        case 4: rgb = (x, 0, c)
-        default: rgb = (c, 0, x)
-        }
-        return (rgb.0 + m, rgb.1 + m, rgb.2 + m)
     }
 
     // MARK: - Cache
