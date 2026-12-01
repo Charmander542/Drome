@@ -92,7 +92,7 @@ struct AlbumMediaRow: View {
         HStack(spacing: 12) {
             RemoteImage(url: session?.artworkURL(id: album.coverArt ?? album.id, size: 120))
                 .frame(width: coverSize, height: coverSize)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(album.name)

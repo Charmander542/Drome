@@ -241,7 +241,7 @@ private struct EquatableSongRowContent: View, Equatable {
             } else {
                 RemoteImage(url: coverURL)
                     .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
             }
 
             VStack(alignment: .leading, spacing: 2) {

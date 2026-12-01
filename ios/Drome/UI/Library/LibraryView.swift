@@ -85,7 +85,6 @@ struct LibraryView: View {
     /// Server playlists currently hidden on this account (local only).
     @State private var hiddenPlaylists: [Playlist] = []
     @State private var scanStatusText: String?
-    @Namespace private var filterUnderlineNamespace
     /// Tabs the user has opened — kept mounted so switches stay instant.
     @State private var visitedFilters: Set<LibraryFilter> = [.playlists]
 
@@ -285,90 +284,34 @@ struct LibraryView: View {
     }
 
     private var filterBar: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                // Horizontal scroll + intrinsic labels → no mid-word wraps ("Al-bums").
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(LibraryFilter.topBarCases) { item in
-                            Button {
-                                filter = item
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Text(item.shortTitle)
-                                        .font(.caption.weight(filter == item ? .bold : .semibold))
-                                        .foregroundStyle(filter == item ? Color.white : Color.white.opacity(0.55))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    ZStack {
-                                        Capsule()
-                                            .fill(Color.clear)
-                                            .frame(height: 2)
-                                        if filter == item {
-                                            Capsule()
-                                                .fill(DromeTheme.accent)
-                                                .frame(height: 2)
-                                                .matchedGeometryEffect(
-                                                    id: "libraryFilterUnderline",
-                                                    in: filterUnderlineNamespace)
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.top, 10)
-                                .padding(.bottom, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(item.rawValue)
-                            .accessibilityIdentifier(item.accessibilityIdentifier)
-                            .accessibilityAddTraits(filter == item ? .isSelected : [])
-                        }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(LibraryFilter.topBarCases) { item in
+                    let selected = filter == item
+                    Button {
+                        filter = item
+                    } label: {
+                        Text(item.shortTitle)
+                            .font(.subheadline.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? Color.black : Color.white.opacity(0.82))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 16 : 14)
+                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 10 : 8)
+                            .background(
+                                selected ? DromeTheme.accent : DromeTheme.elevated2,
+                                in: Capsule(style: .continuous))
                     }
-                    .padding(.horizontal, 8)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.rawValue)
+                    .accessibilityIdentifier(item.accessibilityIdentifier)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                .frame(height: max(filterBarHeightScaled, 52))
-            } else {
-                // Match main at default / XXXL (equal-width, fixed 44pt).
-                HStack(spacing: 0) {
-                    ForEach(LibraryFilter.topBarCases) { item in
-                        Button {
-                            filter = item
-                        } label: {
-                            VStack(spacing: 6) {
-                                Text(item.shortTitle)
-                                    .font(.caption.weight(filter == item ? .bold : .semibold))
-                                    .foregroundStyle(filter == item ? Color.white : Color.white.opacity(0.55))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.65)
-                                ZStack {
-                                    Capsule()
-                                        .fill(Color.clear)
-                                        .frame(height: 2)
-                                    if filter == item {
-                                        Capsule()
-                                            .fill(DromeTheme.accent)
-                                            .frame(height: 2)
-                                            .matchedGeometryEffect(
-                                                id: "libraryFilterUnderline",
-                                                in: filterUnderlineNamespace)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.rawValue)
-                        .accessibilityIdentifier(item.accessibilityIdentifier)
-                        .accessibilityAddTraits(filter == item ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 4)
-                .frame(height: 44)
             }
+            .padding(.horizontal, DromeTheme.Space.screen)
+            .padding(.vertical, 10)
         }
+        .frame(height: max(filterBarHeightScaled + 20, dynamicTypeSize.isAccessibilitySize ? 56 : 48))
         .background(DromeTheme.background)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: filter)
     }
@@ -576,7 +519,7 @@ struct LibraryView: View {
                             }
                         }
                     }
-                    .listRowBackground(DromeTheme.background)
+                    .listRowBackground(DromeTheme.elevated)
                     .simultaneousGesture(
                         LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                             guard !rotation.isSystemPlaylist(playlist) else { return }
@@ -647,8 +590,11 @@ struct LibraryView: View {
         .environment(
             \.editMode,
             Binding<EditMode>.constant(isReorderingPlaylists ? .active : .inactive))
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(DromeTheme.Space.section)
+        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
+        .background(DromeTheme.background)
     }
 
     private var albumsList: some View {
@@ -992,7 +938,7 @@ struct LibraryView: View {
     private func playlistRow(_ playlist: Playlist) -> some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                     .fill(DromeTheme.elevated2)
                 if rotation.isSystemPlaylist(playlist) {
                     Image(systemName: "lock.fill")
@@ -1002,7 +948,7 @@ struct LibraryView: View {
                 }
             }
             .frame(width: 56, height: 56)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -2224,6 +2170,9 @@ struct HiddenPlaylistsView: View {
                 Text("Tap a playlist to open it. Unhide (swipe or long-press) brings it back to your library. Hidden playlists stay on the server for everyone else.")
             }
         }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(DromeTheme.Space.section)
+        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
         .navigationTitle("Hidden Playlists")
@@ -2290,10 +2239,13 @@ struct GenreBrowserView: View {
                             }
                         }
                     }
-                    .listRowBackground(DromeTheme.background)
+                    .listRowBackground(DromeTheme.elevated)
                 }
-                .listStyle(.plain)
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(DromeTheme.Space.section)
+                .scrollIndicators(.hidden)
                 .scrollContentBackground(.hidden)
+                .background(DromeTheme.background)
             }
         }
         // Embedded in Library keeps the shared "Your Library" chrome; standalone uses "Genres".

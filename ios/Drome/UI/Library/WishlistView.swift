@@ -427,7 +427,7 @@ struct WishlistView: View {
                 }
             }
             .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(hit.title)
@@ -484,7 +484,7 @@ struct WishlistView: View {
                 }
             }
             .frame(width: 52, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title)

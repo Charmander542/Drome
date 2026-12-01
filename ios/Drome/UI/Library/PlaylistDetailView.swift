@@ -445,7 +445,7 @@ struct PlaylistDetailView: View {
                 HStack(spacing: 12) {
                     RemoteImage(url: session.artworkURL(for: item.song, size: 96))
                         .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.song.title)
@@ -1109,7 +1109,7 @@ struct AddToPlaylistView: View {
             session: session,
             size: 96)
         .frame(width: 44, height: 44)
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
         .accessibilityHidden(true)
     }
 

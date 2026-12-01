@@ -49,7 +49,7 @@ struct RatedLibraryView: View {
                     } label: {
                         HStack(spacing: 14) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                                     .fill(collection.accent.opacity(0.22))
                                 Image(systemName: collection.systemImage)
                                     .font(.title3.weight(.semibold))
@@ -67,12 +67,15 @@ struct RatedLibraryView: View {
                             }
                         }
                     }
-                    .listRowBackground(DromeTheme.background)
+                    .listRowBackground(DromeTheme.elevated)
                 }
             }
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(DromeTheme.Space.section)
+        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
+        .background(DromeTheme.background)
     }
 }
 

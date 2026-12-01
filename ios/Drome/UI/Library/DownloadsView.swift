@@ -34,7 +34,7 @@ struct DownloadsView: View {
                         ActiveDownloadRow(record: record, progress: downloads.liveProgress) {
                             downloads.cancel(songId: record.songId)
                         }
-                        .listRowBackground(DromeTheme.background)
+                        .listRowBackground(DromeTheme.elevated)
                     }
                 }
             }
@@ -106,13 +106,14 @@ struct DownloadsView: View {
                                     context: playbackContext)
                             }
                         )
-                        .listRowBackground(DromeTheme.background)
+                        .listRowBackground(DromeTheme.elevated)
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     }
                 }
             }
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(DromeTheme.Space.section)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
