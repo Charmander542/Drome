@@ -348,9 +348,9 @@ struct HorizontalRecentRail: View {
 
     private func coverCard(coverID: String, title: String, subtitle: String, badge: Int?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            RemoteImage(url: session.artworkURL(id: coverID, size: 300))
+            RemoteImage(url: session.artworkURL(id: coverID, size: PlaylistArtwork.requestSize))
                 .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
             HStack(spacing: 4) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))

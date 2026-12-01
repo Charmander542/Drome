@@ -569,18 +569,15 @@ struct PlaylistDetailView: View {
         }
     }
 
-    /// Prefetch the same cover size Home/Library cards use so open paints from
-    /// a warm cache instead of kicking a second mosaic at 600.
+    /// Prefetch the shared playlist cover size so open matches the list row.
     private func warmHeroArtwork() {
         let coverID = PlaylistCoverStore.serverCoverID(
             coverArt: playlist?.coverArt ?? placeholder?.coverArt,
             playlistID: playlistID)
-        guard let hero = session.artworkURL(id: coverID, size: Self.heroArtSize) else { return }
+        guard let hero = session.artworkURL(
+            id: coverID, size: PlaylistArtwork.requestSize) else { return }
         ImageLoader.shared.prefetch([hero], limit: 1, priority: .userInitiated)
     }
-
-    /// Matches `PlaylistCard` / home rails — sharp enough for the 180pt hero.
-    private static let heroArtSize = 800
 
     private func uploadCover(from item: PhotosPickerItem) async {
         coverPickerItem = nil
@@ -613,14 +610,14 @@ struct PlaylistDetailView: View {
         }
     }
 
-    /// Same cover id + size family as list/home cards so open matches the row.
+    /// Same cover id + request size as list/home cards so open matches the row.
     @ViewBuilder
     private func playlistHeroArtwork(_ playlist: PlaylistWithSongs) -> some View {
         PlaylistArtwork(
             playlistID: playlist.id,
             coverArt: playlist.coverArt,
             session: session,
-            size: Self.heroArtSize,
+            size: PlaylistArtwork.requestSize,
             cacheBust: coverBump)
     }
 
@@ -1094,7 +1091,7 @@ struct AddToPlaylistView: View {
             playlistID: playlist.id,
             coverArt: playlist.coverArt,
             session: session,
-            size: 96)
+            size: PlaylistArtwork.requestSize)
         .frame(width: 44, height: 44)
         .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
         .accessibilityHidden(true)

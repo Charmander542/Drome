@@ -327,7 +327,7 @@ struct PlaylistCard: View {
                 playlistID: playlist.id,
                 coverArt: playlist.coverArt,
                 session: session,
-                size: 300)
+                size: PlaylistArtwork.requestSize)
         } else {
             Color(white: 0.16)
         }
@@ -338,16 +338,18 @@ struct PlaylistCard: View {
 /// Always hits the server image so custom uploads and mosaics load; never gates
 /// on a local “remembered collage” flag that left Library/Home blank.
 ///
-/// One stable cover id + one request size. `RemoteImage` paints any warm
-/// `coverCache` thumb on the first frame, then sharpens when this URL arrives —
-/// no progressive size flip (that swapped mosaics and felt like two covers).
+/// List rows, Home cards, and playlist detail must share one request size —
+/// Navidrome mosaics at 96 vs 800 look like different covers when they swap.
 struct PlaylistArtwork: View {
+    /// Shared `getCoverArt` size for every playlist surface (list → open).
+    static let requestSize = 400
+
     let playlistID: String
     var coverArt: String?
     let session: AppSession
     /// Request size — floored/clamped by `PlaybackPreferences` so remote never
-    /// serves muddy thumbs.
-    var size: Int = 400
+    /// serves muddy thumbs. Prefer `requestSize` so open matches the row.
+    var size: Int = PlaylistArtwork.requestSize
     var cacheBust: TimeInterval = 0
     var placeholderSymbol: String = "music.note.list"
 

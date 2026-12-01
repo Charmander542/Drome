@@ -1074,11 +1074,12 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func playlistThumb(_ playlist: Playlist) -> some View {
+        // Same request size as playlist detail — avoids mosaic swap on open.
         PlaylistArtwork(
             playlistID: playlist.id,
             coverArt: playlist.coverArt,
             session: session,
-            size: 96)
+            size: PlaylistArtwork.requestSize)
     }
 
     private func applyPlaylists(_ list: [Playlist]) {
@@ -1101,19 +1102,11 @@ struct LibraryView: View {
         for playlist in playlists.prefix(40) {
             let coverID = PlaylistCoverStore.serverCoverID(
                 coverArt: playlist.coverArt, playlistID: playlist.id)
-            if let thumb = session.artworkURL(id: coverID, size: Self.listArtSize) {
-                urls.append(thumb)
+            if let url = session.artworkURL(id: coverID, size: PlaylistArtwork.requestSize) {
+                urls.append(url)
             }
         }
-        // Also warm the hero/card size for the first screenful so open matches.
-        for playlist in playlists.prefix(12) {
-            let coverID = PlaylistCoverStore.serverCoverID(
-                coverArt: playlist.coverArt, playlistID: playlist.id)
-            if let card = session.artworkURL(id: coverID, size: 300) {
-                urls.append(card)
-            }
-        }
-        ImageLoader.shared.prefetch(urls, limit: 52, priority: .userInitiated)
+        ImageLoader.shared.prefetch(urls, limit: 40, priority: .userInitiated)
     }
 
     /// Full playlist set for disk cache — visible + hidden.

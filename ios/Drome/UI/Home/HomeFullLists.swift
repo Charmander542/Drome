@@ -56,13 +56,14 @@ struct PlaylistsFullListView: View {
                     PlaylistDetailView(playlistID: playlist.id, placeholder: playlist)
                 } label: {
                     HStack(spacing: 12) {
-                        RemoteImage(
-                            url: session.artworkURL(
-                                id: PlaylistCoverStore.serverCoverID(
-                                    coverArt: playlist.coverArt, playlistID: playlist.id),
-                                size: 120))
+                        PlaylistArtwork(
+                            playlistID: playlist.id,
+                            coverArt: playlist.coverArt,
+                            session: session,
+                            size: PlaylistArtwork.requestSize)
                             .frame(width: 56, height: 56)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: DromeTheme.Radius.md, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(playlist.name)
                                 .font(DromeTheme.rowTitle)
