@@ -214,17 +214,9 @@ struct PlaylistDetailView: View {
     private var toolbarContent: some ToolbarContent {
         if !prefersInlineTitle {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 6) {
-                    Text(playlist?.name ?? placeholder?.name ?? "Playlist")
-                        .font(.headline)
-                        .lineLimit(1)
-                    if isFullyDownloaded {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(DromeTheme.muted)
-                            .accessibilityLabel("Downloaded")
-                    }
-                }
+                Text(playlist?.name ?? placeholder?.name ?? "Playlist")
+                    .font(.headline)
+                    .lineLimit(1)
             }
         }
         if isEditing {
