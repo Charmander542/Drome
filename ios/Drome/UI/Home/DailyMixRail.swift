@@ -3,7 +3,6 @@ import SwiftUI
 struct DailyMixRail: View {
     let mixes: [DailyMix]
     var title: String = "Made for you"
-    var subtitle: String = "Time of day and Daily Mixes from your listening."
     var isLoading: Bool = false
     var loadError: String? = nil
     var onRetry: (() -> Void)? = nil
@@ -13,14 +12,9 @@ struct DailyMixRail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(DromeTheme.headlineFont)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(DromeTheme.muted)
-            }
-            .padding(.horizontal, DromeTheme.Space.screen)
+            Text(title)
+                .font(DromeTheme.headlineFont)
+                .padding(.horizontal, DromeTheme.Space.screen)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
