@@ -512,8 +512,8 @@ struct LibraryView: View {
                     playlistOwnershipChips
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(
-                            top: 8, leading: DromeTheme.Space.screen,
-                            bottom: 4, trailing: DromeTheme.Space.screen))
+                            top: 10, leading: DromeTheme.Space.screen,
+                            bottom: 6, trailing: DromeTheme.Space.screen))
                         .dromeHideListSeparators()
                 }
                 .listSectionSeparator(.hidden)
@@ -733,8 +733,9 @@ struct LibraryView: View {
         }
     }
 
+    /// Quiet half-width pair in one track — Aura playlists filter rhythm.
     private var playlistOwnershipChips: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             ForEach(PlaylistOwnershipFilter.allCases) { chip in
                 let selected = playlistOwnershipFilter == chip
                 Button {
@@ -751,11 +752,11 @@ struct LibraryView: View {
                                 .font(.caption2.weight(.bold))
                         }
                     }
-                    .foregroundStyle(selected ? Color.black : Color.white.opacity(0.82))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .foregroundStyle(selected ? Color.black : Color.white.opacity(0.72))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
                     .background(
-                        selected ? DromeTheme.accent : DromeTheme.elevated2,
+                        selected ? DromeTheme.accent : Color.clear,
                         in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -766,8 +767,9 @@ struct LibraryView: View {
                         : "Shows \(chip.title.lowercased()) playlists only")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
+        .padding(3)
+        .background(DromeTheme.elevated2.opacity(0.85), in: Capsule(style: .continuous))
     }
 
     /// Auto shelf row — same footprint as a playlist, with a gradient symbol plate.
