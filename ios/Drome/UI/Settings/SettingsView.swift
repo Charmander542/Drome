@@ -398,11 +398,14 @@ struct SettingsView: View {
                     .frame(minWidth: 28, alignment: .center)
                     .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.body)
-                        .foregroundStyle(.white)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : nil)
-                        .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        // “Appearance” hyphenates as “Appear-ance” at AX5.
+                        AccessibilityFittingLabel(text: title, font: .body)
+                    } else {
+                        Text(title)
+                            .font(.body)
+                            .foregroundStyle(.white)
+                    }
                     if let subtitle {
                         Text(subtitle)
                             .font(.caption)

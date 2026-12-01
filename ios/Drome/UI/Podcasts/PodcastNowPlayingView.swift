@@ -90,6 +90,10 @@ struct PodcastNowPlayingView: View {
             .toolbar(.hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
             .containerBackground(.clear, for: .navigation)
+            // Without .contain, the container identifier replaces every child
+            // (play reports the screen id). Contain keeps child identifiers
+            // and leaves this element full-size for the dismiss drag.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("drome.podcast.nowplaying.screen")
             .overlay(alignment: .top) {
                 if let flashMessage {

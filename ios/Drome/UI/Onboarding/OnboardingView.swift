@@ -24,6 +24,8 @@ struct OnboardingView: View {
     @State private var scrolledFlashPage: Int? = nil
     /// Aurora wash scales in once — same entrance beat as Login / Aura intro.
     @State private var appeared = false
+    /// Measured dots + Continue, used as scroll bottom inset at accessibility sizes.
+    @State private var bottomChromeHeight: CGFloat = 160
 
     /// Grows with Dynamic Type so Large XXL captions aren’t clipped.
     @ScaledMetric(relativeTo: .body) private var captionBaseHeight: CGFloat = 72
@@ -148,8 +150,15 @@ struct OnboardingView: View {
                     .gesture(tourDragGesture)
                     .accessibilityIdentifier("drome.onboarding.screen")
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaInset(edge: .bottom, spacing: accessibilityLayout ? 12 : 0) {
                 bottomChrome
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { height in
+                        if abs(height - bottomChromeHeight) > 1 {
+                            bottomChromeHeight = height
+                        }
+                    }
             }
         }
         .background {
@@ -276,7 +285,9 @@ struct OnboardingView: View {
             let contentFits = (mockCap + measuredCopyHeight + chromePad + mockBottom + fadeSafety)
                 <= geo.size.height + 1
             // Safety net: if even minMock + copy won’t fit, force scrollable top-aligned layout.
-            let mustScroll = !contentFits
+            // Accessibility sizes always top-align so captions can scroll clear of the bar.
+            let mustScroll = accessibilityLayout
+                || !contentFits
                 || (minMock + measuredCopyHeight + chromePad + mockBottom + fadeSafety)
                     > geo.size.height + 1
             let showScrollIndicators = accessibilityLayout
@@ -330,11 +341,14 @@ struct OnboardingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
                 .padding(.top, accessibilityLayout ? 6 : 8)
-                // Clear the bottom fade, page dots, and Continue — the chrome
-                // scrim draws up over the scroll view.
-                .padding(.bottom, accessibilityLayout ? 72 : 48)
+                // At AX the scroll view can still draw under the dots and
+                // Continue. Pad by the measured chrome height so the last line
+                // can scroll fully above them. Default keeps the short fade pad.
+                .padding(
+                    .bottom,
+                    accessibilityLayout ? bottomChromeHeight + 24 : 48)
                 .frame(
-                    minHeight: max(geo.size.height - 8, 0),
+                    minHeight: accessibilityLayout ? 0 : max(geo.size.height - 8, 0),
                     // Only center when everything fits — otherwise top-align so
                     // captions scroll into view instead of sitting under the bar.
                     alignment: mustScroll ? .top : .center)
@@ -495,7 +509,9 @@ struct OnboardingView: View {
                 startPoint: .top,
                 endPoint: .bottom)
             .ignoresSafeArea(edges: .bottom)
-            .padding(.top, -36)
+            // At accessibility sizes the scrim must stay inside the chrome.
+            // A negative top pad draws the fade, dots, and Continue over the caption.
+            .padding(.top, accessibilityLayout ? 0 : -36)
         }
     }
 

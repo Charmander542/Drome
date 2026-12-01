@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 enum LibraryFilter: String, CaseIterable, Identifiable {
     case playlists = "Playlists"
@@ -777,17 +776,6 @@ struct LibraryView: View {
         .background(DromeTheme.elevated2.opacity(0.85), in: Capsule(style: .continuous))
     }
 
-    /// Keeps “Downloaded” from breaking as “Down-loaded” when the row is narrow.
-    private func nonHyphenated(_ string: String) -> Text {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.hyphenationFactor = 0
-        paragraph.lineBreakMode = .byWordWrapping
-        let attributed = NSAttributedString(
-            string: string,
-            attributes: [.paragraphStyle: paragraph])
-        return Text(AttributedString(attributed))
-    }
-
     /// Auto shelf row — same footprint as a playlist, with a gradient symbol plate.
     private func libraryShelfPlaylistRow(
         title: String,
@@ -815,12 +803,16 @@ struct LibraryView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                nonHyphenated(title)
-                    .font(DromeTheme.rowTitle)
-                    .foregroundStyle(.white)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(0.8)
-                    .fixedSize(horizontal: false, vertical: true)
+                if dynamicTypeSize.isAccessibilitySize {
+                    // “Downloaded” hyphenates as “Down-loaded” at AX5. Step the
+                    // font down, then allow two unbreakable lines.
+                    AccessibilityFittingLabel(text: title, font: DromeTheme.rowTitle)
+                } else {
+                    Text(title)
+                        .font(DromeTheme.rowTitle)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SettingsAppearanceView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         List {
             Section {
@@ -13,7 +15,16 @@ struct SettingsAppearanceView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
-                LabeledContent("Appearance", value: "Dark")
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack(alignment: .firstTextBaseline) {
+                        AccessibilityFittingLabel(text: "Appearance", font: .body)
+                        Spacer(minLength: 12)
+                        Text("Dark")
+                            .foregroundStyle(DromeTheme.muted)
+                    }
+                } else {
+                    LabeledContent("Appearance", value: "Dark")
+                }
             } footer: {
                 Text("Drome is designed for dark Listening Club chrome.")
             }

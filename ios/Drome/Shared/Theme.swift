@@ -171,6 +171,9 @@ private struct MiniPlayerClearanceModifier: ViewModifier {
     @Environment(\.miniPlayerClearance) private var clearance
 
     func body(content: Content) -> some View {
+        // MiniPlayerSafeAreaSync is a UIViewControllerRepresentable and only
+        // exists on iOS. tvOS compiles this file and must not reference it.
+        #if os(iOS)
         let amount = max(0, overrideHeight ?? clearance)
         content
             // Push UIKit additionalSafeAreaInsets onto the hosting navigation
@@ -181,6 +184,9 @@ private struct MiniPlayerClearanceModifier: ViewModifier {
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
+        #else
+        content
+        #endif
     }
 }
 
@@ -279,8 +285,8 @@ extension View {
 }
 
 /// Default sizes keep the system confirmation dialog. Accessibility sizes use a
-/// system alert: the dialog's message sits on a translucent sheet, gets clipped
-/// behind the buttons, and does not scroll once Dynamic Type is large.
+/// solid sheet: the system alert and confirmation dialog both clip the message
+/// behind the buttons at AX5 and sit on a low-contrast surface.
 private struct ConfirmReplaceUserQueueModifier: ViewModifier {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var isPresented: Bool
@@ -295,19 +301,29 @@ private struct ConfirmReplaceUserQueueModifier: ViewModifier {
             : "You have \(queueCount) songs queued. Clear them, or keep them and play this song now?"
     }
 
+    /// Both presentations stay attached. Switching with `if` dropped the alert
+    /// and left the clipped dialog on screen at AX5.
+    private var dialogPresented: Binding<Bool> {
+        Binding(
+            get: { isPresented && !dynamicTypeSize.isAccessibilitySize },
+            set: { newValue in
+                if !newValue { isPresented = false }
+            })
+    }
+
+    private var sheetPresented: Binding<Bool> {
+        Binding(
+            get: { isPresented && dynamicTypeSize.isAccessibilitySize },
+            set: { newValue in
+                if !newValue { isPresented = false }
+            })
+    }
+
     func body(content: Content) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            content.alert("Replace queue?", isPresented: $isPresented) {
-                Button("Clear Queue & Play", action: onClearAndPlay)
-                Button("Keep Queue & Play", action: onKeepAndPlay)
-                Button("Cancel", role: .cancel) { onCancel?() }
-            } message: {
-                Text(message)
-            }
-        } else {
-            content.confirmationDialog(
+        content
+            .confirmationDialog(
                 "Replace queue?",
-                isPresented: $isPresented,
+                isPresented: dialogPresented,
                 titleVisibility: .visible
             ) {
                 Button("Clear Queue & Play") { onClearAndPlay() }
@@ -316,7 +332,137 @@ private struct ConfirmReplaceUserQueueModifier: ViewModifier {
             } message: {
                 Text(message)
             }
+            .sheet(isPresented: sheetPresented) {
+                ReplaceQueuePrompt(
+                    message: message,
+                    onClear: {
+                        isPresented = false
+                        onClearAndPlay()
+                    },
+                    onKeep: {
+                        isPresented = false
+                        onKeepAndPlay()
+                    },
+                    onCancel: {
+                        isPresented = false
+                        onCancel?()
+                    })
+            }
+    }
+}
+
+/// Scrollable replace-queue prompt. The message is in a ScrollView; the
+/// buttons sit in a bottom inset so AX5 type cannot draw the copy behind them.
+private struct ReplaceQueuePrompt: View {
+    var message: String
+    var onClear: () -> Void
+    var onKeep: () -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(message)
+                    .font(.body)
+                    .foregroundStyle(Color.white)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(20)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 12) {
+                    promptButton("Clear Queue & Play", fill: DromeTheme.accent, action: onClear)
+                    promptButton("Keep Queue & Play", fill: DromeTheme.elevated2, action: onKeep)
+                    Button("Cancel", role: .cancel, action: onCancel)
+                        .font(.headline)
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .background(DromeTheme.elevated)
+            }
+            .navigationTitle("Replace queue?")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(DromeTheme.elevated, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            #endif
+            .background(DromeTheme.elevated)
         }
+        .preferredColorScheme(.dark)
+        #if os(iOS)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(DromeTheme.elevated)
+        #endif
+    }
+
+    private func promptButton(
+        _ title: String,
+        fill: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(DromeTheme.contrastingInk(on: fill))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .padding(.horizontal, 12)
+                .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Keeps a single word from hyphenating mid-glyph at accessibility sizes.
+/// One line at the caller’s font when it fits; otherwise two lines at a
+/// smaller text style, with word joiners so SwiftUI cannot insert a hyphen.
+struct AccessibilityFittingLabel: View {
+    var text: String
+    var font: Font
+    var color: Color = .white
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            singleLine(font)
+            singleLine(.callout.weight(.semibold))
+            singleLine(.subheadline.weight(.semibold))
+            singleLine(.footnote.weight(.semibold))
+            Text(Self.unbreakableWords(text))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(color)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .allowsTightening(true)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func singleLine(_ font: Font) -> some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// Word joiner (U+2060) inside each word. Spaces stay breakable.
+    private static func unbreakableWords(_ string: String) -> String {
+        string.split(separator: " ", omittingEmptySubsequences: false)
+            .map { word in
+                word.map(String.init).joined(separator: "\u{2060}")
+            }
+            .joined(separator: " ")
     }
 }
 

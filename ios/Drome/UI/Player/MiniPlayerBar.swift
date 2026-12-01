@@ -26,65 +26,66 @@ struct MiniPlayerBar: View {
             let a11yTitle = center?.title ?? cleaned(current.song.title) ?? "Unknown Title"
             let a11yArtist = center?.artist ?? displayArtist(for: current.song)
 
-            HStack(spacing: 4) {
-                if player.isSlowConnection {
-                    Text("Slow connection")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(DromeTheme.muted)
-                        .padding(.horizontal, 6)
-                        .accessibilityIdentifier("drome.music.mini.slowConnection")
-                }
-                chromeStrip
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(1)
-                    .gesture(swipeGesture)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("drome.music.mini.open")
-                    .accessibilityLabel("\(a11yTitle), \(a11yArtist)")
-                    .accessibilityHint("Swipe left or right to change tracks. Double tap to open now playing.")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { onOpen() }
-                    .accessibilityAction(named: "Next") {
-                        completeSwipe(goingNext: true)
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    if player.isSlowConnection {
+                        Text("Slow connection")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(DromeTheme.muted)
+                            .padding(.horizontal, 6)
+                            .accessibilityIdentifier("drome.music.mini.slowConnection")
                     }
-                    .accessibilityAction(named: "Previous") {
-                        completeSwipe(goingNext: false)
-                    }
-
-                Button {
-                    if remote {
-                        let playing = session.connect?.remoteSession?.isPlaying == true
-                        Task {
-                            await session.connect?.sendRemote(
-                                playing ? ConnectCommandType.pause : ConnectCommandType.play)
+                    chromeStrip
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(1)
+                        .gesture(swipeGesture)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("drome.music.mini.open")
+                        .accessibilityLabel("\(a11yTitle), \(a11yArtist)")
+                        .accessibilityHint("Swipe left or right to change tracks. Double tap to open now playing.")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { onOpen() }
+                        .accessibilityAction(named: "Next") {
+                            completeSwipe(goingNext: true)
                         }
-                    } else {
-                        player.playPause()
-                    }
-                } label: {
-                    Image(systemName: transportPlaying ? "pause.fill" : "play.fill")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(transportPlaying ? "Pause" : "Play")
-                .accessibilityIdentifier("drome.music.mini.play")
+                        .accessibilityAction(named: "Previous") {
+                            completeSwipe(goingNext: false)
+                        }
 
-                if !dynamicTypeSize.isAccessibilitySize {
                     Button {
-                        showOutput = true
+                        if remote {
+                            let playing = session.connect?.remoteSession?.isPlaying == true
+                            Task {
+                                await session.connect?.sendRemote(
+                                    playing ? ConnectCommandType.pause : ConnectCommandType.play)
+                            }
+                        } else {
+                            player.playPause()
+                        }
                     } label: {
-                        Image(systemName: remote ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(remote ? DromeTheme.accent : .white)
-                            .frame(width: 40, height: 40)
+                        Image(systemName: transportPlaying ? "pause.fill" : "play.fill")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 40)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
-                    .accessibilityIdentifier("drome.music.mini.output")
+                    .accessibilityLabel(transportPlaying ? "Pause" : "Play")
+                    .accessibilityIdentifier("drome.music.mini.play")
+
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        outputButton(remote: remote)
+                    }
+                }
+
+                // AX hides the side button so play doesn't collide with AirPlay.
+                // A second row keeps output reachable without widening the title row.
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack {
+                        Spacer(minLength: 0)
+                        outputButton(remote: remote)
+                    }
+                    .padding(.bottom, 4)
                 }
             }
             .padding(.leading, 8)
@@ -133,8 +134,8 @@ struct MiniPlayerBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("music-mini-player")
             .accessibilityHint(remote ? "Playing on another Connect device." : "")
-            // AX3–AX5 overlap the title, artist, and AirPlay. Cap growth at AX2
-            // and hide AirPlay above; play/pause stays.
+            // AX3–AX5 overlap the title and artist. Cap growth at AX2.
+            // AirPlay moves to its own row at accessibility sizes.
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .sheet(isPresented: $showOutput) {
                 AudioOutputSheet()
@@ -143,6 +144,21 @@ struct MiniPlayerBar: View {
                     .presentationDragIndicator(.visible)
             }
         }
+    }
+
+    private func outputButton(remote: Bool) -> some View {
+        Button {
+            showOutput = true
+        } label: {
+            Image(systemName: remote ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(remote ? DromeTheme.accent : .white)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
+        .accessibilityIdentifier("drome.music.mini.output")
     }
 
     // MARK: - Strip
