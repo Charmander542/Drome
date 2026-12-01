@@ -107,6 +107,10 @@ struct SearchView: View {
         }
     }
 
+    /// Browse ↔ results / Library ↔ Spotify crossfade — short enough to feel
+    /// snappy, long enough that panes don’t hard-cut or jump.
+    private static let modeCrossfade = Animation.easeInOut(duration: 0.22)
+
     var body: some View {
         ZStack {
             // Genre grid stays mounted (eager tiles) but hidden while results
@@ -143,7 +147,7 @@ struct SearchView: View {
         }
         // `.all` includes keyboard so any gap under the cover stays Drome black.
         .background(DromeTheme.background.ignoresSafeArea(.all))
-        .transaction { $0.animation = nil }
+        .animation(Self.modeCrossfade, value: isBrowseMode)
         // Keep “Search” pinned — system `.searchable` hides the nav title on
         // focus; a principal toolbar label stays visible either way.
         .navigationTitle("")
@@ -183,17 +187,11 @@ struct SearchView: View {
                 // Results List mounting shifts contentOffset — ignore that.
                 ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
                 if isBrowseMode {
-                    // Yield so the search field can finish focusing before we
-                    // swap browse → results (avoids a second chrome animation).
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard isSearchPresented, isBrowseMode else { return }
-                        ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
-                        enterTextSearch(
-                            mode: source.asMode,
-                            filter: resultFilter,
-                            focus: false)
-                    }
+                    // Crossfade with the field focus — no delayed hard swap.
+                    enterTextSearch(
+                        mode: source.asMode,
+                        filter: resultFilter,
+                        focus: false)
                 }
                 return
             }
@@ -206,16 +204,12 @@ struct SearchView: View {
         .onChange(of: source) { _, newValue in
             // Don’t wipe prior hits — swapping modes used to blank the list
             // (and blink the search field) before the next response landed.
-            var txn = Transaction()
-            txn.disablesAnimations = true
-            withTransaction(txn) {
-                error = nil
-                if newValue != .podcasts {
-                    podcastFeedCandidate = nil
-                }
-                if newValue != .library {
-                    resultFilter = .all
-                }
+            error = nil
+            if newValue != .podcasts {
+                podcastFeedCandidate = nil
+            }
+            if newValue != .library {
+                resultFilter = .all
             }
             if !isBrowseMode {
                 scheduleSearch(query)
@@ -275,14 +269,13 @@ struct SearchView: View {
         source = Source(mode)
         resultFilter = mode == .library ? filter : .all
         ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
-        // Instant content swap — let the system search field / keyboard animate alone.
         let enteringFromBrowse = isBrowseMode
-        setBrowseMode(false)
-        // Remount results at offset 0 when leaving browse (Close → reopen used
-        // to keep the prior scroll, tucking the first row under the chips).
+        // Remount results at offset 0 before the crossfade so the first frame
+        // isn’t a scrolled-away list peeking under the chips.
         if enteringFromBrowse {
             resultsResetID &+= 1
         }
+        setBrowseMode(false)
         if focus, !isSearchPresented {
             DispatchQueue.main.async {
                 ignoreScrollKeyboardDismissUntil = Date().addingTimeInterval(0.75)
@@ -294,12 +287,12 @@ struct SearchView: View {
     private func returnToBrowse() {
         guard !isBrowseMode || isSearchPresented || !query.isEmpty else { return }
         debounceTask?.cancel()
-        // Reveal genres first (already painted underneath), then drop the
-        // keyboard — avoids a black void while the field/keyboard animate out.
+        // Crossfade to genres (already painted underneath). Reset list state
+        // without a second source crossfade under the cover.
+        setBrowseMode(true)
         var txn = Transaction()
         txn.disablesAnimations = true
         withTransaction(txn) {
-            isBrowseMode = true
             query = ""
             isSearching = false
             hasCompletedSearch = false
@@ -318,9 +311,7 @@ struct SearchView: View {
     }
 
     private func setBrowseMode(_ browse: Bool) {
-        var txn = Transaction()
-        txn.disablesAnimations = true
-        withTransaction(txn) {
+        withAnimation(Self.modeCrossfade) {
             isBrowseMode = browse
         }
     }
@@ -343,23 +334,24 @@ struct SearchView: View {
     }
 
     /// Source + type chips while in text-search mode.
-    /// Library keeps All/Songs/… chips; Spotify & Podcasts drop that row so
-    /// results sit directly under the source segmented control.
+    /// Chip row keeps a fixed height for every source so Library ↔ Spotify /
+    /// Podcasts doesn’t shove the results list up and down.
     private var searchControls: some View {
         let showChips = source == .library
-        return VStack(alignment: .leading, spacing: showChips ? 8 : 0) {
+        return VStack(alignment: .leading, spacing: 8) {
             sourcePicker
-            if showChips {
-                resultFilterChips
-                    .frame(height: 40)
-            }
+            resultFilterChips
+                .frame(height: 40)
+                .opacity(showChips ? 1 : 0)
+                .allowsHitTesting(showChips)
+                .accessibilityHidden(!showChips)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         .background(DromeTheme.background)
-        .transaction { $0.animation = nil }
+        .animation(Self.modeCrossfade, value: source)
     }
 
     private var sourcePicker: some View {
@@ -475,7 +467,7 @@ struct SearchView: View {
         return filteredHits.first
     }
 
-    /// Keep all three result trees mounted — switching source only flips
+    /// Keep all three result trees mounted — switching source only crossfades
     /// opacity so “Recently Searched” / lists don’t remount and flicker.
     /// Top-aligned equal frames stop panes of different heights from recentering.
     private var results: some View {
@@ -497,7 +489,7 @@ struct SearchView: View {
                 .accessibilityHidden(source != .podcasts)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .transaction { $0.animation = nil }
+        .animation(Self.modeCrossfade, value: source)
     }
 
     @ViewBuilder
@@ -589,7 +581,6 @@ struct SearchView: View {
         }
         .animation(nil, value: query)
         .animation(nil, value: resultFilter)
-        .animation(nil, value: source)
         .animation(nil, value: recentItems.count)
     }
 
@@ -698,7 +689,6 @@ struct SearchView: View {
                 }
             }
             .animation(nil, value: query)
-            .animation(nil, value: source)
         }
     }
 
@@ -774,7 +764,6 @@ struct SearchView: View {
             }
         }
         .animation(nil, value: query)
-        .animation(nil, value: source)
     }
 
     private func podcastNavigatingRow(_ hit: PodcastDiscoverResult) -> some View {
