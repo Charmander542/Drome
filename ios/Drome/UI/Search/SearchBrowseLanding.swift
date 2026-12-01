@@ -40,8 +40,11 @@ struct SearchBrowseLanding: View {
     @State private var isLoadingGenres = true
     @State private var isLoadingMoreArt = false
     @State private var selectedGenre: NormalizedGenre?
+    @State private var artworkFillTask: Task<Void, Never>?
 
-    private let artworkPageSize = 12
+    private let artworkPageSize = 8
+    /// First paint only warms covers for ~one screen; the rest page in gently after.
+    private let artworkWarmupLimit = 8
 
     private var serverKey: String { session.account.serverKey }
 
@@ -69,7 +72,7 @@ struct SearchBrowseLanding: View {
                         Array(genres[start..<min(start + 2, genres.count)])
                     }
                     VStack(spacing: DromeTheme.Space.rail) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                             HStack(spacing: DromeTheme.Space.md) {
                                 ForEach(row) { genre in
                                     Button {
@@ -94,20 +97,7 @@ struct SearchBrowseLanding: View {
                                         .frame(height: 104)
                                 }
                             }
-                            .onAppear {
-                                let lastIndex = min((rowIndex + 1) * 2, genres.count) - 1
-                                if lastIndex >= artFetchedCount - 4 {
-                                    Task { await loadNextArtworkPageIfNeeded() }
-                                }
-                            }
                         }
-                    }
-
-                    if isLoadingMoreArt, artFetchedCount < ranked.count {
-                        ProgressView()
-                            .tint(DromeTheme.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
                     }
                 }
             }
@@ -132,17 +122,32 @@ struct SearchBrowseLanding: View {
             await loadInitial(forceNetwork: false)
         }
         .onDisappear {
+            artworkFillTask?.cancel()
+            artworkFillTask = nil
             // Persist before a remount so back-navigation never flashes empty.
             persistCache()
         }
     }
 
     private func seedFromCacheIfNeeded() {
-        guard ranked.isEmpty,
-              let cached = SearchBrowseCache.cached(serverKey: serverKey),
-              !cached.ranked.isEmpty else { return }
-        apply(cached)
-        isLoadingGenres = false
+        guard ranked.isEmpty else { return }
+        if let cached = SearchBrowseCache.cached(serverKey: serverKey),
+           !cached.ranked.isEmpty {
+            apply(cached)
+            isLoadingGenres = false
+            return
+        }
+        // Library genre browser may already have the list — paint titles/washes
+        // immediately while Search-specific ranking/art catch up.
+        if let groups = GenreBrowserCache.cached(serverKey: serverKey), !groups.isEmpty {
+            let picks = selectBrowseGenres(groups)
+            ranked = picks
+            genreColors = SearchBrowsePalette.uniqueWashes(for: picks.map(\.id))
+            artFetchedCount = 0
+            usedCoverIds = []
+            genreArt = [:]
+            isLoadingGenres = false
+        }
     }
 
     private func apply(_ snapshot: SearchBrowseCache.Snapshot) {
@@ -180,16 +185,18 @@ struct SearchBrowseLanding: View {
         defer { isLoadingGenres = false }
 
         if !forceNetwork, showingCached {
-            // Still top up art for any tiles missing covers.
-            if artFetchedCount < ranked.count {
-                await loadNextArtworkPageIfNeeded()
+            // Warm only the first screen of covers — don't hammer albumList for every genre.
+            if artFetchedCount < min(ranked.count, artworkWarmupLimit) {
+                await loadNextArtworkPageIfNeeded(beyondWarmup: false)
             }
+            scheduleArtworkFillIn()
             return
         }
 
         do {
             let raw = try await session.client.genres()
             let grouped = GenreNormalizer.shared.groupedGenres(raw)
+            GenreBrowserCache.store(grouped, serverKey: serverKey)
             let picks = selectBrowseGenres(grouped)
             // Empty network must not wipe tiles that were already on screen.
             guard !picks.isEmpty || !hadContent else { return }
@@ -203,8 +210,9 @@ struct SearchBrowseLanding: View {
                 usedCoverIds = []
                 genreArt = [:]
             }
-            await loadNextArtworkPageIfNeeded()
+            await loadNextArtworkPageIfNeeded(beyondWarmup: false)
             persistCache()
+            scheduleArtworkFillIn()
         } catch is CancellationError {
             // Pushing a genre cancels `.task` — keep whatever we already painted.
             return
@@ -218,24 +226,38 @@ struct SearchBrowseLanding: View {
         }
     }
 
-    private func loadNextArtworkPageIfNeeded() async {
+    /// After the first screen of covers is warm, gently page the rest so Search
+    /// doesn't stall on dozens of parallel `albumList` probes at once.
+    private func scheduleArtworkFillIn() {
+        artworkFillTask?.cancel()
+        guard artFetchedCount < ranked.count else { return }
+        artworkFillTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            while !Task.isCancelled, artFetchedCount < ranked.count {
+                await loadNextArtworkPageIfNeeded(beyondWarmup: true)
+                try? await Task.sleep(nanoseconds: 220_000_000)
+            }
+        }
+    }
+
+    private func loadNextArtworkPageIfNeeded(beyondWarmup: Bool) async {
         guard !isLoadingMoreArt else { return }
         guard artFetchedCount < ranked.count else { return }
+        if !beyondWarmup, artFetchedCount >= artworkWarmupLimit { return }
         isLoadingMoreArt = true
 
         let start = artFetchedCount
-        let end = min(ranked.count, start + artworkPageSize)
+        let softCap = beyondWarmup ? ranked.count : artworkWarmupLimit
+        let end = min(ranked.count, softCap, start + artworkPageSize)
+        guard end > start else {
+            isLoadingMoreArt = false
+            return
+        }
         let page = Array(ranked[start..<end])
         artFetchedCount = end
         await loadGenreArtwork(for: page)
         persistCache()
         isLoadingMoreArt = false
-
-        // Eager VStack fires onAppear while a page is in flight — keep going
-        // so later tiles still get covers without another scroll nudge.
-        if artFetchedCount < ranked.count {
-            await loadNextArtworkPageIfNeeded()
-        }
     }
 
     /// Prefer genres you actually listen to, then strong library buckets —
@@ -284,9 +306,10 @@ struct SearchBrowseLanding: View {
                 for genre in genres {
                     group.addTask {
                         let tag = genre.rawTags.first ?? genre.displayName
+                        // One cover is enough for the tile — keep the probe tiny.
                         let albums = (try? await client.albumList(
                             type: .byGenre,
-                            size: 16,
+                            size: 6,
                             genre: tag
                         )) ?? []
                         var ids: [String] = []

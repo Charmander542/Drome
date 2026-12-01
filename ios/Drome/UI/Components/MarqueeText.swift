@@ -9,7 +9,7 @@ struct MarqueeText: View {
     /// Gap between the looping copies.
     var spacing: CGFloat = 28
     /// Pause at the starting position before each scroll cycle.
-    var startDelay: TimeInterval = 1.4
+    var startDelay: TimeInterval = 2.8
     /// Points per second while scrolling.
     var speed: CGFloat = 32
 
