@@ -401,8 +401,10 @@ struct SearchView: View {
                                     selected ? DromeTheme.accent : DromeTheme.elevated2,
                                     in: Capsule()
                                 )
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        // ScrollView + `.plain` often drops the first tap on chips.
+                        .buttonStyle(.borderless)
                         .id(filter)
                         .accessibilityLabel(filter.title)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -640,6 +642,7 @@ struct SearchView: View {
                             }
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DromeTheme.accent)
+                            .buttonStyle(.borderless)
                         }
                         .listRowBackground(DromeTheme.background)
                     }
@@ -775,17 +778,19 @@ struct SearchView: View {
     }
 
     private func podcastNavigatingRow(_ hit: PodcastDiscoverResult) -> some View {
-        NavigationLink {
-            PodcastShowView(show: hit.show)
-        } label: {
-            podcastRowContent(hit.show, feedURLHint: false)
-        }
-        .buttonStyle(.plain)
-        // Subscribe owns the trailing chrome — hide the default disclosure chevron.
-        .navigationLinkIndicatorVisibility(.hidden)
-        .overlay(alignment: .trailing) {
+        // Keep Subscribe beside the link (not overlaid) so List doesn’t steal taps
+        // from the trailing control.
+        HStack(spacing: 0) {
+            NavigationLink {
+                PodcastShowView(show: hit.show)
+            } label: {
+                podcastRowContent(hit.show, feedURLHint: false)
+            }
+            .buttonStyle(.plain)
+            .navigationLinkIndicatorVisibility(.hidden)
+
             podcastSubscribeButton(feedURL: hit.show.feedURL)
-                .padding(.trailing, 4)
+                .padding(.leading, 4)
         }
     }
 
@@ -809,8 +814,7 @@ struct SearchView: View {
                     .lineLimit(1)
             }
 
-            // Room for the 44pt Subscribe control without crowding the title.
-            Spacer(minLength: 52)
+            Spacer(minLength: 0)
         }
     }
 
@@ -840,7 +844,8 @@ struct SearchView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                // `.plain` inside List often loses to the row / NavigationLink.
+                .buttonStyle(.borderless)
                 .disabled(subscribingFeedURLs.contains(feedURL))
                 .accessibilityLabel("Subscribe")
             }
@@ -848,14 +853,15 @@ struct SearchView: View {
     }
 
     private func podcastFeedURLRow(_ show: PodcastShow) -> some View {
-        NavigationLink {
-            PodcastShowView(show: show)
-        } label: {
-            podcastRowContent(show, feedURLHint: true)
-        }
-        .buttonStyle(.plain)
-        .navigationLinkIndicatorVisibility(.hidden)
-        .overlay(alignment: .trailing) {
+        HStack(spacing: 0) {
+            NavigationLink {
+                PodcastShowView(show: show)
+            } label: {
+                podcastRowContent(show, feedURLHint: true)
+            }
+            .buttonStyle(.plain)
+            .navigationLinkIndicatorVisibility(.hidden)
+
             podcastSubscribeButton(feedURL: show.feedURL)
                 .padding(.trailing, 4)
         }
@@ -906,6 +912,7 @@ struct SearchView: View {
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DromeTheme.accent)
+                    .buttonStyle(.borderless)
                     .textCase(nil)
                 }
                 .padding(.top, 0)
@@ -962,7 +969,9 @@ struct SearchView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DromeTheme.accent)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
                     .listRowBackground(DromeTheme.background)
                 }
             } header: {
@@ -1117,48 +1126,56 @@ struct SearchView: View {
 
     private func spotifyRow(_ hit: SpotifySearchHit) -> some View {
         HStack(spacing: 12) {
-            AsyncImage(url: URL(string: hit.coverUrl)) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().aspectRatio(contentMode: .fill)
-                default:
-                    Color(white: 0.16)
+            // Row tap lives only on the leading chrome so trailing + / Play / Open
+            // aren’t fighting a simultaneousGesture for the same hit.
+            HStack(spacing: 12) {
+                AsyncImage(url: URL(string: hit.coverUrl)) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().aspectRatio(contentMode: .fill)
+                    default:
+                        Color(white: 0.16)
+                    }
                 }
-            }
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: hit.kind == "artist" ? 22 : 4))
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: hit.kind == "artist" ? 22 : 4))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(hit.title)
-                    .font(DromeTheme.rowTitle)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(spotifySubtitle(hit))
-                    .font(.caption)
-                    .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
-            }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hit.title)
+                        .font(DromeTheme.rowTitle)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(spotifySubtitle(hit))
+                        .font(.caption)
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                }
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                handleSpotifyRowTap(hit)
+            }
 
             spotifyTrailing(hit)
         }
-        .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded {
-            if hit.kind == "album", let album = matchedAlbums[hit.spotifyId] {
-                dismissKeyboard()
-                songNavigator?.viewAlbum(album)
-            } else if let song = matchedSongs[hit.spotifyId] {
-                dismissKeyboard()
-                session.player.play([song], startAt: 0,
-                            context: PlaybackContext(label: "Library", kind: .search))
-                NowPlayingPresenter.open()
-            } else if hit.kind == "track" || hit.kind.isEmpty {
-                // Unmatched Spotify track: tap card for a single preview
-                // (empty queue after — no autoplay tail).
-                Task { await playSpotifyPreview(hit) }
-            }
-        })
+    }
+
+    private func handleSpotifyRowTap(_ hit: SpotifySearchHit) {
+        if hit.kind == "album", let album = matchedAlbums[hit.spotifyId] {
+            dismissKeyboard()
+            songNavigator?.viewAlbum(album)
+        } else if let song = matchedSongs[hit.spotifyId] {
+            dismissKeyboard()
+            session.player.play([song], startAt: 0,
+                        context: PlaybackContext(label: "Library", kind: .search))
+            NowPlayingPresenter.open()
+        } else if hit.kind == "track" || hit.kind.isEmpty {
+            // Unmatched Spotify track: tap card for a single preview
+            // (empty queue after — no autoplay tail).
+            Task { await playSpotifyPreview(hit) }
+        }
     }
 
     private func spotifySubtitle(_ hit: SpotifySearchHit) -> String {
@@ -1187,8 +1204,11 @@ struct SearchView: View {
                 Text("Open")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DromeTheme.accent)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
         case "album":
             if let album = matchedAlbums[hit.spotifyId] {
                 Button {
@@ -1197,8 +1217,10 @@ struct SearchView: View {
                     Image(systemName: "play.circle.fill")
                         .font(.title2)
                         .foregroundStyle(DromeTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
             } else {
                 wishlistAddButton(hit)
             }

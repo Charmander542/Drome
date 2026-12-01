@@ -82,7 +82,9 @@ struct SearchBrowseLanding: View {
                                                 ?? SearchBrowsePalette.washes[0]
                                         )
                                     }
-                                    .buttonStyle(.plain)
+                                    // Browse ScrollView + `.plain` dropped taps on cold tiles.
+                                    .buttonStyle(.borderless)
+                                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .accessibilityLabel(genre.displayName)
                                     .frame(maxWidth: .infinity)
                                 }
@@ -328,50 +330,46 @@ private struct SearchGenreTile: View {
     let color: Color
 
     var body: some View {
-        Color.clear
-            .frame(maxWidth: .infinity)
-            .frame(height: 104)
-            .background {
-                ZStack {
-                    color
-                    if let artworkURL {
-                        RemoteImage(url: artworkURL, holdImageWhileLoading: true)
-                            .scaledToFill()
-                            .grayscale(1)
-                            .opacity(0.58)
-                            .colorMultiply(color)
-                    }
-                }
-                .clipped()
-            }
-            .overlay {
-                // Top scrim so white type always reads.
-                LinearGradient(
-                    colors: [
-                        Color.black.opacity(0.72),
-                        Color.black.opacity(0.28),
-                        .clear,
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            }
-            .overlay(alignment: .topLeading) {
-                Text(title)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(.white)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                    .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
-                    .padding(12)
+        // Opaque fill (not Color.clear) so the Button always owns the hit box —
+        // clear frames can drop taps until artwork finishes loading.
+        ZStack(alignment: .topLeading) {
+            color
+            if let artworkURL {
+                RemoteImage(url: artworkURL, holdImageWhileLoading: true)
+                    .scaledToFill()
+                    .grayscale(1)
+                    .opacity(0.58)
+                    .colorMultiply(color)
                     .allowsHitTesting(false)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(title)
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(0.72),
+                    Color.black.opacity(0.28),
+                    .clear,
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            Text(title)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                .padding(12)
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 104)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
     }
 }
 
