@@ -311,7 +311,7 @@ struct PlaylistCard: View {
                         .foregroundStyle(DromeTheme.muted)
                 }
             }
-            Text(playlist.songCountLabel)
+            Text(playlist.metaLabel)
                 .font(.caption)
                 .foregroundStyle(DromeTheme.muted)
                 .lineLimit(1)

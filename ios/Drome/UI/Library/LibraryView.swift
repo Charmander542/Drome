@@ -1078,11 +1078,7 @@ struct LibraryView: View {
     }
 
     private func playlistSubtitle(_ playlist: Playlist) -> String {
-        var parts: [String] = []
-        if let owner = playlist.owner { parts.append(owner) }
-        if playlist.songCount != nil { parts.append(playlist.songCountLabel) }
-        if playlist.isPublic == true { parts.append("Shared") }
-        return parts.joined(separator: " · ")
+        playlist.metaLabel
     }
 
     private func importLegacyLibraryIndexIfNeeded() async {
@@ -2180,11 +2176,7 @@ struct HiddenPlaylistsView: View {
     }
 
     private func hiddenSubtitle(_ playlist: Playlist) -> String {
-        var parts: [String] = []
-        if let owner = playlist.owner { parts.append(owner) }
-        if playlist.songCount != nil { parts.append(playlist.songCountLabel) }
-        if playlist.isPublic == true { parts.append("Shared") }
-        return parts.isEmpty ? "Hidden on this device" : parts.joined(separator: " · ")
+        playlist.metaLabel
     }
 }
 

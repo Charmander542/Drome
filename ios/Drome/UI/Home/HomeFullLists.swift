@@ -68,7 +68,7 @@ struct PlaylistsFullListView: View {
                                 .font(DromeTheme.rowTitle)
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
-                            Text(Playlist.songCountLabel(playlist.songCount ?? 0))
+                            Text(playlist.metaLabel)
                                 .font(.caption)
                                 .foregroundStyle(DromeTheme.muted)
                         }

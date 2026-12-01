@@ -526,19 +526,14 @@ struct PlaylistDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
 
-                // Owner / comment only — count closes the song list like Aura.
-                if let comment = playlist.comment?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   !comment.isEmpty {
-                    Text(comment)
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                        .multilineTextAlignment(.center)
-                } else if let owner = playlist.owner, !owner.isEmpty {
-                    Text(owner)
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                }
+                // Song count · time under the cover (not the playlist comment).
+                Text(Playlist.metaLabel(
+                    songCount: playlist.songCount ?? playlist.songs.count,
+                    duration: playlist.duration
+                        ?? playlist.songs.compactMap(\.duration).reduce(0, +)))
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+                    .multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)

@@ -311,6 +311,19 @@ struct Playlist: Codable, Identifiable, Hashable {
         guard let count else { return "Playlist" }
         return count == 1 ? "1 song" : "\(count) songs"
     }
+
+    /// Library / rail caption — count and length, never the playlist comment.
+    var metaLabel: String {
+        Self.metaLabel(songCount: songCount, duration: duration)
+    }
+
+    static func metaLabel(songCount: Int?, duration: Int?) -> String {
+        var parts: [String] = [songCountLabel(songCount)]
+        if let duration, duration > 0 {
+            parts.append(Formatters.longDuration(seconds: max(duration, 60)))
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
 struct PlaylistWithSongs: Decodable {
