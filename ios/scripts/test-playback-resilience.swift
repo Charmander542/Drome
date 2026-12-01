@@ -73,6 +73,30 @@ enum PlaybackResilienceTests {
         expect(
             PlaybackResilience.maxPausedWantingForcePlays == 2,
             "force-play twice before rebuild")
+        expect(
+            PlaybackResilience.piercesRecoveryQuiet("paused-wanting"),
+            "paused-wanting pierces post-rebuild quiet")
+        expect(
+            PlaybackResilience.piercesRecoveryQuiet("paused-wanting-foreground"),
+            "foreground paused-wanting pierces quiet")
+        expect(
+            PlaybackResilience.piercesRecoveryQuiet("failedToEnd"),
+            "hard failures still pierce quiet")
+        expect(
+            !PlaybackResilience.piercesRecoveryQuiet("waiting"),
+            "plain waiting stays soft under quiet")
+        expect(
+            PlaybackResilience.shouldCyclePausePlayAfterForce(
+                forcePlayAttempt: 1, reason: "paused-wanting"),
+            "recovery attempt cycles pause→play")
+        expect(
+            PlaybackResilience.shouldCyclePausePlayAfterForce(
+                forcePlayAttempt: 0, reason: "paused-wanting-foreground"),
+            "foreground reseat cycles pause→play immediately")
+        expect(
+            !PlaybackResilience.shouldCyclePausePlayAfterForce(
+                forcePlayAttempt: 0, reason: "paused-wanting"),
+            "first health nudge can try playImmediately alone")
 
         print("=== soft seek policy ===")
         expect(

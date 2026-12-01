@@ -14,6 +14,28 @@ enum PlaybackResilience {
             || reason.hasPrefix("failed")
     }
 
+    /// Quiet exists to ignore brief buffering after insert. The paused-wanting
+    /// dead state (UI playing, AV rate=0) must still recover during that window —
+    /// especially after long idle when the first kick's `play()` no-ops.
+    static func piercesRecoveryQuiet(_ reason: String) -> Bool {
+        if isHardFailure(reason) { return true }
+        return reason.contains("paused-wanting")
+    }
+
+    /// After long suspend, `playImmediately` alone can leave rate=0 until a real
+    /// pause→play cycle re-seats the transport (the user workaround).
+    /// Use on the first stalled recovery attempt, or immediately when returning
+    /// from background — not on a speculative first health nudge.
+    static func shouldCyclePausePlayAfterForce(
+        forcePlayAttempt: Int,
+        reason: String
+    ) -> Bool {
+        if reason.contains("foreground") || reason.contains("become-active") {
+            return true
+        }
+        return forcePlayAttempt >= 1
+    }
+
     /// Minimum acceptable on-disk MP3 cache size for a track of `duration` seconds.
     static func minimumStreamCacheBytes(durationSeconds: Int?) -> Int {
         guard let duration = durationSeconds, duration > 15 else { return 48_000 }
