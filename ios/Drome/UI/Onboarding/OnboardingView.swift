@@ -536,8 +536,8 @@ struct OnboardingView: View {
 
     // MARK: - Aurora (Aura / Login-inspired wash)
 
-    /// Drifting accent blobs that shift companion hues per page — Reduce Motion
-    /// gets a still wash so the tour still feels branded without motion.
+    /// Drifting accent wash (Login / Aura motion, theme colour only) — Reduce
+    /// Motion gets a still wash so the tour still feels branded without motion.
     private var auroraBackground: some View {
         ZStack {
             Color.black
@@ -547,7 +547,8 @@ struct OnboardingView: View {
             } else {
                 TimelineView(.animation) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
-                    let colors = auroraColors(for: page)
+                    // Same accent family only — darker / brighter shades, no extra hues.
+                    let colors = accentAuroraShades()
                     ZStack {
                         Ellipse()
                             .fill(
@@ -607,7 +608,6 @@ struct OnboardingView: View {
                     }
                     .blur(radius: 65)
                 }
-                .animation(.easeInOut(duration: 1.2), value: page)
                 .animation(.easeInOut(duration: 0.45), value: accentStore.preset)
                 .animation(.easeInOut(duration: 0.45), value: accentStore.customRGB)
             }
@@ -616,7 +616,7 @@ struct OnboardingView: View {
     }
 
     private var staticAuroraWash: some View {
-        let colors = auroraColors(for: page)
+        let colors = accentAuroraShades()
         return ZStack {
             Ellipse()
                 .fill(
@@ -639,47 +639,17 @@ struct OnboardingView: View {
         }
         .blur(radius: 70)
         .scaleEffect(appeared ? 1.08 : 0.7)
-        .animation(.easeInOut(duration: 0.8), value: page)
     }
 
-    /// Accent-led trio with a gentle companion shift per page (Aura page hues,
-    /// Drome brand). Final accent page snaps back to the live theme colour.
-    private func auroraColors(for page: Int) -> (Color, Color, Color) {
+    /// Accent only — darker / brighter of the live theme, no page companion hues.
+    private func accentAuroraShades() -> (Color, Color, Color) {
         let rgb = accentRGBComponents()
         let r = rgb[0], g = rgb[1], b = rgb[2]
-        let base = (
+        return (
             Color(red: r, green: g, blue: b),
             Color(red: min(r * 0.72, 1), green: min(g * 0.55, 1), blue: min(b * 0.45, 1)),
             Color(red: min(r * 1.05 + 0.08, 1), green: min(g * 0.95 + 0.12, 1), blue: min(b * 0.7 + 0.08, 1))
         )
-        // Accent chooser page — pure theme wash.
-        if page == accentPageIndex { return base }
-
-        switch page % 4 {
-        case 0:
-            return base
-        case 1:
-            // Cooler companion.
-            return (
-                base.0,
-                Color(red: min(r * 0.45 + 0.15, 1), green: min(g * 0.4 + 0.2, 1), blue: min(b * 0.55 + 0.45, 1)),
-                Color(red: min(r * 0.35 + 0.2, 1), green: min(g * 0.5 + 0.25, 1), blue: min(b * 0.7 + 0.35, 1))
-            )
-        case 2:
-            // Teal-leaning secondary.
-            return (
-                base.0,
-                Color(red: min(r * 0.25 + 0.08, 1), green: min(g * 0.55 + 0.35, 1), blue: min(b * 0.55 + 0.4, 1)),
-                Color(red: min(r * 0.3 + 0.1, 1), green: min(g * 0.7 + 0.25, 1), blue: min(b * 0.55 + 0.3, 1))
-            )
-        default:
-            // Soft rose/magenta companion.
-            return (
-                base.0,
-                Color(red: min(r * 0.55 + 0.35, 1), green: min(g * 0.3 + 0.12, 1), blue: min(b * 0.45 + 0.35, 1)),
-                Color(red: min(r * 0.7 + 0.25, 1), green: min(g * 0.4 + 0.15, 1), blue: min(b * 0.5 + 0.3, 1))
-            )
-        }
     }
 
     /// Stable RGB for aurora math — system Color presets don’t expose components.
