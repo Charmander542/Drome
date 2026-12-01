@@ -40,7 +40,7 @@ struct HomeView: View {
 
                     VibeTuner()
 
-                    // On-device Made for you (Navidrome + listening) — companion is fallback only.
+                    // On-device Made for you (Navidrome + listening).
                     DailyMixRail(
                         mixes: dailyMixes,
                         title: "Made for you",
@@ -276,12 +276,13 @@ struct HomeView: View {
     private func loadMixes(force: Bool) async {
         let userKey = session.account.userKey
 
-        // Instant paint: MFY UserDefaults, then Home disk rail (may still be
-        // an older companion snapshot until the first on-device rebuild).
+        // Instant paint from on-device shelf / Home disk rail.
         if dailyMixes.isEmpty {
             let local = MadeForYouStore.cached(userKey: userKey)
             let disk = HomeRailCache.mixes(userKey: userKey)
-            let seed = !local.isEmpty ? local : (disk?.mixes ?? [])
+            // Prefer MFY ids; ignore legacy companion snapshots in the disk rail.
+            let diskMFY = (disk?.mixes ?? []).filter { $0.id.hasPrefix("mfy.") }
+            let seed = !local.isEmpty ? local : diskMFY
             if !seed.isEmpty {
                 let cleaned = Self.withoutOutOfRotation(
                     seed, excluded: session.rotation.excludedIDs)
@@ -297,10 +298,8 @@ struct HomeView: View {
         }
         defer { mixesLoading = false }
 
-        // Skip network only when the painted rail is already the on-device shelf
-        // and still within TTL — don't stick on a stale companion snapshot.
-        let onDeviceShelf = dailyMixes.contains { $0.id.hasPrefix("mfy.") }
-        if !force, onDeviceShelf,
+        if !force, !dailyMixes.isEmpty,
+           dailyMixes.contains(where: { $0.id.hasPrefix("mfy.") }),
            let savedAt = HomeRailCache.mixes(userKey: userKey)?.savedAt,
            HomeRailCache.isFresh(savedAt) {
             return
@@ -310,64 +309,23 @@ struct HomeView: View {
             Task { await session.rotation.refresh() }
         }
 
-        do {
-            let built = force
-                ? await MadeForYouStore.regenerate(session: session)
-                : await MadeForYouStore.refreshIfNeeded(session: session)
-            if !built.isEmpty {
-                let cleaned = Self.withoutOutOfRotation(
-                    built, excluded: session.rotation.excludedIDs)
-                dailyMixes = cleaned
-                dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
-                mixesError = nil
-                warmMixCovers(cleaned)
-                return
-            }
-
-            // Shelf empty (prefs off or quiet library) — optional companion fallback.
-            if let client = session.wishlist {
-                try await loadCompanionMixes(client: client, userKey: userKey)
-                return
-            }
-
-            guard dailyMixes.isEmpty else { return }
-            mixesError = MadeForYouPreferences.anyShelfEnabled
-                ? "No mixes yet"
-                : "Turn on mixes in Settings → Made for you"
-        } catch is CancellationError {
-            return
-        } catch {
-            guard dailyMixes.isEmpty else { return }
-            mixesError = error.localizedDescription
-        }
-    }
-
-    /// Legacy companion taste clusters — used only when on-device shelf is empty.
-    private func loadCompanionMixes(client: DromeWishlistClient, userKey: String) async throws {
-        let exclude = Array(session.rotation.excludedIDs)
-        let response = try await client.dailyMixes(
-            excludeSongIDs: exclude,
-            recencyHours: PlaybackPreferences.autoplayRecencyHours,
-            timeout: 12
-        )
-        guard !response.mixes.isEmpty else {
-            if dailyMixes.isEmpty {
-                mixesError = "No mixes yet"
-            }
+        let built = force
+            ? await MadeForYouStore.regenerate(session: session)
+            : await MadeForYouStore.refreshIfNeeded(session: session)
+        if !built.isEmpty {
+            let cleaned = Self.withoutOutOfRotation(
+                built, excluded: session.rotation.excludedIDs)
+            dailyMixes = cleaned
+            dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
+            mixesError = nil
+            warmMixCovers(cleaned)
             return
         }
-        let cleaned = Self.withoutOutOfRotation(
-            response.mixes, excluded: session.rotation.excludedIDs)
-        if dailyMixesDate == response.date,
-           !dailyMixes.isEmpty,
-           cleaned.count < dailyMixes.count {
-            return
-        }
-        dailyMixes = cleaned
-        dailyMixesDate = response.date
-        mixesError = nil
-        HomeRailCache.storeMixes(cleaned, date: response.date, userKey: userKey)
-        warmMixCovers(cleaned)
+
+        guard dailyMixes.isEmpty else { return }
+        mixesError = MadeForYouPreferences.anyShelfEnabled
+            ? "No mixes yet"
+            : "Turn on mixes in Settings → Made for you"
     }
 
     private func warmMixCovers(_ mixes: [DailyMix]) {

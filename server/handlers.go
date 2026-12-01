@@ -18,7 +18,6 @@ type server struct {
 	spotify    *spotifyClient
 	downloads  *downloadWorker
 	connect    *connectHub
-	mixes      *mixHub
 	lyrics     *lyricsIndex
 	lyricsSync *lyricsSyncer
 }

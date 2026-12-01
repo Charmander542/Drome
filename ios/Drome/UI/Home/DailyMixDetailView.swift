@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Playlist-style detail for a Made for you / companion Daily Mix —
+/// Playlist-style detail for an on-device Made for you mix —
 /// browse tracks, Play / Shuffle, and optionally save as a server playlist.
 struct DailyMixDetailView: View {
     var mix: DailyMix?
@@ -218,22 +218,11 @@ struct DailyMixDetailView: View {
                 await session.rotation.refresh()
             }
             let excluded = session.rotation.excludedIDs
-            let local = MadeForYouStore.cached(userKey: session.account.userKey)
-            if let found = local.first(where: { $0.id == wantId || $0.title == want }) {
-                if let cleaned = Self.cleaned(found, excluded: excluded) {
-                    resolved = cleaned
-                } else {
-                    error = "This mix is all Out of Rotation right now."
-                }
-                return
+            var local = MadeForYouStore.cached(userKey: session.account.userKey)
+            if local.isEmpty {
+                local = await MadeForYouStore.refreshIfNeeded(session: session)
             }
-            // Companion fallback for older Continuity / CarPlay deep links.
-            let response = try await session.wishlist?.dailyMixes(
-                excludeSongIDs: Array(excluded),
-                recencyHours: PlaybackPreferences.autoplayRecencyHours
-            )
-            let mixes = response?.mixes ?? []
-            if let found = mixes.first(where: { $0.title == want || $0.id == wantId }) {
+            if let found = local.first(where: { $0.id == wantId || $0.title == want }) {
                 if let cleaned = Self.cleaned(found, excluded: excluded) {
                     resolved = cleaned
                 } else {

@@ -94,7 +94,6 @@ func main() {
 		spotify:    spotify,
 		downloads:  worker,
 		connect:    newConnectHub(),
-		mixes:      newMixHub(),
 		lyrics:     lyrics,
 		lyricsSync: lyricsSync,
 	}

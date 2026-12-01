@@ -523,34 +523,4 @@ struct DromeWishlistClient {
         return url
     }
 
-    func dailyMixes(timeZone: TimeZone = .current,
-                    excludeSongIDs: [String] = [],
-                    recencyHours: Double = 72,
-                    timeout: TimeInterval = 12
-    ) async throws -> DailyMixResponse {
-        var query = [
-            URLQueryItem(name: "tz", value: timeZone.identifier),
-            URLQueryItem(name: "recencyHours", value: String(Int(recencyHours))),
-        ]
-        if !excludeSongIDs.isEmpty {
-            let joined = excludeSongIDs.prefix(500).joined(separator: ",")
-            query.append(URLQueryItem(name: "exclude", value: joined))
-        }
-        return try await send(
-            DailyMixResponse.self,
-            path: "/mixes/daily",
-            method: "GET",
-            extraQuery: query,
-            timeout: timeout
-        )
-    }
-
-    func vibeMix(id: String, timeZone: TimeZone = .current) async throws -> VibeMix {
-        try await send(
-            VibeMix.self,
-            path: "/mixes/vibe/\(id)",
-            method: "GET",
-            extraQuery: [URLQueryItem(name: "tz", value: timeZone.identifier)]
-        )
-    }
 }

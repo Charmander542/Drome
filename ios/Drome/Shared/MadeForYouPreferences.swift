@@ -3,7 +3,7 @@ import Foundation
 /// Settings for the on-device Made for you shelf (Home Daily Mixes rail).
 ///
 /// Defaults keep a tight rail: daypart + a few vibes + fresh finds + Nonstop.
-/// Built on-device from Navidrome + listening memory — companion is fallback only.
+/// Built on-device from Navidrome + listening memory (no companion mixes).
 enum MadeForYouPreferences {
     private static let prefix = "drome.mfy."
 

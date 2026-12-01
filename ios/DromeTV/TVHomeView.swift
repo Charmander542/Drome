@@ -13,8 +13,6 @@ struct TVHomeView: View {
     @State private var dailyMixes: [DailyMix] = []
     @State private var error: String?
 
-    private var hasCompanion: Bool { session.wishlist != nil }
-
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 50) {
@@ -24,7 +22,7 @@ struct TVHomeView: View {
                         .padding(.horizontal, TVTheme.gutter)
                 }
 
-                if hasCompanion, !dailyMixes.isEmpty {
+                if !dailyMixes.isEmpty {
                     TVRail(title: "Made For You", items: dailyMixes) { mix in
                         TVPosterButton(
                             title: mix.title,
@@ -130,14 +128,8 @@ struct TVHomeView: View {
             async let f = session.client.albumList(type: .frequent, size: 24)
             async let n = session.client.albumList(type: .newest, size: 24)
             async let p = session.client.playlists()
-            let mixes: [DailyMix]
-            if let wishlist = session.wishlist {
-                let exclude = Array(session.rotation.excludedIDs)
-                mixes = (try? await wishlist.dailyMixes(excludeSongIDs: exclude))?.mixes ?? []
-            } else {
-                mixes = []
-            }
-            let (rec, freq, neu, lists) = try await (recentTask, f, n, p)
+            async let mixesTask = MadeForYouStore.refreshIfNeeded(session: session)
+            let (rec, freq, neu, lists, mixes) = try await (recentTask, f, n, p, mixesTask)
             recent = rec
             frequent = freq
             newest = neu
