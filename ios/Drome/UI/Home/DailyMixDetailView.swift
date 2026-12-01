@@ -16,9 +16,15 @@ struct DailyMixDetailView: View {
     @State private var isSaving = false
     @State private var saved = false
     @State private var statusMessage: String?
+    @State private var wishlistAdded: Set<String> = []
+    @State private var wishlistFailed: Set<String> = []
+    @State private var wishlistBusy: Set<String> = []
 
     private var display: DailyMix? { resolved ?? mix }
     private var isNonstop: Bool { display?.id == "mfy.nonstop" }
+    private var isNewPicks: Bool {
+        display?.id == "mfy.newpicks" || display?.id == "mfy.discovery"
+    }
 
     var body: some View {
         Group {
@@ -114,9 +120,16 @@ struct DailyMixDetailView: View {
                 }
 
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
-                    SongRow(song: song, showAlbum: true) {
+                    SongRow(
+                        song: song,
+                        showAlbum: true,
+                        trailing: isNewPicks ? AnyView(wishlistTrailing(for: song)) : nil
+                    ) {
                         play(mix, shuffled: false, startAt: index)
                     }
+                    // Force refresh when wishlist chrome flips (SongRow equatable
+                    // only compares trailing nil vs non-nil).
+                    .id("\(song.id)-\(wishlistAdded.contains(song.id))-\(wishlistFailed.contains(song.id))-\(wishlistBusy.contains(song.id))")
                     .listRowBackground(DromeTheme.background)
                     .listRowInsets(DromeTheme.DetailInsets.songRow)
                     .dromeHideListSeparators()
@@ -156,6 +169,55 @@ struct DailyMixDetailView: View {
                 .foregroundStyle(DromeTheme.muted)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func wishlistTrailing(for song: Song) -> some View {
+        Button {
+            Task { await addPreviewToWishlist(song) }
+        } label: {
+            Group {
+                if wishlistBusy.contains(song.id) {
+                    ProgressView()
+                } else if wishlistAdded.contains(song.id) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(DromeTheme.accent)
+                } else if wishlistFailed.contains(song.id) {
+                    Image(systemName: "arrow.clockwise.circle")
+                        .font(.title2)
+                        .foregroundStyle(DromeTheme.accent)
+                } else {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(DromeTheme.accent)
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(
+            wishlistAdded.contains(song.id)
+                || wishlistBusy.contains(song.id)
+                || song.wishlistSpotifyURL == nil
+                || session.wishlist == nil)
+        .accessibilityLabel(
+            wishlistAdded.contains(song.id) ? "Added to Wishlist"
+                : (wishlistFailed.contains(song.id) ? "Retry add" : "Add to Wishlist"))
+    }
+
+    private func addPreviewToWishlist(_ song: Song) async {
+        guard let link = song.wishlistSpotifyURL, let client = session.wishlist else { return }
+        wishlistBusy.insert(song.id)
+        defer { wishlistBusy.remove(song.id) }
+        do {
+            _ = try await client.add(spotifyLink: link)
+            wishlistAdded.insert(song.id)
+            wishlistFailed.remove(song.id)
+        } catch {
+            wishlistFailed.insert(song.id)
+        }
     }
 
     private func play(_ mix: DailyMix, shuffled: Bool, startAt: Int = 0) {
