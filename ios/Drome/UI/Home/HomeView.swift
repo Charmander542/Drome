@@ -68,7 +68,13 @@ struct HomeView: View {
                     }
 
                     if !newest.isEmpty {
-                        HorizontalAlbumRail(title: "New in your library", albums: newest)
+                        HorizontalAlbumRail(
+                            title: "New in your library",
+                            albums: newest,
+                            seeAllDestination: {
+                                AnyView(AlbumsFullListView(
+                                    title: "New in your library", albums: newest))
+                            })
                     } else if isLoading {
                         HomeRailPlaceholder(title: "New in your library")
                     }
@@ -526,17 +532,23 @@ struct DiscoverPlaylistRail: View {
                                 } label: {
                                     Group {
                                         if added.contains(pick.id) {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.title2)
-                                                .foregroundStyle(DromeTheme.accent)
+                                            Image(systemName: "checkmark")
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 32, height: 32)
+                                                .background(DromeTheme.accent, in: Circle())
                                         } else if failed.contains(pick.id) {
-                                            Image(systemName: "arrow.clockwise.circle")
-                                                .font(.title2)
-                                                .foregroundStyle(DromeTheme.accent)
+                                            Image(systemName: "arrow.clockwise")
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 32, height: 32)
+                                                .background(DromeTheme.accent.opacity(0.85), in: Circle())
                                         } else {
-                                            Image(systemName: "plus.circle.fill")
-                                                .font(.title2)
-                                                .foregroundStyle(DromeTheme.accent)
+                                            Image(systemName: "plus")
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 32, height: 32)
+                                                .background(DromeTheme.accent, in: Circle())
                                         }
                                     }
                                     .frame(minWidth: 44, minHeight: 44)

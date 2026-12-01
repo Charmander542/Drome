@@ -15,8 +15,12 @@ Portions of this project are adapted from Aura
 licensed under the GNU General Public License v3.0.
 
 Adapted files include (non-exhaustive):
-  - ios/Drome/UI/Home/MadeForYouCoverView.swift
-    (from Aura GeneratedCoverView / MixCoverView ideas)
+  - ios/Drome/UI/Components/PageTint.swift
+    (from Aura PageTint / TintedCanvas / ArtworkCanvas)
+  - ios/Drome/UI/Home/GeneratedCoverView.swift
+    (from Aura GeneratedCoverView)
+  - ios/Drome/UI/Home/HomeFullLists.swift
+    (Home “see all” lists from Aura HomeFullLists pattern)
   - ios/Drome/UI/Home/MixCollageView.swift
     (from Aura MixCollageView)
   - ios/Drome/Core/Services/Energy.swift

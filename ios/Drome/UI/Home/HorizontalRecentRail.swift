@@ -17,15 +17,13 @@ struct HorizontalRecentRail: View {
     @State private var spinningVibe: MoodVibe?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
-            Text(title)
-                .font(DromeTheme.headlineFont)
-                .padding(.horizontal, DromeTheme.Space.screen)
+        VStack(alignment: .leading, spacing: 8) {
+            HomeSectionHeader(title: title, showsChevron: false)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(entries) { entry in
                         card(for: entry)
-                            .frame(width: 148, alignment: .topLeading)
+                            .frame(width: 150, alignment: .topLeading)
                     }
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)

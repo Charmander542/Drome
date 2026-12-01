@@ -40,10 +40,8 @@ struct DailyMixDetailView: View {
         }
         .navigationTitle(display?.title ?? title ?? "Daily Mix")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(DromeTheme.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .background(OpaqueDetailNavChrome())
         .task { await loadIfNeeded() }
     }
 
@@ -130,7 +128,7 @@ struct DailyMixDetailView: View {
                     // Force refresh when wishlist chrome flips (SongRow equatable
                     // only compares trailing nil vs non-nil).
                     .id("\(song.id)-\(wishlistAdded.contains(song.id))-\(wishlistFailed.contains(song.id))-\(wishlistBusy.contains(song.id))")
-                    .listRowBackground(DromeTheme.background)
+                    .listRowBackground(Color.clear)
                     .listRowInsets(DromeTheme.DetailInsets.songRow)
                     .dromeHideListSeparators()
                 }
@@ -155,13 +153,28 @@ struct DailyMixDetailView: View {
         .listStyle(.plain)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+        .background(mixCanvas(for: mix))
         .accessibilityIdentifier("drome.dailymix.screen")
+    }
+
+    @ViewBuilder
+    private func mixCanvas(for mix: DailyMix) -> some View {
+        if let coverId = mix.coverArtIds.first ?? mix.songs.first.flatMap({ $0.coverArt ?? $0.albumId }) {
+            ArtworkCanvas(
+                coverURL: session.artworkURL(id: coverId, size: 300),
+                cacheKey: coverId)
+        } else if let nature = GeneratedCoverView.nature(for: mix),
+                  let top = GeneratedCoverView.previewPalette(for: nature).first {
+            TintedCanvas(tint: UIColor(top), height: 440)
+        } else {
+            TintedCanvas(tint: nil)
+        }
     }
 
     private func header(_ mix: DailyMix) -> some View {
         VStack(spacing: DromeTheme.Space.rail) {
-            DailyMixCard(mix: mix)
-                .frame(width: 180)
+            DailyMixCard(mix: mix, coverSize: 180)
                 .allowsHitTesting(false)
 
             Text("\(mix.songs.count) songs")
@@ -169,6 +182,7 @@ struct DailyMixDetailView: View {
                 .foregroundStyle(DromeTheme.muted)
         }
         .frame(maxWidth: .infinity)
+        .padding(.top, 12)
     }
 
     @ViewBuilder
@@ -180,17 +194,23 @@ struct DailyMixDetailView: View {
                 if wishlistBusy.contains(song.id) {
                     ProgressView()
                 } else if wishlistAdded.contains(song.id) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(DromeTheme.accent)
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(DromeTheme.accent, in: Circle())
                 } else if wishlistFailed.contains(song.id) {
-                    Image(systemName: "arrow.clockwise.circle")
-                        .font(.title2)
-                        .foregroundStyle(DromeTheme.accent)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(DromeTheme.accent.opacity(0.85), in: Circle())
                 } else {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(DromeTheme.accent)
+                    Image(systemName: "plus")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(DromeTheme.accent, in: Circle())
                 }
             }
             .frame(minWidth: 44, minHeight: 44)

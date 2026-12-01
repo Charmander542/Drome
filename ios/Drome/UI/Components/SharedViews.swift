@@ -15,6 +15,7 @@ enum LibraryPlayback {
 }
 
 struct AlbumCard: View {
+    // Aura Home covers use a 12pt corner — keep Listening Club tokens.
     let album: Album
     @Environment(\.session) private var session
     @Environment(\.songNavigator) private var songNavigator
@@ -29,8 +30,8 @@ struct AlbumCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 RemoteImage(url: session?.artworkURL(id: album.coverArt ?? album.id, size: 300))
                     .aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 HStack(spacing: 4) {
                     Text(album.name)
                         .font(.subheadline.weight(.semibold))
@@ -164,17 +165,26 @@ struct HorizontalAlbumRail: View {
     let albums: [Album]
     /// Optional year · type caption under each album (discography style).
     var showsReleaseMeta: Bool = false
-    var cardWidth: CGFloat = 148
+    var cardWidth: CGFloat = 150
+    /// When set, the section title becomes a chevron link to a longer list.
+    var seeAllDestination: (() -> AnyView)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
+        VStack(alignment: .leading, spacing: 8) {
             if let title, !title.isEmpty {
-                Text(title)
-                    .font(DromeTheme.headlineFont)
-                    .padding(.horizontal, DromeTheme.Space.screen)
+                if let seeAllDestination {
+                    NavigationLink {
+                        seeAllDestination()
+                    } label: {
+                        HomeSectionHeader(title: title, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    HomeSectionHeader(title: title, showsChevron: false)
+                }
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(albums) { album in
                         if showsReleaseMeta {
                             DiscographyAlbumCard(album: album)
@@ -212,7 +222,7 @@ struct DiscographyAlbumCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 RemoteImage(url: session?.artworkURL(id: album.coverArt ?? album.id, size: 300))
                     .aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 Text(album.name)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
@@ -285,8 +295,8 @@ struct PlaylistCard: View {
         VStack(alignment: .leading, spacing: 8) {
             cover
                 .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
             HStack(spacing: 4) {
                 Text(playlist.name)
                     .font(.subheadline.weight(.semibold))
@@ -419,20 +429,29 @@ struct PlaylistCoverCollage: View {
 struct HorizontalPlaylistRail: View {
     let title: String
     let playlists: [Playlist]
+    var cardWidth: CGFloat = 150
+    var showsSeeAll: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
-            Text(title)
-                .font(DromeTheme.headlineFont)
-                .padding(.horizontal, DromeTheme.Space.screen)
+        VStack(alignment: .leading, spacing: 8) {
+            if showsSeeAll {
+                NavigationLink {
+                    PlaylistsFullListView(title: title, playlists: playlists)
+                } label: {
+                    HomeSectionHeader(title: title, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            } else {
+                HomeSectionHeader(title: title, showsChevron: false)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: DromeTheme.Space.rail) {
+                LazyHStack(spacing: 12) {
                     ForEach(playlists) { playlist in
                         NavigationLink {
                             PlaylistDetailView(playlistID: playlist.id, placeholder: playlist)
                         } label: {
                             PlaylistCard(playlist: playlist)
-                                .frame(width: 148)
+                                .frame(width: cardWidth)
                         }
                         .buttonStyle(.plain)
                         .hoverEffectDisabled()

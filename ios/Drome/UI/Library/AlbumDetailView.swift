@@ -34,10 +34,8 @@ struct AlbumDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(DromeTheme.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .background(OpaqueDetailNavChrome())
         .navigationDestination(item: $artistDestination) { dest in
             ArtistDetailView(artistID: dest.id, placeholderName: dest.name)
         }
@@ -98,7 +96,7 @@ struct AlbumDetailView: View {
                                     context: PlaybackContext(
                                         label: album.name, kind: .album(id: album.id)))
                             }
-                            .listRowBackground(DromeTheme.background)
+                            .listRowBackground(Color.clear)
                             .listRowInsets(DromeTheme.DetailInsets.songRow)
                             .dromeHideListSeparators()
                         }
@@ -143,6 +141,12 @@ struct AlbumDetailView: View {
         .listStyle(.plain)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+        .background(
+            ArtworkCanvas(
+                coverURL: session.artworkURL(id: album.coverArt ?? album.id, size: 300),
+                cacheKey: album.coverArt ?? album.id)
+        )
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // Aura QueueAllMenu + useful album actions; chrome stays Drome.
@@ -203,8 +207,8 @@ struct AlbumDetailView: View {
         VStack(spacing: DromeTheme.Space.lg) {
             RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 600))
                 .frame(width: 220, height: 220)
-                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.hero, style: .continuous))
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                .shadow(color: .black.opacity(0.15), radius: 12, y: 6)
 
             VStack(spacing: 6) {
                 Text(album.name)

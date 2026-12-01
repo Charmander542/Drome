@@ -73,10 +73,8 @@ struct PlaylistDetailView: View {
                          ? "Your Library"
                          : "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(DromeTheme.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .background(OpaqueDetailNavChrome())
         .task {
             // Kick the hero cover before the playlist body returns — list thumbs
             // are usually warm; start the large fetch in parallel with `load()`.
@@ -340,7 +338,7 @@ struct PlaylistDetailView: View {
                             player.play(allSongs, startAt: index,
                                         context: PlaybackContext(label: playlist.name, kind: contextKind))
                         }
-                        .listRowBackground(DromeTheme.background)
+                        .listRowBackground(Color.clear)
                         .listRowInsets(DromeTheme.DetailInsets.songRow)
                         .dromeHideListSeparators()
                 }
@@ -372,6 +370,14 @@ struct PlaylistDetailView: View {
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .background(
+            ArtworkCanvas(
+                coverURL: session.artworkURL(
+                    id: PlaylistCoverStore.serverCoverID(
+                        coverArt: playlist.coverArt, playlistID: playlist.id),
+                    size: 300),
+                cacheKey: playlist.coverArt ?? playlist.id)
+        )
         .accessibilityIdentifier("drome.playlist.screen")
         .environment(
             \.editMode,

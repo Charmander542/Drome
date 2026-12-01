@@ -8,8 +8,11 @@ struct DailyMixRail: View {
     var loadError: String? = nil
     var onRetry: (() -> Void)? = nil
 
+    /// Aura Home cover size — ~2.5 cards across a phone width.
+    private let coverSize: CGFloat = 150
+
     var body: some View {
-        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
+        VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(DromeTheme.headlineFont)
@@ -18,11 +21,12 @@ struct DailyMixRail: View {
                     .foregroundStyle(DromeTheme.muted)
             }
             .padding(.horizontal, DromeTheme.Space.screen)
+
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: DromeTheme.Space.rail) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     if mixes.isEmpty && isLoading {
                         ForEach(0..<4, id: \.self) { _ in
-                            DailyMixPlaceholder()
+                            DailyMixPlaceholder(width: coverSize)
                         }
                     } else if mixes.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
@@ -41,10 +45,10 @@ struct DailyMixRail: View {
                             NavigationLink {
                                 DailyMixDetailView(mix: mix)
                             } label: {
-                                DailyMixCard(mix: mix)
+                                DailyMixCard(mix: mix, coverSize: coverSize)
                             }
                             .buttonStyle(.plain)
-                            .frame(width: 148, alignment: .topLeading)
+                            .frame(width: coverSize, alignment: .topLeading)
                         }
                     }
                 }
@@ -57,6 +61,7 @@ struct DailyMixRail: View {
 struct DailyMixCard: View {
     let mix: DailyMix
     var isPlaying: Bool = false
+    var coverSize: CGFloat = 150
 
     @EnvironmentObject private var session: AppSession
 
@@ -64,62 +69,65 @@ struct DailyMixCard: View {
         mix.id.hasPrefix("daily-") || mix.title.hasPrefix("Daily Mix")
     }
 
+    private var generatedNature: GeneratedCoverView.Nature? {
+        guard !isNumberedDaily else { return nil }
+        return GeneratedCoverView.nature(for: mix)
+    }
+
     private var collageIDs: [String] {
         if !mix.coverArtIds.isEmpty { return Array(mix.coverArtIds.prefix(4)) }
         return mix.songs.prefix(4).compactMap { $0.coverArt ?? $0.albumId ?? $0.id }
     }
 
-    /// Bottom-left mark — number for Daily Mix packs, short stamp for daypart / New Picks.
-    private var coverMark: String {
-        if isNumberedDaily { return "\(max(mix.index, 1))" }
-        if mix.id.hasPrefix("mfy.daypart.") {
-            switch String(mix.id.dropFirst("mfy.daypart.".count)) {
-            case "morning": return "AM"
-            case "afternoon": return "PM"
-            case "evening": return "Eve"
-            default: return "Late"
-            }
-        }
-        if mix.id == "mfy.newpicks" || mix.id == "mfy.discovery" { return "New" }
-        return "Mix"
-    }
-
-    private var markFontSize: CGFloat {
-        // Short stamps read closer to the Daily Mix index weight.
-        isNumberedDaily ? 42 : (coverMark.count <= 2 ? 36 : 30)
+    /// Bottom-left mark for numbered Daily Mix packs only.
+    private var coverMark: String? {
+        guard isNumberedDaily else { return nil }
+        return "\(max(mix.index, 1))"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                collageArt
+                if let nature = generatedNature {
+                    // Aura templated covers for daypart / New Picks — name is on the art.
+                    GeneratedCoverView(
+                        nature: nature,
+                        size: coverSize,
+                        cornerRadius: DromeTheme.Radius.md)
+                } else {
+                    collageArt
+                }
                 if isPlaying {
                     ProgressView().tint(.white)
                 }
             }
-            .aspectRatio(1, contentMode: .fit)
+            .frame(width: coverSize, height: coverSize)
             .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                     .stroke(Color.white.opacity(0.12), lineWidth: 1)
             }
 
-            Text(mix.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            Text(mix.subtitle)
-                .font(.caption)
-                .foregroundStyle(DromeTheme.muted)
-                .lineLimit(1)
+            // Templated covers already print the title — caption only for Daily Mix packs.
+            if isNumberedDaily {
+                Text(mix.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(mix.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(1)
+            }
         }
         .hoverEffectDisabled()
+        .accessibilityLabel(Text("\(mix.title), \(mix.subtitle)"))
     }
 
-    /// Same collage + mix-color wash for every Made for you card.
+    /// Classic collage + mix-color wash + index (Aura / Spotify Daily Mix feel).
     private var collageArt: some View {
         ZStack {
             collage
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
             LinearGradient(
                 colors: [
                     Color(hex: mix.colors.first ?? "#2A9D8F").opacity(0.15),
@@ -127,20 +135,20 @@ struct DailyMixCard: View {
                 ],
                 startPoint: .top,
                 endPoint: .bottom)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 .allowsHitTesting(false)
-            VStack {
-                Spacer()
-                HStack(alignment: .bottom) {
-                    Text(coverMark)
-                        .font(.system(size: markFontSize, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Spacer(minLength: 0)
+            if let coverMark {
+                VStack {
+                    Spacer()
+                    HStack(alignment: .bottom) {
+                        Text(coverMark)
+                            .font(.system(size: 42, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10)
                 }
-                .padding(10)
             }
         }
     }
@@ -164,7 +172,6 @@ struct DailyMixCard: View {
         let id = index < ids.count ? ids[index] : ids.first
         Group {
             if let id, !id.isEmpty {
-                // External http(s) covers (e.g. New Picks / Deezer) when not a Navidrome id.
                 if id.hasPrefix("http://") || id.hasPrefix("https://") {
                     RemoteImage(url: URL(string: id), placeholderSymbol: "music.note")
                 } else {
@@ -181,11 +188,13 @@ struct DailyMixCard: View {
 }
 
 private struct DailyMixPlaceholder: View {
+    var width: CGFloat = 150
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                 .fill(DromeTheme.elevated2)
-                .aspectRatio(1, contentMode: .fit)
+                .frame(width: width, height: width)
             RoundedRectangle(cornerRadius: 3)
                 .fill(DromeTheme.elevated2)
                 .frame(width: 100, height: 12)
@@ -193,7 +202,7 @@ private struct DailyMixPlaceholder: View {
                 .fill(DromeTheme.elevated2)
                 .frame(width: 80, height: 10)
         }
-        .frame(width: 148, alignment: .topLeading)
+        .frame(width: width, alignment: .topLeading)
         .redacted(reason: .placeholder)
     }
 }

@@ -44,8 +44,10 @@ enum DromeTheme {
         static let lg: CGFloat = 16
         /// Vertical rhythm between Settings list sections / hub blocks.
         static let section: CGFloat = 20
-        /// Vertical rhythm between Home scroll sections.
-        static let stack: CGFloat = 22
+        /// Vertical rhythm between Home scroll sections (Aura-like air).
+        static let stack: CGFloat = 28
+        /// Cover corner on Home shelves / Made for you (Aura uses 12).
+        static let cover: CGFloat = 12
         static let xl: CGFloat = 24
         static let xxl: CGFloat = 32
         /// Standard screen / rail edge inset.
