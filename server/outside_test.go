@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 func TestChooseOutsidePicksSkipsOwnedAndWishlist(t *testing.T) {
 	cands := []outsideCandidate{
@@ -37,7 +40,7 @@ func TestTasteArtistNamesPrefersStarred(t *testing.T) {
 	var tracks []mixTrack
 	for i := 0; i < 3; i++ {
 		tracks = append(tracks, mixTrack{
-			ID: "a" + itoa(i), Title: "t", Artist: "Radiohead", ArtistID: "rh",
+			ID: "a" + strconv.Itoa(i), Title: "t", Artist: "Radiohead", ArtistID: "rh",
 			UserRating: 5, Starred: "true",
 		})
 	}

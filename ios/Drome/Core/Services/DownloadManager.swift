@@ -110,7 +110,9 @@ final class DownloadManager: ObservableObject {
         session.invalidateAndCancel()
     }
 
-    static func directory(for serverKey: String) -> URL {
+    /// Path helper — used from nonisolated identity migration as well as
+    /// MainActor download code, so keep it off the actor.
+    nonisolated static func directory(for serverKey: String) -> URL {
         let safe = serverKey.replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
         #if os(tvOS)
@@ -125,7 +127,7 @@ final class DownloadManager: ObservableObject {
     }
 
     /// Keep offline audio out of iCloud/device backups (Spotify-style).
-    private static func excludeFromBackup(_ url: URL) {
+    nonisolated private static func excludeFromBackup(_ url: URL) {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var mutable = url

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"strconv"
 	"sync"
 )
 
@@ -151,7 +152,7 @@ func (v *navidromeVerifier) getStarredSongs(ctx context.Context, creds subsonicC
 
 func (v *navidromeVerifier) getRandomSongs(ctx context.Context, creds subsonicCreds, size int) []ndSong {
 	extra := url.Values{}
-	extra.Set("size", itoa(size))
+	extra.Set("size", strconv.Itoa(size))
 	raw, err := v.subsonicGET(ctx, "getRandomSongs", creds, extra)
 	if err != nil {
 		return nil
@@ -170,7 +171,7 @@ func (v *navidromeVerifier) getRandomSongs(ctx context.Context, creds subsonicCr
 func (v *navidromeVerifier) frequentAlbumSongs(ctx context.Context, creds subsonicCreds, albumLimit int) []ndSong {
 	extra := url.Values{}
 	extra.Set("type", "frequent")
-	extra.Set("size", itoa(albumLimit))
+	extra.Set("size", strconv.Itoa(albumLimit))
 	raw, err := v.subsonicGET(ctx, "getAlbumList2", creds, extra)
 	if err != nil {
 		return nil
