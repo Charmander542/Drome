@@ -60,14 +60,8 @@ struct DailyMixCard: View {
 
     @EnvironmentObject private var session: AppSession
 
-    /// Numbered Daily Mix packs use classic collage + gradient + index.
-    private var usesClassicDailyArt: Bool {
+    private var isNumberedDaily: Bool {
         mix.id.hasPrefix("daily-") || mix.title.hasPrefix("Daily Mix")
-    }
-
-    private var templatedNature: MadeForYouCoverView.Nature? {
-        guard !usesClassicDailyArt else { return nil }
-        return MadeForYouCoverView.nature(for: mix)
     }
 
     private var collageIDs: [String] {
@@ -75,14 +69,30 @@ struct DailyMixCard: View {
         return mix.songs.prefix(4).compactMap { $0.coverArt ?? $0.albumId ?? $0.id }
     }
 
+    /// Bottom-left mark — number for Daily Mix packs, short stamp for daypart / New Picks.
+    private var coverMark: String {
+        if isNumberedDaily { return "\(max(mix.index, 1))" }
+        if mix.id.hasPrefix("mfy.daypart.") {
+            switch String(mix.id.dropFirst("mfy.daypart.".count)) {
+            case "morning": return "AM"
+            case "afternoon": return "PM"
+            case "evening": return "Eve"
+            default: return "Late"
+            }
+        }
+        if mix.id == "mfy.newpicks" || mix.id == "mfy.discovery" { return "New" }
+        return "Mix"
+    }
+
+    private var markFontSize: CGFloat {
+        // Short stamps read closer to the Daily Mix index weight.
+        isNumberedDaily ? 42 : (coverMark.count <= 2 ? 36 : 30)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                if let nature = templatedNature {
-                    MadeForYouCoverView(nature: nature, cornerRadius: 6)
-                } else {
-                    classicDailyArt
-                }
+                collageArt
                 if isPlaying {
                     ProgressView().tint(.white)
                 }
@@ -105,8 +115,8 @@ struct DailyMixCard: View {
         .hoverEffectDisabled()
     }
 
-    /// Collage cover, mix-color gradient wash, big index bottom-left.
-    private var classicDailyArt: some View {
+    /// Same collage + mix-color wash for every Made for you card.
+    private var collageArt: some View {
         ZStack {
             collage
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -121,12 +131,14 @@ struct DailyMixCard: View {
                 .allowsHitTesting(false)
             VStack {
                 Spacer()
-                HStack {
-                    Text("\(max(mix.index, 1))")
-                        .font(.system(size: 42, weight: .heavy, design: .rounded))
+                HStack(alignment: .bottom) {
+                    Text(coverMark)
+                        .font(.system(size: markFontSize, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Spacer(minLength: 0)
                 }
                 .padding(10)
             }
