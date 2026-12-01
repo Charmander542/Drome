@@ -1,9 +1,53 @@
 import SwiftUI
+import os
 #if canImport(UIKit)
 import UIKit
 #else
 import AppKit
 #endif
+
+// MARK: - Exclusive art tags for Made for you
+
+/// Tags an artist photo / album cover to one Made for you mix so neighbouring
+/// cards never settle on the same face or cover.
+enum MixCoverTags {
+    /// `artKey` (artist id or `album:<coverArt>`) → owning mix id.
+    private static let claimed = OSAllocatedUnfairLock(initialState: [String: String]())
+
+    /// Drop claims for mixes no longer on the shelf; keep current owners.
+    static func beginShelf(mixIds: [String]) {
+        let keep = Set(mixIds)
+        claimed.withLock { map in
+            map = map.filter { keep.contains($0.value) }
+        }
+    }
+
+    /// True when `artKey` is free or already owned by `mixId`.
+    static func canUse(_ artKey: String, for mixId: String) -> Bool {
+        claimed.withLock { map in
+            guard let owner = map[artKey] else { return true }
+            return owner == mixId
+        }
+    }
+
+    /// Atomically claim `artKey` for `mixId`. Fails when another mix holds it.
+    @discardableResult
+    static func tag(_ artKey: String, for mixId: String) -> Bool {
+        claimed.withLock { map in
+            if let owner = map[artKey], owner != mixId { return false }
+            // One mix → one tagged portrait; release any prior claim first.
+            map = map.filter { $0.value != mixId }
+            map[artKey] = mixId
+            return true
+        }
+    }
+
+    static func untag(mixId: String) {
+        claimed.withLock { map in
+            map = map.filter { $0.value != mixId }
+        }
+    }
+}
 
 // MARK: - Artists of a song list
 
@@ -89,24 +133,41 @@ struct MixCoverSpec {
     /// Most-played first; the first with a photo leads the cover.
     let artists: [ArtistRef]
     let seed: String
-    /// The lead artist's album cover, for when the catalogue has no photo of anyone.
-    let fallbackCoverArt: String?
-    /// Resolved Navidrome/Subsonic artwork URL for the fallback cover.
-    let fallbackCoverURL: URL?
+    /// Album covers to try when no free artist photo is available (unique, lead-first).
+    let fallbackCoverArts: [(id: String, url: URL?)]
     /// Nonstop's infinity in place of the play mark.
     var symbol: String? { seed == "mfy.nonstop" ? "infinity" : nil }
 
     /// Artists tried for the photo before settling for an album cover.
-    private static let photoCandidates = 3
+    private static let photoCandidates = 5
+    private static let albumFallbacks = 6
 
     init(_ mix: DailyMix, artworkURL: ((String) -> URL?)? = nil) {
+        let ranked = CoverArtists.ranked(mix.songs)
         seed = mix.id
-        artists = CoverArtists.ranked(mix.songs)
-        let leadId = artists.first?.id
-        let coverId = (mix.songs.first { CoverArtists.lead(of: $0)?.id == leadId } ?? mix.songs.first)?
-            .displayCoverArt
-        fallbackCoverArt = coverId
-        fallbackCoverURL = coverId.flatMap { artworkURL?($0) }
+        artists = ranked
+
+        var covers: [(id: String, url: URL?)] = []
+        var seenCovers = Set<String>()
+        // Prefer covers from ranked artists, then remaining songs.
+        var songOrder: [Song] = []
+        var takenSongs = Set<String>()
+        for artist in ranked {
+            if let song = mix.songs.first(where: { CoverArtists.lead(of: $0)?.id == artist.id }),
+               takenSongs.insert(song.id).inserted {
+                songOrder.append(song)
+            }
+        }
+        for song in mix.songs where takenSongs.insert(song.id).inserted {
+            songOrder.append(song)
+        }
+        for song in songOrder {
+            guard let coverId = song.displayCoverArt, seenCovers.insert(coverId).inserted else { continue }
+            covers.append((coverId, artworkURL?(coverId)))
+            if covers.count >= Self.albumFallbacks { break }
+        }
+        fallbackCoverArts = covers
+
         let kind = Self.kind(for: mix)
         let key = Self.templateSeed(for: mix)
         switch kind {
@@ -131,6 +192,10 @@ struct MixCoverSpec {
     }
 
     var candidates: [ArtistRef] { Array(artists.prefix(Self.photoCandidates)) }
+
+    /// First album cover id — kept for call sites that only need a single fallback.
+    var fallbackCoverArt: String? { fallbackCoverArts.first?.id }
+    var fallbackCoverURL: URL? { fallbackCoverArts.first?.url }
 
     /// The colour the cover is built on, for the page around it.
     func accent(_ art: MixCoverArt?) -> UIColor {
@@ -210,11 +275,37 @@ struct MixCoverArt {
     }
 
     static func load(_ spec: MixCoverSpec) async -> MixCoverArt? {
-        if let hit = cached(spec) { return hit }
-        var found = await CoverPortraits.first(of: spec.candidates, subject: spec.needsSubject)
-        if found == nil, !Task.isCancelled, let coverArt = spec.fallbackCoverArt {
-            found = await CoverPortraits.album(coverArt, subject: spec.needsSubject, url: spec.fallbackCoverURL)
+        if let hit = cached(spec) {
+            // Re-assert the tag so a remounted rail keeps exclusive ownership.
+            _ = MixCoverTags.tag(hit.portrait.artistId, for: spec.seed)
+            return hit
         }
+
+        var found: CoverPortrait?
+        for artist in spec.candidates {
+            if Task.isCancelled { return nil }
+            guard MixCoverTags.canUse(artist.id, for: spec.seed) else { continue }
+            guard let portrait = await CoverPortraits.load(artist, subject: spec.needsSubject)
+            else { continue }
+            guard MixCoverTags.tag(artist.id, for: spec.seed) else { continue }
+            found = portrait
+            break
+        }
+
+        if found == nil {
+            for cover in spec.fallbackCoverArts {
+                if Task.isCancelled { return nil }
+                let key = "album:\(cover.id)"
+                guard MixCoverTags.canUse(key, for: spec.seed) else { continue }
+                guard let portrait = await CoverPortraits.album(
+                    cover.id, subject: spec.needsSubject, url: cover.url)
+                else { continue }
+                guard MixCoverTags.tag(key, for: spec.seed) else { continue }
+                found = portrait
+                break
+            }
+        }
+
         guard let portrait = found else { return nil }
         var art = MixCoverArt(portrait: portrait, duotone: nil, duotoneTopIsLight: false)
         if case .genre = spec.template {

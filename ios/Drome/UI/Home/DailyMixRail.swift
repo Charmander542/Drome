@@ -49,6 +49,12 @@ struct DailyMixRail: View {
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
         }
+        .onAppear {
+            MixCoverTags.beginShelf(mixIds: mixes.map(\.id))
+        }
+        .onChange(of: mixes.map(\.id)) { _, ids in
+            MixCoverTags.beginShelf(mixIds: ids)
+        }
     }
 }
 
