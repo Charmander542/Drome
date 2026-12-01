@@ -683,7 +683,7 @@ final class CarPlaySceneDelegate: UIResponder,
                         }
                     }
                     items.append(radio)
-                case "Daily Mixes":
+                case "Made for you":
                     let tiles = Array(mixes.prefix(tileCap))
                     items.append(contentsOf: coverGridRows(
                         titles: tiles.map(\.title),
@@ -901,6 +901,8 @@ final class CarPlaySceneDelegate: UIResponder,
     }
 
     private func fetchDailyMixes(session: AppSession) async -> [DailyMix] {
+        let local = await MadeForYouStore.refreshIfNeeded(session: session)
+        if !local.isEmpty { return local }
         let exclude = Array(session.rotation.excludedIDs)
         return (try? await session.wishlist?.dailyMixes(
             excludeSongIDs: exclude,
@@ -974,7 +976,7 @@ final class CarPlaySceneDelegate: UIResponder,
             return item
         }
         let list = CPListTemplate(
-            title: "Daily Mixes",
+            title: "Made for you",
             sections: clampSections([CPListSection(items: items)]))
         pushTemplate(list, kind: .browse)
     }

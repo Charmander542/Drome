@@ -205,6 +205,8 @@ enum MadeForYouStore {
 
         save(built, userKey: userKey, bucket: daypart.rawValue)
         recordServed(built.flatMap { $0.songs.map(\.id) }, userKey: userKey)
+        // Keep Home / CarPlay disk rails in sync with Settings rebuilds.
+        HomeRailCache.storeMixes(built, date: daypart.rawValue, userKey: userKey)
         return built
     }
 
@@ -502,6 +504,7 @@ enum MadeForYouStore {
         UserDefaults.standard.removeObject(forKey: contentsKey(userKey))
         UserDefaults.standard.removeObject(forKey: dateKey(userKey))
         UserDefaults.standard.removeObject(forKey: bucketKey(userKey))
+        HomeRailCache.storeMixes([], date: nil, userKey: userKey)
     }
 
     private static func servedIDs(userKey: String) -> Set<String> {

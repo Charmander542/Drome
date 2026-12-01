@@ -40,25 +40,23 @@ struct HomeView: View {
 
                     VibeTuner()
 
-                    // Companion taste clusters — ratings / similar artists on the wishlist server.
-                    if hasCompanion {
-                        DailyMixRail(
-                            mixes: dailyMixes,
-                            title: "Daily Mixes",
-                            subtitle: "From ratings, plays, and similar artists — refreshes daily.",
-                            isLoading: mixesLoading,
-                            loadError: mixesError,
-                            onRetry: { Task { await loadMixes(force: true) } }
-                        )
-                        // Temporarily hidden — revisit OutsidePicksRail / "Get these".
-                        // OutsidePicksRail()
-                    }
+                    // On-device Made for you (Navidrome + listening) — companion is fallback only.
+                    DailyMixRail(
+                        mixes: dailyMixes,
+                        title: "Made for you",
+                        subtitle: "Daypart, vibes, and genres from your listening — built on this phone.",
+                        isLoading: mixesLoading,
+                        loadError: mixesError,
+                        onRetry: { Task { await loadMixes(force: true) } }
+                    )
+                    // Temporarily hidden — revisit OutsidePicksRail / "Get these".
+                    // if hasCompanion { OutsidePicksRail() }
 
                     if !recentEntries.isEmpty {
                         HorizontalRecentRail(
                             title: "Continue",
                             entries: recentEntries,
-                            dailyMixes: hasCompanion ? dailyMixes : [])
+                            dailyMixes: dailyMixes)
                     } else if isLoading {
                         HomeRailPlaceholder(title: "Continue")
                     }
@@ -276,80 +274,100 @@ struct HomeView: View {
     }
 
     private func loadMixes(force: Bool) async {
-        guard let client = session.wishlist else {
-            dailyMixes = []
-            mixesLoading = false
-            mixesError = nil
-            return
-        }
         let userKey = session.account.userKey
 
-        // Instant paint from yesterday's / today's last successful fetch.
-        let cachedMixes = HomeRailCache.mixes(userKey: userKey)
-        if dailyMixes.isEmpty,
-           let cached = cachedMixes,
-           !cached.mixes.isEmpty {
-            let cleaned = Self.withoutOutOfRotation(
-                cached.mixes, excluded: session.rotation.excludedIDs)
-            dailyMixes = cleaned
-            dailyMixesDate = cached.date
-            mixesLoading = false
-            mixesError = nil
-            warmMixCovers(cleaned)
-        } else if dailyMixes.isEmpty {
-            mixesLoading = true
+        // Instant paint: MFY UserDefaults, then Home disk rail (may still be
+        // an older companion snapshot until the first on-device rebuild).
+        if dailyMixes.isEmpty {
+            let local = MadeForYouStore.cached(userKey: userKey)
+            let disk = HomeRailCache.mixes(userKey: userKey)
+            let seed = !local.isEmpty ? local : (disk?.mixes ?? [])
+            if !seed.isEmpty {
+                let cleaned = Self.withoutOutOfRotation(
+                    seed, excluded: session.rotation.excludedIDs)
+                dailyMixes = cleaned
+                dailyMixesDate = disk?.date
+                    ?? MadeForYouStore.Daypart.current.rawValue
+                mixesLoading = false
+                mixesError = nil
+                warmMixCovers(cleaned)
+            } else {
+                mixesLoading = true
+            }
         }
         defer { mixesLoading = false }
 
-        if !force, !dailyMixes.isEmpty,
-           let savedAt = cachedMixes?.savedAt,
+        // Skip network only when the painted rail is already the on-device shelf
+        // and still within TTL — don't stick on a stale companion snapshot.
+        let onDeviceShelf = dailyMixes.contains { $0.id.hasPrefix("mfy.") }
+        if !force, onDeviceShelf,
+           let savedAt = HomeRailCache.mixes(userKey: userKey)?.savedAt,
            HomeRailCache.isFresh(savedAt) {
             return
         }
 
-        // OOR refresh is already kicked from session startup — don't block the
-        // companion mixes GET on another getPlaylists round-trip.
         if session.rotation.songIDs.isEmpty {
             Task { await session.rotation.refresh() }
         }
-        // OOR only for display fetch — play history applies on the next day's
-        // build, not by shrinking today's cached mixes after each listen.
-        let exclude = Array(session.rotation.excludedIDs)
+
         do {
-            let response = try await client.dailyMixes(
-                excludeSongIDs: exclude,
-                recencyHours: PlaybackPreferences.autoplayRecencyHours,
-                timeout: 12
-            )
-            guard !response.mixes.isEmpty else {
-                if dailyMixes.isEmpty {
-                    dailyMixes = []
-                    dailyMixesDate = nil
-                    mixesError = "No mixes yet"
-                }
+            let built = force
+                ? await MadeForYouStore.regenerate(session: session)
+                : await MadeForYouStore.refreshIfNeeded(session: session)
+            if !built.isEmpty {
+                let cleaned = Self.withoutOutOfRotation(
+                    built, excluded: session.rotation.excludedIDs)
+                dailyMixes = cleaned
+                dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
+                mixesError = nil
+                warmMixCovers(cleaned)
                 return
             }
-            let cleaned = Self.withoutOutOfRotation(
-                response.mixes, excluded: session.rotation.excludedIDs)
-            if dailyMixesDate == response.date,
-               !dailyMixes.isEmpty,
-               cleaned.count < dailyMixes.count {
+
+            // Shelf empty (prefs off or quiet library) — optional companion fallback.
+            if let client = session.wishlist {
+                try await loadCompanionMixes(client: client, userKey: userKey)
                 return
             }
-            dailyMixes = cleaned
-            dailyMixesDate = response.date
-            mixesError = nil
-            HomeRailCache.storeMixes(cleaned, date: response.date, userKey: userKey)
-            warmMixCovers(cleaned)
+
+            guard dailyMixes.isEmpty else { return }
+            mixesError = MadeForYouPreferences.anyShelfEnabled
+                ? "No mixes yet"
+                : "Turn on mixes in Settings → Made for you"
         } catch is CancellationError {
             return
         } catch {
-            // Keep cached mixes; only error when the rail is still empty.
             guard dailyMixes.isEmpty else { return }
-            dailyMixes = []
-            dailyMixesDate = nil
-            mixesError = CompanionNetworkError.shortReason(for: error)
+            mixesError = error.localizedDescription
         }
+    }
+
+    /// Legacy companion taste clusters — used only when on-device shelf is empty.
+    private func loadCompanionMixes(client: DromeWishlistClient, userKey: String) async throws {
+        let exclude = Array(session.rotation.excludedIDs)
+        let response = try await client.dailyMixes(
+            excludeSongIDs: exclude,
+            recencyHours: PlaybackPreferences.autoplayRecencyHours,
+            timeout: 12
+        )
+        guard !response.mixes.isEmpty else {
+            if dailyMixes.isEmpty {
+                mixesError = "No mixes yet"
+            }
+            return
+        }
+        let cleaned = Self.withoutOutOfRotation(
+            response.mixes, excluded: session.rotation.excludedIDs)
+        if dailyMixesDate == response.date,
+           !dailyMixes.isEmpty,
+           cleaned.count < dailyMixes.count {
+            return
+        }
+        dailyMixes = cleaned
+        dailyMixesDate = response.date
+        mixesError = nil
+        HomeRailCache.storeMixes(cleaned, date: response.date, userKey: userKey)
+        warmMixCovers(cleaned)
     }
 
     private func warmMixCovers(_ mixes: [DailyMix]) {

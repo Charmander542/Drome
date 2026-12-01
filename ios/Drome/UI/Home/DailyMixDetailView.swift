@@ -208,6 +208,7 @@ struct DailyMixDetailView: View {
             return
         }
         let want = title ?? mix?.title
+        let wantId = mix?.id
         guard let want, !want.isEmpty else { return }
         isLoading = true
         error = nil
@@ -216,20 +217,30 @@ struct DailyMixDetailView: View {
             if session.rotation.songIDs.isEmpty {
                 await session.rotation.refresh()
             }
-            let exclude = Array(session.rotation.excludedIDs)
+            let excluded = session.rotation.excludedIDs
+            let local = MadeForYouStore.cached(userKey: session.account.userKey)
+            if let found = local.first(where: { $0.id == wantId || $0.title == want }) {
+                if let cleaned = Self.cleaned(found, excluded: excluded) {
+                    resolved = cleaned
+                } else {
+                    error = "This mix is all Out of Rotation right now."
+                }
+                return
+            }
+            // Companion fallback for older Continuity / CarPlay deep links.
             let response = try await session.wishlist?.dailyMixes(
-                excludeSongIDs: exclude,
+                excludeSongIDs: Array(excluded),
                 recencyHours: PlaybackPreferences.autoplayRecencyHours
             )
             let mixes = response?.mixes ?? []
-            if let found = mixes.first(where: { $0.title == want || $0.id == mix?.id }) {
-                if let cleaned = Self.cleaned(found, excluded: session.rotation.excludedIDs) {
+            if let found = mixes.first(where: { $0.title == want || $0.id == wantId }) {
+                if let cleaned = Self.cleaned(found, excluded: excluded) {
                     resolved = cleaned
                 } else {
                     error = "This mix is all Out of Rotation right now."
                 }
             } else {
-                error = "Couldn’t find \(want) for today."
+                error = "Couldn’t find \(want)."
             }
         } catch {
             self.error = error.localizedDescription
