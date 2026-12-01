@@ -135,7 +135,6 @@
 				CarPlay/CarPlayTemplateDump.swift,
 				CarPlay/DromeExceptionCatcher.m,
 				Info.plist,
-				Shared/BootChime.swift,
 				Shared/DeepLink.swift,
 				Shared/MessagesShareBridge.swift,
 				Shared/OnboardingPreference.swift,
@@ -214,7 +213,6 @@
 				UI/Settings/SettingsWatchInfoView.swift,
 				UI/Settings/TVPairingView.swift,
 				UI/Settings/YearWrappedView.swift,
-				UI/SplashView.swift,
 			);
 			target = D00DE0000000000000000044 /* DromeTV */;
 		};

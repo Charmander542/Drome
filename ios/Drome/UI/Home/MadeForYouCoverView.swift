@@ -164,7 +164,8 @@ struct MadeForYouCoverView: View {
         case "afternoon":
             return [Color(hex: "#E76F51"), Color(hex: "#6D2E4B")]
         case "evening":
-            return [Color(hex: "#7B61FF"), Color(hex: "#1B1340")]
+            // Warm dusk into slate — matches MadeForYouStore daypart colors.
+            return [Color(hex: "#E07A5F"), Color(hex: "#243B55")]
         default:
             return [Color(hex: "#1D3557"), Color(hex: "#0B132B")]
         }

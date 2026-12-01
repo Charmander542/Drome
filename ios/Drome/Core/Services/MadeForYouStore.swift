@@ -64,7 +64,8 @@ enum MadeForYouStore {
             switch self {
             case .morning: return ["#F4A261", "#9B2226"]
             case .afternoon: return ["#E76F51", "#6D2E4B"]
-            case .evening: return ["#7B61FF", "#1B1340"]
+            // Warm dusk into slate — sits with morning/afternoon, not neon purple.
+            case .evening: return ["#E07A5F", "#243B55"]
             case .night: return ["#1D3557", "#0B132B"]
             }
         }

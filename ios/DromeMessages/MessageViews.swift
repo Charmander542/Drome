@@ -89,7 +89,7 @@ struct TranscriptBubbleView: View {
 struct PlayingWaveform: View {
     var isPlaying: Bool
 
-    /// Same silhouette as `SplashScreenView` / LaunchLogo, scaled to the chip.
+    /// Same silhouette as LaunchLogo / the six-bar Drome mark, scaled to the chip.
     private static let glyphs: [Glyph] = [
         .capsule(10),
         .circle(4.5),

@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct SettingsAppearanceView: View {
-    @AppStorage(LaunchIntroPreference.hapticKey) private var hapticIntro = false
-
     var body: some View {
         List {
             Section {
@@ -11,16 +9,6 @@ struct SettingsAppearanceView: View {
                 Text("Accent")
             } footer: {
                 Text("Accent colours buttons, tabs, and highlights. Amber is Drome’s default.")
-            }
-            .listRowBackground(DromeTheme.elevated)
-
-            Section {
-                Toggle("Haptic intro", isOn: $hapticIntro)
-                    .tint(DromeTheme.accent)
-            } header: {
-                Text("Launch")
-            } footer: {
-                Text("Replaces the boot sound with a vibration timed to the same drum hits.")
             }
             .listRowBackground(DromeTheme.elevated)
 

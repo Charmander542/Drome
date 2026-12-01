@@ -284,7 +284,7 @@ struct MainTabView: View {
         adoptUITestMusic(player: player)
         adoptUITestPodcast(podcastPlayer: podcastPlayer)
 
-        // After splash (~2.05s) + layout settle; pulled via simctl get_app_container.
+        // After first layout settle; pulled via simctl get_app_container.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
             Self.writeUITestScreenshot(named: "uitest-mini-player.png")
         }
