@@ -331,33 +331,41 @@ struct DailyMixDetailView: View {
             }
             return
         }
-        // New Picks caches Deezer CDN links that expire ~15m — refresh before play.
-        if isNewPicks || songs.contains(where: \.isPreview) {
+        // Prefer library copies over Deezer previews when New Picks already matched them.
+        let preferLibrary = withLibraryMatches(songs)
+        // New Picks caches Deezer CDN links that expire ~15m — refresh remaining previews.
+        if isNewPicks || preferLibrary.contains(where: \.isPreview) {
             Task {
-                let fresh = await DeezerCatalog.refreshPreviews(in: songs)
-                var updated = resolved ?? mix
-                updated.songs = fresh
-                resolved = updated
+                let fresh = await DeezerCatalog.refreshPreviews(in: preferLibrary)
+                // Keep resolved list as original previews for UI; only the play queue swaps.
+                let queue = withLibraryMatches(fresh)
                 if shuffled {
                     player.playShuffled(
-                        fresh, context: PlaybackContext(label: mix.title, kind: .mix))
+                        queue, context: PlaybackContext(label: mix.title, kind: .mix))
                 } else {
                     player.play(
-                        fresh,
-                        startAt: min(startAt, fresh.count - 1),
+                        queue,
+                        startAt: min(startAt, queue.count - 1),
                         context: PlaybackContext(label: mix.title, kind: .mix))
                 }
             }
             return
         }
         if shuffled {
-            player.playShuffled(songs, context: PlaybackContext(label: mix.title, kind: .mix))
+            player.playShuffled(
+                preferLibrary, context: PlaybackContext(label: mix.title, kind: .mix))
         } else {
             player.play(
-                songs,
-                startAt: min(startAt, songs.count - 1),
+                preferLibrary,
+                startAt: min(startAt, preferLibrary.count - 1),
                 context: PlaybackContext(label: mix.title, kind: .mix))
         }
+    }
+
+    /// Swap New Picks preview rows for their library matches when we have them.
+    private func withLibraryMatches(_ songs: [Song]) -> [Song] {
+        guard isNewPicks, !wishlistPlayable.isEmpty else { return songs }
+        return songs.map { wishlistPlayable[$0.id] ?? $0 }
     }
 
     private func saveAsPlaylist(_ mix: DailyMix) async {
