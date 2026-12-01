@@ -612,9 +612,14 @@ private struct ArtistSongPagesRail: View {
 
     var body: some View {
         GeometryReader { geo in
-            let pageWidth = max(geo.size.width - 40, 280)
+            // Match section titles (Space.screen). Peek on the trailing edge only —
+            // never pad the HStack itself or viewAligned snaps later pages off-left.
+            let leadingInset = DromeTheme.Space.screen
+            let peek: CGFloat = 24
+            let pageSpacing: CGFloat = 12
+            let pageWidth = max(geo.size.width - leadingInset - peek, 280)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: pageSpacing) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { _, page in
                         VStack(spacing: 0) {
                             ForEach(page, id: \.song.id) { item in
@@ -630,18 +635,21 @@ private struct ArtistSongPagesRail: View {
                                             label: artistName,
                                             kind: .artist(id: artistID)))
                                 }
-                                .padding(.horizontal, 16)
                                 .padding(.vertical, 6)
                             }
                             Spacer(minLength: 0)
                         }
+                        // Keep titles clear of the next-page peek; pad inside
+                        // the fixed width so viewAligned targets stay equal.
+                        .padding(.trailing, 8)
                         .frame(width: pageWidth, alignment: .topLeading)
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.trailing, 16)
             }
             .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.leading, leadingInset, for: .scrollContent)
+            .contentMargins(.trailing, peek, for: .scrollContent)
         }
         .frame(height: pageHeight)
     }
