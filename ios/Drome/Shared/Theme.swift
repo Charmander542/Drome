@@ -149,6 +149,10 @@ extension EnvironmentValues {
 enum MiniPlayerMetrics {
     /// Art (48) + vertical padding (16) + outer gaps (~8) + slack.
     static let clearanceHeight: CGFloat = 76
+    /// Accessibility sizes cap the bar at AX2 and add an AirPlay row.
+    /// AX2 art is 48 × (33/17) ≈ 93, plus that row and the same padding (~168).
+    /// The navigation stack already reserves `clearanceHeight`.
+    static let accessibilityClearanceHeight: CGFloat = 168
 }
 
 extension View {

@@ -5,6 +5,8 @@ struct DownloadsView: View {
 
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var player: PlayerEngine
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.miniPlayerClearance) private var miniPlayerClearance
 
     @State private var isEditing = false
     @State private var downloadedSongs: [Song] = []
@@ -118,6 +120,16 @@ struct DownloadsView: View {
         .listSectionSpacing(0)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // The shared clearance is the default 76pt bar. At accessibility
+            // sizes the bar is taller, so the last rows need the difference.
+            if dynamicTypeSize.isAccessibilitySize, miniPlayerClearance > 0 {
+                Color.clear
+                    .frame(height: MiniPlayerMetrics.accessibilityClearanceHeight
+                        - MiniPlayerMetrics.clearanceHeight)
+                    .accessibilityHidden(true)
+            }
+        }
         .background(DromeTheme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)

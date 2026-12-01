@@ -262,21 +262,17 @@ struct OnboardingView: View {
     }
 
     /// Accessibility sizes: the phone mock stays put and only the title,
-    /// caption, and accent chooser scroll. Dots and Continue are a bottom
-    /// inset on this column, so the text viewport ends above them.
+    /// caption, and accent chooser scroll. The dots and Continue are a
+    /// safe-area inset on that ScrollView, so the first layout already ends
+    /// above the full bar. Padding inside the content only clears the text
+    /// after the user scrolls.
     ///
-    /// AX5 check (shortest phone, ~667pt): skip ~56, mock capped at 150,
-    /// Continue + dots measure well over 160. The text ScrollView gets the
-    /// leftover height. Its content is padded by that measured chrome height,
-    /// so the last line can scroll clear of the controls even when the inset
-    /// and the scroll overlap.
+    /// AX5 on a short phone (~667pt): skip ~56, mock capped at 150, and the
+    /// Continue bar is well over 160. The inset is the bar's own height.
     private var accessibilityPageChrome: some View {
         let mockCap: CGFloat = dynamicTypeSize >= .accessibility5
             ? 150
             : OnboardingTourChrome.mockMaxHeightAX
-        let textBottomInset: CGFloat = dynamicTypeSize >= .accessibility5
-            ? bottomChromeHeight
-            : 20
 
         return VStack(spacing: 0) {
             if page == 0 {
@@ -315,20 +311,13 @@ struct OnboardingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
                 .padding(.top, 8)
-                .padding(.bottom, textBottomInset)
+                .padding(.bottom, 12)
             }
             .scrollIndicators(.visible)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 8) {
-            bottomChrome
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { height in
-                    if abs(height - bottomChromeHeight) > 1 {
-                        bottomChromeHeight = height
-                    }
-                }
+            .safeAreaInset(edge: .bottom, spacing: 8) {
+                bottomChrome
+            }
         }
     }
 
