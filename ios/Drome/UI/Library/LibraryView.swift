@@ -30,6 +30,21 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// Aura-style ownership chips on the Playlists tab.
+enum PlaylistOwnershipFilter: String, CaseIterable, Identifiable {
+    case mine
+    case shared
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .mine: return "Mine"
+        case .shared: return "Shared"
+        }
+    }
+}
+
 struct LibraryView: View {
     @Environment(AppNavigationRouter.self) private var router
     @EnvironmentObject private var session: AppSession
@@ -85,6 +100,8 @@ struct LibraryView: View {
     /// Server playlists currently hidden on this account (local only).
     @State private var hiddenPlaylists: [Playlist] = []
     @State private var scanStatusText: String?
+    /// Aura-style Mine / Shared filter — `nil` means show every playlist.
+    @State private var playlistOwnershipFilter: PlaylistOwnershipFilter? = nil
     @Namespace private var filterUnderlineNamespace
     /// Tabs the user has opened — kept mounted so switches stay instant.
     @State private var visitedFilters: Set<LibraryFilter> = [.playlists]
@@ -486,7 +503,22 @@ struct LibraryView: View {
     }
 
     private var playlistsList: some View {
-        List {
+        let visiblePlaylists = filteredPlaylists
+        let showOwnershipChips = showsPlaylistOwnershipChips
+
+        return List {
+            if showOwnershipChips {
+                Section {
+                    playlistOwnershipChips
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(
+                            top: 8, leading: DromeTheme.Space.screen,
+                            bottom: 4, trailing: DromeTheme.Space.screen))
+                        .dromeHideListSeparators()
+                }
+                .listSectionSeparator(.hidden)
+            }
+
             // Auto shelves — look like playlists, sit above your own lists.
             Section {
                 NavigationLink {
@@ -533,8 +565,14 @@ struct LibraryView: View {
                          : "All playlists are hidden.")
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
+                } else if visiblePlaylists.isEmpty && !isLoading {
+                    Text(playlistOwnershipFilter == .mine
+                         ? "No playlists of yours here."
+                         : "No shared playlists here.")
+                        .foregroundStyle(DromeTheme.muted)
+                        .listRowBackground(Color.clear)
                 }
-                ForEach(playlists) { playlist in
+                ForEach(visiblePlaylists) { playlist in
                     Group {
                         if isReorderingPlaylists {
                             playlistRow(playlist)
@@ -654,6 +692,76 @@ struct LibraryView: View {
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
+        .onChange(of: isReorderingPlaylists) { _, reordering in
+            // Reorder against the full list — clear Mine/Shared while editing.
+            if reordering { playlistOwnershipFilter = nil }
+        }
+    }
+
+    private var filteredPlaylists: [Playlist] {
+        guard let playlistOwnershipFilter else { return playlists }
+        return playlists.filter { matchesOwnership($0, filter: playlistOwnershipFilter) }
+    }
+
+    /// Only show Mine/Shared when both kinds exist (Aura: offer a chip only when it narrows).
+    private var showsPlaylistOwnershipChips: Bool {
+        let username = session.account.username
+        var hasMine = false
+        var hasShared = false
+        for playlist in playlists {
+            if isSharedPlaylist(playlist, username: username) {
+                hasShared = true
+            } else {
+                hasMine = true
+            }
+            if hasMine && hasShared { return true }
+        }
+        return false
+    }
+
+    private func isSharedPlaylist(_ playlist: Playlist, username: String) -> Bool {
+        PlaylistOrderStore.shouldHideInsteadOfDelete(playlist, username: username)
+    }
+
+    private func matchesOwnership(_ playlist: Playlist, filter: PlaylistOwnershipFilter) -> Bool {
+        let shared = isSharedPlaylist(playlist, username: session.account.username)
+        switch filter {
+        case .mine: return !shared
+        case .shared: return shared
+        }
+    }
+
+    private var playlistOwnershipChips: some View {
+        HStack(spacing: 8) {
+            ForEach(PlaylistOwnershipFilter.allCases) { chip in
+                let selected = playlistOwnershipFilter == chip
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        // Tap again to clear — show every playlist.
+                        playlistOwnershipFilter = selected ? nil : chip
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(chip.title)
+                            .font(.subheadline.weight(selected ? .semibold : .medium))
+                        if selected {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                        }
+                    }
+                    .foregroundStyle(selected ? Color.black : Color.white.opacity(0.82))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        selected ? DromeTheme.accent : DromeTheme.elevated2,
+                        in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(chip.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
     }
 
     /// Auto shelf row — same footprint as a playlist, with a gradient symbol plate.
