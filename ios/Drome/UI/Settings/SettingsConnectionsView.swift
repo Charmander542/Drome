@@ -73,7 +73,7 @@ struct SettingsConnectionsView: View {
             } header: {
                 Text("Wishlist companion")
             } footer: {
-                Text("Powers Daily Mixes, Spotify wishlist downloads, and Connect. Leave empty for streaming-only mode.")
+                Text("Powers Spotify wishlist downloads and Connect. Made for you runs on-device without this. Leave empty for streaming-only mode.")
             }
             .listRowBackground(DromeTheme.elevated)
         }

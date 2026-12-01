@@ -66,7 +66,7 @@ final class CarPlayListPolicyTests: XCTestCase {
         print("--- CarPlay Home dump (online) ---\n\(dump)")
         XCTAssertTrue(dump.contains("Song Radio"))
         XCTAssertTrue(dump.contains("Made For You"))
-        XCTAssertTrue(dump.contains("Daily Mixes") || dump.contains("Vibe Tuner"))
+        XCTAssertTrue(dump.contains("Made for you") || dump.contains("Vibe Tuner"))
     }
 
     func testBuildHomeSpecEmptyAndOfflineError() {
@@ -279,7 +279,7 @@ final class CarPlayListPolicyTests: XCTestCase {
 
         let paths: [[String]] = [
             ["Home"],
-            ["Home", "Daily Mixes"],
+            ["Home", "Made for you"],
             ["Home", "Vibe Tuner"],
             ["Home", "Recently Played"],
             ["Your Library", "Albums", "A", "Album"],
