@@ -49,8 +49,9 @@ struct HomeView: View {
                         loadError: mixesError,
                         onRetry: { Task { await loadMixes(force: true) } }
                     )
-                    // Temporarily hidden — revisit OutsidePicksRail / "Get these".
-                    // if hasCompanion { OutsidePicksRail() }
+                    if hasCompanion {
+                        DiscoverPlaylistRail()
+                    }
 
                     if !recentEntries.isEmpty {
                         HorizontalRecentRail(
@@ -434,27 +435,28 @@ struct HomeRailPlaceholder: View {
     }
 }
 
-/// Songs the companion found that are not in Navidrome yet.
-/// Get posts the Spotify link to the wishlist, which is what downloads them.
-struct OutsidePicksRail: View {
+/// Companion Discover inbox — preview first, add to wishlist when you want it.
+/// Never auto-downloads into the library.
+struct DiscoverPlaylistRail: View {
     @EnvironmentObject private var session: AppSession
 
     @State private var picks: [OutsidePick] = []
     @State private var added: Set<String> = []
     @State private var failed: Set<String> = []
+    @State private var previewBusy: Set<String> = []
     @State private var isLoading = true
     @State private var didLoad = false
 
     var body: some View {
         Group {
             if isLoading && !didLoad {
-                outsidePlaceholder
+                discoverPlaceholder
             } else if !picks.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Get these")
+                        Text("Discover")
                             .font(DromeTheme.headlineFont)
-                        Text("Not in your library yet. From artists you already play.")
+                        Text("New for you — preview, then add if you want it in the library.")
                             .font(.caption)
                             .foregroundStyle(DromeTheme.muted)
                     }
@@ -463,9 +465,23 @@ struct OutsidePicksRail: View {
                     VStack(spacing: 0) {
                         ForEach(picks) { pick in
                             HStack(spacing: 12) {
-                                RemoteImage(url: URL(string: pick.coverUrl ?? ""))
-                                    .frame(width: 48, height: 48)
-                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                Button {
+                                    Task { await playPreview(pick) }
+                                } label: {
+                                    RemoteImage(url: URL(string: pick.coverUrl ?? ""))
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        .overlay(alignment: .bottomTrailing) {
+                                            Image(systemName: "play.circle.fill")
+                                                .font(.caption)
+                                                .symbolRenderingMode(.palette)
+                                                .foregroundStyle(.white, .black.opacity(0.55))
+                                                .padding(2)
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(previewBusy.contains(pick.id))
+
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(pick.title)
                                         .font(DromeTheme.rowTitle)
@@ -497,12 +513,12 @@ struct OutsidePicksRail: View {
         .task(id: session.id) { await load() }
     }
 
-    private var outsidePlaceholder: some View {
+    private var discoverPlaceholder: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Get these")
+                Text("Discover")
                     .font(DromeTheme.headlineFont)
-                Text("Not in your library yet. From artists you already play.")
+                Text("New for you — preview, then add if you want it in the library.")
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
             }
@@ -535,7 +551,7 @@ struct OutsidePicksRail: View {
     private func buttonTitle(for pick: OutsidePick) -> String {
         if added.contains(pick.id) { return "Added" }
         if failed.contains(pick.id) { return "Retry" }
-        return "Get"
+        return "Add"
     }
 
     private func load() async {
@@ -548,11 +564,35 @@ struct OutsidePicksRail: View {
             return
         }
         isLoading = true
+        if let inbox = try? await client.discoverPicks(), !inbox.isEmpty {
+            picks = inbox
+            return
+        }
         if session.ratings.memory.topPlayedArtists(limit: 1).isEmpty {
             await session.ratings.rebuildMemory()
         }
         let artists = session.ratings.memory.topPlayedArtists(limit: 6)
         picks = (try? await client.outsidePicks(artists: artists)) ?? []
+    }
+
+    private func playPreview(_ pick: OutsidePick) async {
+        previewBusy.insert(pick.id)
+        defer { previewBusy.remove(pick.id) }
+        let link = pick.spotifyUrl.isEmpty
+            ? "https://open.spotify.com/track/\(pick.spotifyId)"
+            : pick.spotifyUrl
+        guard let song = await DeezerCatalog.previewSong(
+            title: pick.title,
+            artist: pick.artist,
+            album: pick.album,
+            coverURL: pick.coverUrl,
+            spotifyURL: link,
+            spotifyId: pick.spotifyId)
+        else { return }
+        session.player.play(
+            [song], startAt: 0,
+            context: PlaybackContext(label: "Discover", kind: .search))
+        NowPlayingPresenter.open()
     }
 
     private func get(_ pick: OutsidePick) async {

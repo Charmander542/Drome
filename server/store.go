@@ -135,6 +135,10 @@ CREATE TABLE IF NOT EXISTS playlist_mirrors (
 		db.Close()
 		return nil, err
 	}
+	if err := store.migrateDiscoverInbox(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return store, nil
 }
 

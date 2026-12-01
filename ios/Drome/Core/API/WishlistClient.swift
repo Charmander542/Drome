@@ -395,6 +395,20 @@ struct DromeWishlistClient {
         return response.picks
     }
 
+    /// Companion Discover inbox — review picks without auto-download.
+    func discoverPicks() async throws -> [OutsidePick] {
+        struct Response: Decodable {
+            var picks: [OutsidePick]
+            var note: String?
+        }
+        let response = try await send(
+            Response.self,
+            path: "/recommendations/discover",
+            method: "GET",
+            timeout: 30)
+        return response.picks
+    }
+
     /// Track-focused search used by missing-track recommend UIs.
     func searchSpotify(query: String, limit: Int = 10) async throws -> [SpotifySearchHit] {
         try await search(query: query, types: "track", limit: limit)

@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// outsidePlanConfig controls the background "songs you might like" planner.
+// outsidePlanConfig controls the background Discover planner.
 // It reuses the same Spotify search + library-owns filter as GET
-// /recommendations/outside, then queues wishlist downloads for configured users.
+// /recommendations/outside, then upserts picks into discover_inbox for
+// manual review (preview + Add) — never auto-queues downloads.
 type outsidePlanConfig struct {
 	Enabled    bool
 	Users      []string
@@ -70,8 +71,8 @@ func outsidePlanConfigFromEnv() outsidePlanConfig {
 }
 
 const (
-	autoPicksSourceID   = "drome:auto-picks"
-	autoPicksSourceName = "Auto picks"
+	autoPicksSourceID   = "drome:discover"
+	autoPicksSourceName = "Discover"
 )
 
 type outsidePlanner struct {
@@ -128,10 +129,7 @@ func (p *outsidePlanner) runOnce(ctx context.Context) {
 		logf("outside planner: skip (Spotify API not configured)")
 		return
 	}
-	if p.server.downloads == nil || !p.server.downloads.cfg.Enabled {
-		logf("outside planner: skip (auto-download disabled)")
-		return
-	}
+	// Discover inbox only — never auto-queues wishlist downloads.
 	creds, ok := p.server.downloads.scanCreds()
 	if !ok || p.server.navidrome == nil {
 		logf("outside planner: skip (no Navidrome credentials yet — open the app once or set DROME_NAVIDROME_SCAN_*)")
@@ -158,7 +156,7 @@ func (p *outsidePlanner) runOnce(ctx context.Context) {
 			continue
 		}
 		if n > 0 {
-			logf("outside planner: queued %d auto pick(s) for %s", n, owner)
+			logf("outside planner: added %d discover pick(s) for %s", n, owner)
 		} else {
 			logf("outside planner: no new picks for %s", owner)
 		}
@@ -168,15 +166,6 @@ func (p *outsidePlanner) runOnce(ctx context.Context) {
 func (p *outsidePlanner) planForUser(ctx context.Context, owner string, creds subsonicCreds) (int, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
-		return 0, nil
-	}
-	st, err := p.server.store.downloadQueueStats(owner)
-	if err != nil {
-		return 0, err
-	}
-	active := st.Queued + st.Downloading + st.Failed
-	if active >= p.cfg.MaxActive {
-		logf("outside planner: skip %s (active queue %d ≥ %d)", owner, active, p.cfg.MaxActive)
 		return 0, nil
 	}
 
@@ -196,17 +185,11 @@ func (p *outsidePlanner) planForUser(ctx context.Context, owner string, creds su
 		if err := ctx.Err(); err != nil {
 			return added, err
 		}
-		ok, err := p.server.enqueueOutsidePick(planCtx, owner, pick, creds)
-		if err != nil {
-			logf("outside planner: enqueue %q — %s: %v", pick.Title, pick.Artist, err)
+		if err := p.server.store.upsertDiscoverPick(owner, pick); err != nil {
+			logf("outside planner: discover %q — %s: %v", pick.Title, pick.Artist, err)
 			continue
 		}
-		if ok {
-			added++
-		}
-	}
-	if added > 0 && p.server.downloads != nil {
-		p.server.downloads.kick()
+		added++
 	}
 	return added, nil
 }

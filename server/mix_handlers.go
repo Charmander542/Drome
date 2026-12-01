@@ -6,9 +6,10 @@ import (
 )
 
 func (s *server) registerMixRoutes(mux *http.ServeMux) {
-	// Daily / vibe mixes moved on-device (MadeForYouStore). Companion only serves
-	// outside-library Spotify picks here.
+	// Daily / vibe mixes moved on-device (MadeForYouStore). Companion serves
+	// outside-library Spotify picks for the Discover review playlist.
 	mux.HandleFunc("GET /recommendations/outside", s.requireAuth(s.handleOutsidePicks))
+	mux.HandleFunc("GET /recommendations/discover", s.requireAuth(s.handleDiscoverInbox))
 }
 
 func radioDay(now time.Time, tzName string) string {

@@ -510,7 +510,14 @@ final class AppSession: ObservableObject, Identifiable {
     }
 
     func artworkURL(for song: Song, size: Int = 600) -> URL? {
-        artworkURL(id: song.coverArt ?? song.albumId ?? song.id, size: size)
+        // Deezer / Spotify preview covers are absolute https URLs in `coverArt`.
+        if let raw = song.coverArt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let url = URL(string: raw),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return url
+        }
+        return artworkURL(id: song.coverArt ?? song.albumId ?? song.id, size: size)
     }
 
     var wishlist: DromeWishlistClient? {

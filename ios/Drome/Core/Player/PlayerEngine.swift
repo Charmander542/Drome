@@ -2671,6 +2671,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func playbackURL(for song: Song) -> URL? {
+        // Deezer (etc.) 30s preview — never go through Navidrome stream.
+        if let preview = song.preview?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preview.isEmpty,
+           let url = URL(string: preview) {
+            return url
+        }
         #if os(tvOS)
         return tvHTTPStreamURL(for: song)
         #else
@@ -4947,10 +4953,12 @@ final class PlayerEngine: ObservableObject {
     // MARK: - Scrobbling
 
     private func scrobbleNowPlaying(_ song: Song) {
+        guard !song.isPreview else { return }
         Task { try? await client.scrobble(id: song.id, submission: false) }
     }
 
     private func scrobbleSubmission(_ song: Song) {
+        guard !song.isPreview else { return }
         Task { try? await client.scrobble(id: song.id, submission: true) }
     }
 

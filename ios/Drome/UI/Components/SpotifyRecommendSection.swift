@@ -100,7 +100,7 @@ struct SpotifyMissingTracksSection: View {
                     }
                 } footer: {
                     if isExpanded && !hits.isEmpty {
-                        Text("Add tracks to your wishlist to download them into Navidrome.")
+                        Text("Preview a track, then add it to your wishlist to download into Navidrome.")
                     }
                 }
             }
@@ -132,6 +132,17 @@ struct SpotifyMissingTracksSection: View {
             }
             Spacer(minLength: 0)
             Button {
+                Task { await playPreview(hit) }
+            } label: {
+                Image(systemName: "play.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(DromeTheme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Play preview")
+            Button {
                 Task { await add(hit) }
             } label: {
                 Group {
@@ -155,6 +166,24 @@ struct SpotifyMissingTracksSection: View {
             .disabled(adding.contains(hit.id) || added.contains(hit.id))
             .accessibilityLabel(added.contains(hit.id) ? "Added to Wishlist" : "Add to Wishlist")
         }
+    }
+
+    private func playPreview(_ hit: SpotifySearchHit) async {
+        let link = hit.spotifyUrl.isEmpty
+            ? "https://open.spotify.com/track/\(hit.spotifyId)"
+            : hit.spotifyUrl
+        guard let song = await DeezerCatalog.previewSong(
+            title: hit.title,
+            artist: hit.artist,
+            album: hit.album,
+            coverURL: hit.coverUrl.isEmpty ? nil : hit.coverUrl,
+            spotifyURL: link,
+            spotifyId: hit.spotifyId)
+        else { return }
+        session.player.play(
+            [song], startAt: 0,
+            context: PlaybackContext(label: "Preview", kind: .search))
+        NowPlayingPresenter.open()
     }
 
     private func loadIfNeeded() async {

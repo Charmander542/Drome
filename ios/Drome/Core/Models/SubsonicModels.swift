@@ -70,6 +70,20 @@ struct Song: Codable, Identifiable, Hashable {
     var created: String?
     /// OpenSubsonic ReplayGain block when the server provides it.
     var replayGain: ReplayGainInfo?
+    /// Deezer (or other) 30s preview stream URL — not from Subsonic.
+    var preview: String?
+
+    /// Thirty-second catalogue preview (not in the library yet).
+    var isPreview: Bool {
+        guard let preview, !preview.isEmpty else { return false }
+        return true
+    }
+
+    /// Spotify link stashed on preview songs for “Add to wishlist”.
+    var wishlistSpotifyURL: String? {
+        guard isPreview, let path, path.contains("spotify") else { return nil }
+        return path
+    }
 
     var durationText: String {
         Formatters.duration(seconds: duration ?? 0)

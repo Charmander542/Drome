@@ -1213,9 +1213,39 @@ struct SearchView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                wishlistAddButton(hit)
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await playSpotifyPreview(hit) }
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(DromeTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Play preview")
+                    wishlistAddButton(hit)
+                }
             }
         }
+    }
+
+    private func playSpotifyPreview(_ hit: SpotifySearchHit) async {
+        let link = hit.spotifyUrl.isEmpty
+            ? "https://open.spotify.com/track/\(hit.spotifyId)"
+            : hit.spotifyUrl
+        guard let song = await DeezerCatalog.previewSong(
+            title: hit.title,
+            artist: hit.artist,
+            album: hit.album,
+            coverURL: hit.coverUrl.isEmpty ? nil : hit.coverUrl,
+            spotifyURL: link,
+            spotifyId: hit.spotifyId)
+        else { return }
+        dismissKeyboard()
+        session.player.play(
+            [song], startAt: 0,
+            context: PlaybackContext(label: "Preview", kind: .search))
+        NowPlayingPresenter.open()
     }
 
     private func wishlistKey(for hit: SpotifySearchHit) -> String {

@@ -907,7 +907,15 @@ struct NowPlayingView: View {
                         .lineLimit(1)
                 }
 
-                if let badge = player.activeStreamBadge ?? song?.qualityBadge {
+                if song?.isPreview == true {
+                    Text("Preview")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.white.opacity(0.15), in: Capsule())
+                        .accessibilityLabel("Thirty-second preview")
+                } else if let badge = player.activeStreamBadge ?? song?.qualityBadge {
                     HStack(spacing: 6) {
                         if let kind = QualityBadge.kind(from: badge) {
                             QualityBadge(kind: kind, compact: true)
@@ -924,7 +932,9 @@ struct NowPlayingView: View {
 
             if let song {
                 HStack(spacing: 2) {
-                    nowPlayingDownloadButton(for: song, height: titleLineHeight)
+                    if !song.isPreview {
+                        nowPlayingDownloadButton(for: song, height: titleLineHeight)
+                    }
                     Button {
                         showMoreSheet = true
                     } label: {
@@ -1540,6 +1550,24 @@ struct NowPlayingMoreSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if song.isPreview {
+                    Section {
+                        Text("Thirty-second preview — not in your library yet.")
+                            .font(.caption)
+                            .foregroundStyle(DromeTheme.muted)
+                            .listRowBackground(DromeTheme.elevated)
+                        if let link = song.wishlistSpotifyURL, session.wishlist != nil {
+                            Button {
+                                Task { await addPreviewToWishlist(link) }
+                            } label: {
+                                Label("Add to Wishlist", systemImage: "plus.circle")
+                            }
+                            .listRowBackground(DromeTheme.elevated)
+                        }
+                    } header: {
+                        Text("Preview")
+                    }
+                } else {
                 Section {
                     Button {
                         Task { await startInstantMix(save: false) }
@@ -1734,6 +1762,7 @@ struct NowPlayingMoreSheet: View {
                     }
                     .listRowBackground(DromeTheme.elevated)
                 }
+                } // !isPreview
             }
             .scrollContentBackground(.hidden)
             .background(DromeTheme.background)
@@ -1749,6 +1778,12 @@ struct NowPlayingMoreSheet: View {
             .tint(.white)
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func addPreviewToWishlist(_ link: String) async {
+        guard let wishlist = session.wishlist else { return }
+        _ = try? await wishlist.add(spotifyLink: link)
+        isPresented = false
     }
 
     private func startInstantMix(save: Bool) async {

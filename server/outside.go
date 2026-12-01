@@ -332,6 +332,40 @@ func (s *server) enqueueOutsidePick(ctx context.Context, owner string, pick outs
 	return entry.Status == statusQueued, nil
 }
 
+// GET /recommendations/discover
+//
+// Companion Discover inbox — review picks (new + listening-based) without
+// auto-downloading. Client plays Deezer previews; Add posts to /wishlist.
+func (s *server) handleDiscoverInbox(w http.ResponseWriter, r *http.Request) {
+	owner := requestUser(r)
+	picks, err := s.store.listDiscoverPicks(owner, 40)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if picks == nil {
+		picks = []outsidePick{}
+	}
+	// Fresh live suggestions when the inbox is empty.
+	if len(picks) == 0 {
+		if s.spotify != nil && s.spotify.hasAPICreds() {
+			if creds, ok := s.playlistCreds(r); ok && s.navidrome != nil {
+				ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+				live, _ := s.planOutsidePicks(ctx, owner, creds, requestArtistSeeds(r), 4, 3, 12)
+				cancel()
+				for _, pick := range live {
+					_ = s.store.upsertDiscoverPick(owner, pick)
+				}
+				picks, _ = s.store.listDiscoverPicks(owner, 40)
+				if picks == nil {
+					picks = []outsidePick{}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, outsideResponse{Picks: picks})
+}
+
 // GET /recommendations/outside
 //
 // Songs Spotify knows for this listener's favorite artists that Navidrome does
