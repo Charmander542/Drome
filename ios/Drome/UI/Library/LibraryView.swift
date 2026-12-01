@@ -656,34 +656,36 @@ struct LibraryView: View {
                 .onMove(perform: isReorderingPlaylists ? movePlaylist : nil)
             }
 
-            // Utility buttons — not playlist rows.
-            Section {
-                NavigationLink {
-                    outOfRotationContent
-                } label: {
-                    Label("Out of Rotation", systemImage: "lock.fill")
-                        .font(.body.weight(.semibold))
-                }
-                .listRowBackground(DromeTheme.background)
-
-                if !hiddenPlaylists.isEmpty {
+            // Utility buttons — also hidden while Mine/Shared is on.
+            if playlistOwnershipFilter == nil {
+                Section {
                     NavigationLink {
-                        HiddenPlaylistsView(
-                            playlists: hiddenPlaylists,
-                            onUnhide: { playlist in
-                                unhidePlaylist(playlist)
-                            }
-                        )
+                        outOfRotationContent
                     } label: {
-                        HStack {
-                            Label("Hidden Playlists", systemImage: "eye.slash")
-                                .font(.body.weight(.semibold))
-                            Spacer()
-                            Text("\(hiddenPlaylists.count)")
-                                .foregroundStyle(DromeTheme.muted)
-                        }
+                        Label("Out of Rotation", systemImage: "lock.fill")
+                            .font(.body.weight(.semibold))
                     }
                     .listRowBackground(DromeTheme.background)
+
+                    if !hiddenPlaylists.isEmpty {
+                        NavigationLink {
+                            HiddenPlaylistsView(
+                                playlists: hiddenPlaylists,
+                                onUnhide: { playlist in
+                                    unhidePlaylist(playlist)
+                                }
+                            )
+                        } label: {
+                            HStack {
+                                Label("Hidden Playlists", systemImage: "eye.slash")
+                                    .font(.body.weight(.semibold))
+                                Spacer()
+                                Text("\(hiddenPlaylists.count)")
+                                    .foregroundStyle(DromeTheme.muted)
+                            }
+                        }
+                        .listRowBackground(DromeTheme.background)
+                    }
                 }
             }
         }
