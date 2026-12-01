@@ -760,8 +760,10 @@ struct LibraryView: View {
                     .background(
                         selected ? DromeTheme.accent : Color.clear,
                         in: Capsule(style: .continuous))
+                    .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(.plain)
+                // List + `.plain` eats the first tap on these chips (same as Search).
+                .buttonStyle(.borderless)
                 .accessibilityLabel(chip.title)
                 .accessibilityHint(
                     selected
