@@ -116,16 +116,9 @@ Empty song list → treat as unsupported server → `nil` (no index).
 - Playlists still live here (Home, Watch, Siri, Library hydration)
 - Invalidate on pull-to-refresh library scan (`LibraryView.refreshLibrary`)
 
-### `LibraryMirrorSync` (boot light sync — **not** full corpus)
+### `LibraryMirrorSync` (Aura stamp/TTL full corpus — **ported**)
 
-```1:40:ios/Drome/Core/Services/LibraryMirrorSync.swift
-/// Background refresh of the local library mirror so browse/search stay offline-first
-/// ... Does not block Home launch.
-// append 40 newest albums (isComplete: false)
-// append nativeSongs(0..<200) when available
-```
-
-Scheduled from `AppSession.init` after **2.5 s** delay so Home list fetches aren’t starved (`AppEnvironment.swift:652–658`). Pattern twin: `PodcastFeedSync` (scene `.active`, no spinner).
+`ios/Drome/Core/Services/LibraryMirrorSync.swift` now mirrors Aura’s boot orchestration: `getScanStatus` stamp + 6 h TTL, skip above 150 k songs, parallel 500-wide pages (native songs preferred, `search3` + `songOffset` fallback), incremental SQLite writes, `library_corpus_meta` stamp. Still deferred **2.5 s** from `AppSession.init` so Home rails keep the connection budget; also kicked from scene `.active` (stamp no-op when fresh).
 
 ### `LibraryView` hydration
 

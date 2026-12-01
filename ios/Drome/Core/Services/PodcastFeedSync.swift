@@ -1,7 +1,8 @@
 import Foundation
 
 /// Quiet opportunistic refresh of subscribed podcast RSS feeds.
-/// Mirrors `LibraryMirrorSync`: single-flight, non-blocking, no UI spinner.
+/// Same pattern as `LibraryMirrorSync` (Aura-style corpus): single-flight,
+/// non-blocking, no UI spinner.
 @MainActor
 enum PodcastFeedSync {
     /// Skip work when every show was refreshed within this window.

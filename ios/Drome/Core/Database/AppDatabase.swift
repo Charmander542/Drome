@@ -317,6 +317,16 @@ final class AppDatabase: @unchecked Sendable {
         }
         // Documents raising play_history prune from 500 → 2000 (enforced in recordPlay).
         migrator.registerMigration("v8_play_history_retention") { _ in }
+        // Aura-style full-corpus stamp (`lastScan|count`) + rebuild timestamp.
+        migrator.registerMigration("v9_library_corpus_meta") { db in
+            try db.execute(sql: """
+                CREATE TABLE library_corpus_meta (
+                    server_key  TEXT PRIMARY KEY NOT NULL,
+                    scan_stamp  TEXT NOT NULL,
+                    rebuilt_at  REAL NOT NULL DEFAULT 0
+                );
+                """)
+        }
         return migrator
     }
 
@@ -1073,10 +1083,22 @@ final class AppDatabase: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM lyrics WHERE server_key = ?", arguments: [from])
             try db.execute(sql: "DELETE FROM artist_images WHERE server_key = ?", arguments: [from])
             try db.execute(sql: "DELETE FROM lyrics_index_state WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: """
+                UPDATE library_sync SET server_key = ?
+                WHERE server_key = ?
+                  AND kind NOT IN (SELECT kind FROM library_sync WHERE server_key = ?)
+                """, arguments: [to, from, to])
+            try db.execute(sql: """
+                UPDATE library_corpus_meta SET server_key = ?
+                WHERE server_key = ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM library_corpus_meta WHERE server_key = ?)
+                """, arguments: [to, from, to])
             try db.execute(sql: "DELETE FROM library_songs WHERE server_key = ?", arguments: [from])
             try db.execute(sql: "DELETE FROM library_albums WHERE server_key = ?", arguments: [from])
             try db.execute(sql: "DELETE FROM library_artists WHERE server_key = ?", arguments: [from])
-            try db.execute(sql: "DELETE FROM library_index_state WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM library_sync WHERE server_key = ?", arguments: [from])
+            try db.execute(sql: "DELETE FROM library_corpus_meta WHERE server_key = ?", arguments: [from])
         }
     }
 

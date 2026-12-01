@@ -174,6 +174,28 @@ struct LibraryIndex: Sendable {
         try database.clearLibrary(kind: .songs, serverKey: serverKey)
         try database.clearLibrary(kind: .albums, serverKey: serverKey)
         try database.clearLibrary(kind: .artists, serverKey: serverKey)
+        try database.clearLibraryCorpusMeta(serverKey: serverKey)
+    }
+
+    // MARK: - Corpus stamp (Aura lastScan|count)
+
+    func corpusMeta(serverKey: String) throws -> AppDatabase.LibraryCorpusMeta? {
+        try database.libraryCorpusMeta(serverKey: serverKey)
+    }
+
+    func setCorpusStamp(_ stamp: String, serverKey: String) throws {
+        try database.setLibraryCorpusMeta(scanStamp: stamp, serverKey: serverKey)
+    }
+
+    func clearCorpusStamp(serverKey: String) throws {
+        try database.clearLibraryCorpusMeta(serverKey: serverKey)
+    }
+
+    /// Songs + albums + artists all marked complete (Search / Library can trust local index).
+    func isCorpusReady(serverKey: String) throws -> Bool {
+        try isComplete(kind: .songs, serverKey: serverKey)
+            && isComplete(kind: .albums, serverKey: serverKey)
+            && isComplete(kind: .artists, serverKey: serverKey)
     }
 
     /// One-time import from the old JSON catalog so a filled cache isn't discarded.
@@ -426,6 +448,48 @@ extension AppDatabase {
             try db.execute(sql: """
                 DELETE FROM library_sync WHERE server_key = ? AND kind = ?
                 """, arguments: [serverKey, kind.rawValue])
+        }
+    }
+
+    // MARK: - Library corpus stamp (Aura-style)
+
+    struct LibraryCorpusMeta: Sendable {
+        var scanStamp: String
+        var rebuiltAt: TimeInterval
+    }
+
+    func libraryCorpusMeta(serverKey: String) throws -> LibraryCorpusMeta? {
+        try pool.read { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT scan_stamp, rebuilt_at FROM library_corpus_meta WHERE server_key = ?
+                """, arguments: [serverKey]) else { return nil }
+            return LibraryCorpusMeta(
+                scanStamp: row["scan_stamp"],
+                rebuiltAt: row["rebuilt_at"])
+        }
+    }
+
+    func setLibraryCorpusMeta(
+        scanStamp: String,
+        serverKey: String,
+        rebuiltAt: TimeInterval = Date().timeIntervalSince1970
+    ) throws {
+        try pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO library_corpus_meta (server_key, scan_stamp, rebuilt_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(server_key) DO UPDATE SET
+                    scan_stamp = excluded.scan_stamp,
+                    rebuilt_at = excluded.rebuilt_at
+                """, arguments: [serverKey, scanStamp, rebuiltAt])
+        }
+    }
+
+    func clearLibraryCorpusMeta(serverKey: String) throws {
+        try pool.write { db in
+            try db.execute(
+                sql: "DELETE FROM library_corpus_meta WHERE server_key = ?",
+                arguments: [serverKey])
         }
     }
 }

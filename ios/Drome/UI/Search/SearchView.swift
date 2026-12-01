@@ -1411,7 +1411,11 @@ struct SearchView: View {
                     hasCompletedSearch = true
                     return
                 }
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                // Aura shortens debounce once the on-device corpus is ready.
+                let corpusReady = LibraryMirrorSync.isReady(
+                    serverKey: session.account.serverKey, library: session.library)
+                let networkWait: UInt64 = corpusReady ? 120_000_000 : 200_000_000
+                try? await Task.sleep(nanoseconds: networkWait)
                 guard !Task.isCancelled else { return }
                 async let music: Void = runNetworkSearch(trimmed)
                 async let podcasts: Void = runLibraryPodcastSearch(trimmed)

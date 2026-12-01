@@ -249,13 +249,18 @@ final class SubsonicClient {
     // MARK: - Search
 
     func search(_ query: String, artistCount: Int = 8, albumCount: Int = 12,
-                songCount: Int = 30) async throws -> SearchResult3 {
-        try await request(Search3Payload.self, endpoint: "search3", parameters: [
+                songCount: Int = 30, songOffset: Int = 0) async throws -> SearchResult3 {
+        var params = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "artistCount", value: String(artistCount)),
             URLQueryItem(name: "albumCount", value: String(albumCount)),
             URLQueryItem(name: "songCount", value: String(songCount)),
-        ]).searchResult3
+        ]
+        if songOffset > 0 {
+            params.append(URLQueryItem(name: "songOffset", value: String(songOffset)))
+        }
+        return try await request(Search3Payload.self, endpoint: "search3",
+                                 parameters: params).searchResult3
     }
 
     // MARK: - Playlists

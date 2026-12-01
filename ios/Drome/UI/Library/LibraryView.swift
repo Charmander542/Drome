@@ -177,6 +177,14 @@ struct LibraryView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeLibraryIndexUpdated)) { note in
+            let key = note.userInfo?["serverKey"] as? String
+            guard key == nil || key == session.account.serverKey else { return }
+            Task {
+                session.invalidateArtistOwnershipCache()
+                await ensureActiveTabReady(forceNetwork: false)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { note in
             guard let id = note.userInfo?[PlaylistPresenter.playlistIDKey] as? String,
                   !id.isEmpty else { return }
@@ -2029,7 +2037,7 @@ struct LibraryView: View {
         let key = serverKey()
         let index = session.library
         try? await Task.detached {
-            try index.clearAll(serverKey: key)
+            try index.clearAll(serverKey: key) // includes corpus stamp
         }.value
         albumsFillTask?.cancel()
         artistsFillTask?.cancel()
@@ -2042,6 +2050,8 @@ struct LibraryView: View {
         songLetters = []
         playlists = []
         await load(forceNetwork: true)
+        // Stamp was cleared with the index; next boot/scene refresh adopts the
+        // tab-filled corpus or rebuilds if still incomplete.
         if filter == .genres || visitedFilters.contains(.genres) {
             NotificationCenter.default.post(name: .dromeReloadGenres, object: nil)
         }

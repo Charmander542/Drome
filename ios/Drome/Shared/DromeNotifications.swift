@@ -9,6 +9,8 @@ extension Notification.Name {
     static let dromeOpenPlaylist = Notification.Name("drome.openPlaylist")
     static let dromeReplayOnboarding = Notification.Name("drome.replayOnboarding")
     static let dromeReloadGenres = Notification.Name("drome.reloadGenres")
+    /// Boot / stamp corpus finished writing songs+albums+artists into SQLite.
+    static let dromeLibraryIndexUpdated = Notification.Name("drome.libraryIndexUpdated")
 }
 
 enum NowPlayingPresenter {

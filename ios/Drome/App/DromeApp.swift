@@ -25,6 +25,10 @@ struct DromeApp: App {
                         DromeDiagnostics.log("scene active")
                         DeepLink.consumePending(env: env)
                         PodcastFeedSync.refreshIfNeeded(manager: env.podcastManager)
+                        if let session = env.session {
+                            // Stamp no-op when corpus is fresh (Aura refreshIfNeeded).
+                            LibraryMirrorSync.refreshIfNeeded(session: session)
+                        }
                     case .inactive:
                         DromeDiagnostics.log("scene inactive")
                     case .background:

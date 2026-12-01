@@ -649,8 +649,8 @@ final class AppSession: ObservableObject, Identifiable {
         }
         lyricsIndexer.start()
 
-        // Offline-first library mirror — defer so Home's short list fetches
-        // aren't starved on a 6-connection non-VPN path.
+        // Aura-style full corpus (stamp/TTL) — defer so Home's short list
+        // fetches aren't starved on a 6-connection non-VPN path.
         let mirrorSession = self
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
