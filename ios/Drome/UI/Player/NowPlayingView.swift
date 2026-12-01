@@ -176,19 +176,23 @@ struct NowPlayingView: View {
                 }
             }
             .sheet(isPresented: $showMoreSheet) {
-                if let song = player.current?.song {
-                    NowPlayingMoreSheet(song: song, isPresented: $showMoreSheet) {
-                        showAddToPlaylist = true
-                    }
-                    .dromeSession(session)
-                    .presentationDetents(
-                        Self.expandableSheetDetents(for: moreDetent),
-                        selection: $moreDetent)
-                    .presentationDragIndicator(.visible)
-                    .onAppear {
-                        moreDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+                // Modifiers sit on the Group, not inside `if let`, so the
+                // detent applies when the sheet is created. Accessibility
+                // sizes offer only .large — the same detent Queue uses.
+                Group {
+                    if let song = player.current?.song {
+                        NowPlayingMoreSheet(song: song, isPresented: $showMoreSheet) {
+                            showAddToPlaylist = true
+                        }
+                        .dromeSession(session)
                     }
                 }
+                .presentationDetents(
+                    dynamicTypeSize.isAccessibilitySize
+                        ? [.large]
+                        : Self.expandableSheetDetents(for: moreDetent),
+                    selection: $moreDetent)
+                .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showConnect) {
                 AudioOutputSheet()
@@ -251,6 +255,12 @@ struct NowPlayingView: View {
     private static func finiteSize(_ value: CGFloat) -> CGFloat {
         guard value.isFinite, value > 0 else { return 0 }
         return value
+    }
+
+    /// Queue and More both open at large when Dynamic Type is an accessibility size.
+    private func presentMoreSheet() {
+        moreDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+        showMoreSheet = true
     }
 
     /// Medium opens half-height; after the user expands to large, only large
@@ -991,7 +1001,7 @@ struct NowPlayingView: View {
                         nowPlayingDownloadButton(for: song, height: 44)
                     }
                     Button {
-                        showMoreSheet = true
+                        presentMoreSheet()
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.title3.weight(.bold))
@@ -1105,7 +1115,7 @@ struct NowPlayingView: View {
                         nowPlayingDownloadButton(for: song, height: titleLineHeight)
                     }
                     Button {
-                        showMoreSheet = true
+                        presentMoreSheet()
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.title3.weight(.bold))

@@ -296,7 +296,13 @@ private struct ConfirmReplaceUserQueueModifier: ViewModifier {
     var onCancel: (() -> Void)?
 
     private var message: String {
-        queueCount == 1
+        if dynamicTypeSize.isAccessibilitySize {
+            // The long sentence clips its last word ("now?") in the AX5 alert.
+            return queueCount == 1
+                ? "Clear the queued song, or keep it?"
+                : "Clear \(queueCount) queued songs, or keep them?"
+        }
+        return queueCount == 1
             ? "You have 1 song queued. Clear it, or keep it and play this song now?"
             : "You have \(queueCount) songs queued. Clear them, or keep them and play this song now?"
     }
@@ -351,8 +357,8 @@ private struct ConfirmReplaceUserQueueModifier: ViewModifier {
     }
 }
 
-/// Scrollable replace-queue prompt. The message is in a ScrollView; the
-/// buttons sit in a bottom inset so AX5 type cannot draw the copy behind them.
+/// Scrollable replace-queue prompt. The message has no line limit and no fixed
+/// height; the buttons follow it in the scroll so they cannot cover the copy.
 private struct ReplaceQueuePrompt: View {
     var message: String
     var onClear: () -> Void
@@ -362,27 +368,23 @@ private struct ReplaceQueuePrompt: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(message)
-                    .font(.body)
-                    .foregroundStyle(Color.white)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(20)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 12) {
-                    promptButton("Clear Queue & Play", fill: DromeTheme.accent, action: onClear)
-                    promptButton("Keep Queue & Play", fill: DromeTheme.elevated2, action: onKeep)
-                    Button("Cancel", role: .cancel, action: onCancel)
-                        .font(.headline)
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(message)
+                        .font(.body)
                         .foregroundStyle(Color.white)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 12) {
+                        promptButton("Clear Queue & Play", fill: DromeTheme.accent, action: onClear)
+                        promptButton("Keep Queue & Play", fill: DromeTheme.elevated2, action: onKeep)
+                        Button("Cancel", role: .cancel, action: onCancel)
+                            .font(.headline)
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 16)
-                .background(DromeTheme.elevated)
+                .padding(20)
             }
             .navigationTitle("Replace queue?")
             #if os(iOS)

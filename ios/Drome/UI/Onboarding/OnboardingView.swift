@@ -150,15 +150,12 @@ struct OnboardingView: View {
                     .gesture(tourDragGesture)
                     .accessibilityIdentifier("drome.onboarding.screen")
             }
-            .safeAreaInset(edge: .bottom, spacing: accessibilityLayout ? 12 : 0) {
-                bottomChrome
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.height
-                    } action: { height in
-                        if abs(height - bottomChromeHeight) > 1 {
-                            bottomChromeHeight = height
-                        }
-                    }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Accessibility pages own their inset so the text scroll is
+                // the view that stops above the dots and Continue.
+                if !accessibilityLayout {
+                    bottomChrome
+                }
             }
         }
         .background {
@@ -255,7 +252,87 @@ struct OnboardingView: View {
 
     // MARK: - Unified page chrome (mock → title → caption)
 
+    @ViewBuilder
     private var pageChrome: some View {
+        if accessibilityLayout {
+            accessibilityPageChrome
+        } else {
+            regularPageChrome
+        }
+    }
+
+    /// Accessibility sizes: the phone mock stays put and only the title,
+    /// caption, and accent chooser scroll. Dots and Continue are a bottom
+    /// inset on this column, so the text viewport ends above them.
+    ///
+    /// AX5 check (shortest phone, ~667pt): skip ~56, mock capped at 150,
+    /// Continue + dots measure well over 160. The text ScrollView gets the
+    /// leftover height. Its content is padded by that measured chrome height,
+    /// so the last line can scroll clear of the controls even when the inset
+    /// and the scroll overlap.
+    private var accessibilityPageChrome: some View {
+        let mockCap: CGFloat = dynamicTypeSize >= .accessibility5
+            ? 150
+            : OnboardingTourChrome.mockMaxHeightAX
+        let textBottomInset: CGFloat = dynamicTypeSize >= .accessibility5
+            ? bottomChromeHeight
+            : 20
+
+        VStack(spacing: 0) {
+            if page == 0 {
+                Text("DROME")
+                    .font(DromeTheme.brandFont)
+                    .foregroundStyle(liveAccent)
+                    .tracking(1.6)
+                    .padding(.bottom, 6)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityHidden(true)
+            }
+
+            phonePreview(for: page)
+                .frame(maxWidth: OnboardingTourChrome.mockMaxWidthAX)
+                .frame(maxHeight: mockCap)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, OnboardingTourChrome.mockHorizontalPadding)
+                .padding(.bottom, OnboardingTourChrome.mockBottomSpacingAX)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(pageAccessibilityLabel)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    titleBlock
+                        .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
+                        .padding(.bottom, OnboardingTourChrome.titleBottomSpacingAX)
+
+                    captionBlock
+                        .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
+
+                    if page == accentPageIndex {
+                        OnboardingAccentChooser(reduceMotion: reduceMotion)
+                            .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
+                            .padding(.top, 10)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .top)
+                .padding(.top, 8)
+                .padding(.bottom, textBottomInset)
+            }
+            .scrollIndicators(.visible)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 8) {
+            bottomChrome
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { height in
+                    if abs(height - bottomChromeHeight) > 1 {
+                        bottomChromeHeight = height
+                    }
+                }
+        }
+    }
+
+    private var regularPageChrome: some View {
         GeometryReader { geo in
             let hardCap: CGFloat = {
                 if accessibilityLayout { return OnboardingTourChrome.mockMaxHeightAX }
