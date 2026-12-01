@@ -641,14 +641,20 @@ final class AppSession: ObservableObject, Identifiable {
         Task {
             await ServerReachability.probeAndSelect(client: client, account: account)
             await rotation.refresh()
+            // Starred auto-download competes with Home rails on a slow path —
+            // wait until Home has had a chance to paint from cache + refresh.
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
             await AutoDownloadRules.syncStarredIfNeeded(client: client, downloads: downloads)
         }
         lyricsIndexer.start()
 
-        // Offline-first: quietly refresh local SQLite mirror after first paint.
+        // Offline-first library mirror — defer so Home's short list fetches
+        // aren't starved on a 6-connection non-VPN path.
         let mirrorSession = self
         Task { @MainActor in
-            await Task.yield()
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
             LibraryMirrorSync.refreshIfNeeded(session: mirrorSession)
         }
 

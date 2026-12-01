@@ -525,7 +525,8 @@ struct DromeWishlistClient {
 
     func dailyMixes(timeZone: TimeZone = .current,
                     excludeSongIDs: [String] = [],
-                    recencyHours: Double = 72
+                    recencyHours: Double = 72,
+                    timeout: TimeInterval = 12
     ) async throws -> DailyMixResponse {
         var query = [
             URLQueryItem(name: "tz", value: timeZone.identifier),
@@ -539,7 +540,8 @@ struct DromeWishlistClient {
             DailyMixResponse.self,
             path: "/mixes/daily",
             method: "GET",
-            extraQuery: query
+            extraQuery: query,
+            timeout: timeout
         )
     }
 

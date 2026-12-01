@@ -200,39 +200,63 @@ struct HomeView: View {
     }
 
     private func loadAll() async {
-        // Run mixes on this MainActor task (not only via `async let`) so the
-        // first failure always lands in `mixesError` before the rail paints
-        // its generic empty fallback.
+        // Home rails + mixes in parallel. Each paints from disk first so a
+        // slow non-VPN library/companion path doesn't leave placeholders up.
         async let home: Void = loadHome()
-        await loadMixes()
+        async let mixes: Void = loadMixes()
         await home
+        await mixes
     }
 
     private func loadHome() async {
-        isLoading = true
         error = nil
-        defer { isLoading = false }
         let userKey = session.account.userKey
+        let serverKey = session.account.serverKey
         let db = AppEnvironment.shared.database
 
-        // Paint Continue from disk first so the rail doesn’t wait on network.
+        // Paint Continue + cached playlists/newest before any network wait.
         let recent = await Task.detached(priority: .utility) {
             (try? db.recentPlayEntries(userKey: userKey, limit: 40)) ?? []
         }.value
         recentEntries = recent
 
+        if let cachedLists = LibraryListCatalog.playlists(serverKey: serverKey),
+           !cachedLists.isEmpty {
+            let visible = cachedLists.filter {
+                !PlaylistOrderStore.isHidden($0.id, userKey: userKey)
+            }
+            homePlaylists = Self.rankedHomePlaylists(visible, recent: recent)
+        }
+        if let cachedNewest = HomeRailCache.newest(serverKey: serverKey),
+           !cachedNewest.isEmpty {
+            newest = cachedNewest
+        }
+
+        let paintedFromCache = !homePlaylists.isEmpty || !newest.isEmpty || !recent.isEmpty
+        isLoading = !paintedFromCache
+        defer { isLoading = false }
+
         do {
-            async let n = session.client.albumList(type: .newest, size: 20)
-            async let p = session.client.playlists()
+            // Short timeouts — session defaults are 180s for streaming and would
+            // leave Home hung forever on a wedged host.
+            async let n = session.client.albumList(type: .newest, size: 20, timeout: 12)
+            async let p = session.client.playlists(timeout: 12)
             let (neu, lists) = try await (n, p)
             newest = neu
+            HomeRailCache.storeNewest(neu, serverKey: serverKey)
+            LibraryListCatalog.storePlaylists(lists, serverKey: serverKey)
             let visible = lists.filter {
                 !PlaylistOrderStore.isHidden($0.id, userKey: userKey)
             }
             homePlaylists = Self.rankedHomePlaylists(visible, recent: recent)
             warmHomeCovers(recent: recent, albums: neu, playlists: homePlaylists)
+        } catch is CancellationError {
+            return
         } catch {
-            self.error = error.localizedDescription
+            // Keep cached rails; only surface an error when nothing painted.
+            if newest.isEmpty && homePlaylists.isEmpty && recentEntries.isEmpty {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -243,17 +267,36 @@ struct HomeView: View {
             mixesError = nil
             return
         }
-        if dailyMixes.isEmpty { mixesLoading = true }
+        let userKey = session.account.userKey
+
+        // Instant paint from yesterday's / today's last successful fetch.
+        if dailyMixes.isEmpty,
+           let cached = HomeRailCache.mixes(userKey: userKey),
+           !cached.mixes.isEmpty {
+            let cleaned = Self.withoutOutOfRotation(
+                cached.mixes, excluded: session.rotation.excludedIDs)
+            dailyMixes = cleaned
+            dailyMixesDate = cached.date
+            mixesLoading = false
+            mixesError = nil
+        } else if dailyMixes.isEmpty {
+            mixesLoading = true
+        }
         defer { mixesLoading = false }
+
+        // OOR refresh is already kicked from session startup — don't block the
+        // companion mixes GET on another getPlaylists round-trip.
         if session.rotation.songIDs.isEmpty {
-            await session.rotation.refresh()
+            Task { await session.rotation.refresh() }
         }
         // OOR only for display fetch — play history applies on the next day's
         // build, not by shrinking today's cached mixes after each listen.
         let exclude = Array(session.rotation.excludedIDs)
         do {
             let response = try await client.dailyMixes(
-                excludeSongIDs: exclude, recencyHours: PlaybackPreferences.autoplayRecencyHours
+                excludeSongIDs: exclude,
+                recencyHours: PlaybackPreferences.autoplayRecencyHours,
+                timeout: 12
             )
             guard !response.mixes.isEmpty else {
                 if dailyMixes.isEmpty {
@@ -273,15 +316,14 @@ struct HomeView: View {
             dailyMixes = cleaned
             dailyMixesDate = response.date
             mixesError = nil
+            HomeRailCache.storeMixes(cleaned, date: response.date, userKey: userKey)
             let mixCovers = cleaned.flatMap { $0.coverArtIds.prefix(4) }
             let mixURLs = mixCovers.compactMap { session.artworkURL(id: $0, size: 300) }
             ImageLoader.shared.prefetch(mixURLs, limit: 24, priority: .userInitiated)
         } catch is CancellationError {
             return
         } catch {
-            // Always record the failure on an empty rail — including the first
-            // `.task` load, not only Retry — so DailyMixRail doesn't fall back
-            // to the generic "Couldn't load" copy.
+            // Keep cached mixes; only error when the rail is still empty.
             guard dailyMixes.isEmpty else { return }
             dailyMixes = []
             dailyMixesDate = nil

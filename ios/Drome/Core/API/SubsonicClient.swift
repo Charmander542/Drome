@@ -196,7 +196,8 @@ final class SubsonicClient {
     }
 
     func albumList(type: AlbumListType, size: Int = 40, offset: Int = 0,
-                   genre: String? = nil) async throws -> [Album] {
+                   genre: String? = nil,
+                   timeout: TimeInterval? = nil) async throws -> [Album] {
         var params = [
             URLQueryItem(name: "type", value: type.rawValue),
             URLQueryItem(name: "size", value: String(size)),
@@ -206,7 +207,7 @@ final class SubsonicClient {
             params.append(URLQueryItem(name: "genre", value: genre))
         }
         return try await request(AlbumList2Payload.self, endpoint: "getAlbumList2",
-                                 parameters: params).albumList2.album ?? []
+                                 parameters: params, timeout: timeout).albumList2.album ?? []
     }
 
     func genres() async throws -> [Genre] {
@@ -259,8 +260,9 @@ final class SubsonicClient {
 
     // MARK: - Playlists
 
-    func playlists() async throws -> [Playlist] {
-        try await request(PlaylistsPayload.self, endpoint: "getPlaylists").playlists.playlist ?? []
+    func playlists(timeout: TimeInterval? = nil) async throws -> [Playlist] {
+        try await request(PlaylistsPayload.self, endpoint: "getPlaylists",
+                          timeout: timeout).playlists.playlist ?? []
     }
 
     func playlist(id: String) async throws -> PlaylistWithSongs {
