@@ -30,6 +30,9 @@ enum RatedCollection: String, CaseIterable, Identifiable {
         case .topAlbums: return DromeTheme.accent
         }
     }
+
+    /// Modes offered by the Top Rated playlist switcher.
+    static var songModes: [RatedCollection] { [.fourPlus, .fiveStars] }
 }
 
 struct RatedLibraryView: View {
@@ -67,12 +70,11 @@ struct RatedLibraryView: View {
                             }
                         }
                     }
-                    .listRowBackground(DromeTheme.elevated)
+                    .listRowBackground(DromeTheme.background)
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(DromeTheme.Space.section)
+        .listStyle(.plain)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
@@ -81,16 +83,25 @@ struct RatedLibraryView: View {
 
 struct RatedCollectionDetailView: View {
     let collection: RatedCollection
+    /// When true, show a 4★ / 5★ switcher (Top Rated playlist entry).
+    var allowsModeSwitch: Bool = false
 
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var ratings: RatingsStore
 
+    @State private var activeCollection: RatedCollection
     @State private var songs: [Song] = []
     @State private var albums: [Album] = []
     @State private var isLoading = true
     @State private var error: String?
     @State private var isRefreshing = false
+
+    init(collection: RatedCollection, allowsModeSwitch: Bool = false) {
+        self.collection = collection
+        self.allowsModeSwitch = allowsModeSwitch
+        _activeCollection = State(initialValue: collection)
+    }
 
     var body: some View {
         Group {
@@ -98,20 +109,21 @@ struct RatedCollectionDetailView: View {
                 LoadingStateView()
             } else if let error, songs.isEmpty && albums.isEmpty {
                 ErrorStateView(message: error) { Task { await load(forceDiscover: true) } }
-            } else if collection == .topAlbums {
+            } else if activeCollection == .topAlbums {
                 albumsContent
             } else {
                 songsContent
             }
         }
-        .navigationTitle(collection.rawValue)
+        .navigationTitle(allowsModeSwitch ? "Top Rated" : activeCollection.rawValue)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !songs.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        player.play(songs, startAt: 0,
-                                    context: PlaybackContext(label: collection.rawValue, kind: .mix))
+                        player.play(
+                            songs, startAt: 0,
+                            context: PlaybackContext(label: activeCollection.rawValue, kind: .mix))
                     } label: {
                         Image(systemName: "play.fill")
                     }
@@ -124,28 +136,75 @@ struct RatedCollectionDetailView: View {
         .onChange(of: ratings.revision) { _, _ in
             applyLocalCache()
         }
+        .onChange(of: activeCollection) { _, _ in
+            applyLocalCache()
+            Task { await load(forceDiscover: false) }
+        }
         .refreshable { await load(forceDiscover: true) }
     }
 
     private var songsContent: some View {
         Group {
-            if songs.isEmpty {
+            if songs.isEmpty && !isLoading {
                 EmptyStateView(
                     title: "Nothing here yet",
-                    systemImage: collection.systemImage,
+                    systemImage: activeCollection.systemImage,
                     message: emptyMessage
                 )
             } else {
                 List {
-                    ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
-                        SongRow(song: song, showAlbum: true) {
-                            player.play(songs, startAt: index,
-                                        context: PlaybackContext(label: collection.rawValue, kind: .mix))
+                    Section {
+                        ratedHeader
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(DromeTheme.DetailInsets.header)
+                            .dromeHideListSeparators()
+
+                        if allowsModeSwitch {
+                            modeSwitcher
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(DromeTheme.DetailInsets.actions)
+                                .dromeHideListSeparators()
                         }
-                        .listRowBackground(DromeTheme.background)
+
+                        LibraryPlayShuffleRow(
+                            canPlay: !songs.isEmpty,
+                            usesCapsule: true,
+                            onPlay: {
+                                player.play(
+                                    songs, startAt: 0,
+                                    context: PlaybackContext(
+                                        label: activeCollection.rawValue, kind: .mix))
+                            },
+                            onShuffle: {
+                                player.playShuffled(
+                                    songs,
+                                    context: PlaybackContext(
+                                        label: activeCollection.rawValue, kind: .mix))
+                            }
+                        )
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.actions)
+                        .dromeHideListSeparators()
                     }
+                    .listSectionSeparator(.hidden)
+
+                    Section {
+                        ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                            SongRow(song: song, showAlbum: true) {
+                                player.play(
+                                    songs, startAt: index,
+                                    context: PlaybackContext(
+                                        label: activeCollection.rawValue, kind: .mix))
+                            }
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(DromeTheme.DetailInsets.songRow)
+                            .dromeHideListSeparators()
+                        }
+                    }
+                    .listSectionSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .listSectionSpacing(0)
                 .scrollContentBackground(.hidden)
                 .overlay(alignment: .top) {
                     if isRefreshing {
@@ -155,6 +214,66 @@ struct RatedCollectionDetailView: View {
                 }
             }
         }
+    }
+
+    private var ratedHeader: some View {
+        VStack(spacing: DromeTheme.Space.rail) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.95, green: 0.62, blue: 0.12),
+                                Color(red: 0.72, green: 0.28, blue: 0.08),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                Image(systemName: activeCollection.systemImage)
+                    .font(.system(size: 64, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+            }
+            .frame(width: 180, height: 180)
+            .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+
+            Text(activeCollection.rawValue)
+                .font(.title2.bold())
+                .foregroundStyle(.white)
+            Text(Playlist.metaLabel(
+                songCount: songs.count,
+                duration: songs.compactMap(\.duration).reduce(0, +)))
+                .font(.subheadline)
+                .foregroundStyle(DromeTheme.muted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 12)
+    }
+
+    private var modeSwitcher: some View {
+        HStack(spacing: 0) {
+            ForEach(RatedCollection.songModes) { mode in
+                let selected = activeCollection == mode
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        activeCollection = mode
+                    }
+                } label: {
+                    Text(mode == .fiveStars ? "5★" : "4★ & Up")
+                        .font(.subheadline.weight(selected ? .bold : .semibold))
+                        .foregroundStyle(selected ? Color.black : Color.white.opacity(0.78))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            selected ? Color.yellow : Color.clear,
+                            in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.rawValue)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(DromeTheme.elevated2, in: Capsule(style: .continuous))
     }
 
     private var albumsContent: some View {
@@ -179,7 +298,7 @@ struct RatedCollectionDetailView: View {
     }
 
     private var emptyMessage: String {
-        switch collection {
+        switch activeCollection {
         case .fiveStars: return "Give tracks five stars on the Now Playing screen."
         case .fourPlus: return "Rate tracks 4 or 5 stars to fill this list."
         case .topAlbums: return "Rate the album itself (not just its tracks) to see it here."
@@ -189,7 +308,7 @@ struct RatedCollectionDetailView: View {
     private func load(forceDiscover: Bool) async {
         error = nil
 
-        if collection == .topAlbums {
+        if activeCollection == .topAlbums {
             isLoading = albums.isEmpty
             defer { isLoading = false }
             do {
@@ -224,7 +343,7 @@ struct RatedCollectionDetailView: View {
     }
 
     private func applyLocalCache() {
-        switch collection {
+        switch activeCollection {
         case .fiveStars:
             songs = ratings.cachedSongs(minRating: 5)
             albums = []

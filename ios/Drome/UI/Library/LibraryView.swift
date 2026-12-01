@@ -105,13 +105,15 @@ struct LibraryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    RatedCollectionDetailView(collection: .fourPlus)
-                } label: {
-                    Image(systemName: "star")
+                if session.wishlist != nil {
+                    NavigationLink {
+                        WishlistView()
+                    } label: {
+                        Image(systemName: "bookmark")
+                    }
+                    .accessibilityLabel("Wishlist")
+                    .accessibilityIdentifier("drome.library.wishlist")
                 }
-                .accessibilityLabel("4 Stars & Up")
-                .accessibilityIdentifier("drome.library.top-rated")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let searchTarget = librarySearchTarget {
@@ -284,36 +286,55 @@ struct LibraryView: View {
     }
 
     private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(LibraryFilter.topBarCases) { item in
-                    let selected = filter == item
-                    Button {
-                        filter = item
-                    } label: {
-                        Text(item.shortTitle)
-                            .font(.subheadline.weight(selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? Color.black : Color.white.opacity(0.82))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 16 : 14)
-                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 10 : 8)
-                            .background(
-                                selected ? DromeTheme.accent : DromeTheme.elevated2,
-                                in: Capsule(style: .continuous))
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(LibraryFilter.topBarCases) { item in
+                            filterChip(item, expands: false)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.rawValue)
-                    .accessibilityIdentifier(item.accessibilityIdentifier)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .padding(.horizontal, DromeTheme.Space.screen)
+                    .padding(.vertical, 10)
                 }
+                .frame(height: max(filterBarHeightScaled + 20, 56))
+            } else {
+                // Equal-width capsules so all five tabs sit across one row.
+                HStack(spacing: 6) {
+                    ForEach(LibraryFilter.topBarCases) { item in
+                        filterChip(item, expands: true)
+                    }
+                }
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.vertical, 10)
+                .frame(height: 48)
             }
-            .padding(.horizontal, DromeTheme.Space.screen)
-            .padding(.vertical, 10)
         }
-        .frame(height: max(filterBarHeightScaled + 20, dynamicTypeSize.isAccessibilitySize ? 56 : 48))
         .background(DromeTheme.background)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: filter)
+    }
+
+    private func filterChip(_ item: LibraryFilter, expands: Bool) -> some View {
+        let selected = filter == item
+        return Button {
+            filter = item
+        } label: {
+            Text(item.shortTitle)
+                .font(.caption.weight(selected ? .bold : .semibold))
+                .foregroundStyle(selected ? Color.black : Color.white.opacity(0.78))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .padding(.horizontal, expands ? 4 : 14)
+                .padding(.vertical, 8)
+                .frame(maxWidth: expands ? .infinity : nil)
+                .background(
+                    selected ? DromeTheme.accent : DromeTheme.elevated2,
+                    in: Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.rawValue)
+        .accessibilityIdentifier(item.accessibilityIdentifier)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -428,67 +449,37 @@ struct LibraryView: View {
 
     private var playlistsList: some View {
         List {
+            // Auto shelves — look like playlists, sit above your own lists.
             Section {
                 NavigationLink {
                     DownloadsView()
                 } label: {
-                    HStack {
-                        Label("Downloaded", systemImage: "arrow.down.circle.fill")
-                            .font(.body.weight(.semibold))
-                        Spacer()
-                        if downloads.downloadedCount > 0 {
-                            Text("\(downloads.downloadedCount)")
-                                .foregroundStyle(DromeTheme.muted)
-                        }
-                    }
+                    libraryShelfPlaylistRow(
+                        title: "Downloaded",
+                        subtitle: downloads.downloadedCount > 0
+                            ? Playlist.songCountLabel(downloads.downloadedCount)
+                            : "Offline copies",
+                        systemImage: "arrow.down.circle.fill",
+                        colors: [
+                            Color(red: 0.18, green: 0.55, blue: 0.92),
+                            Color(red: 0.08, green: 0.22, blue: 0.48),
+                        ])
                 }
-                .listRowBackground(DromeTheme.elevated)
-
-                if session.wishlist != nil {
-                    NavigationLink {
-                        WishlistView()
-                    } label: {
-                        Label("Wishlist", systemImage: "heart.fill")
-                            .font(.body.weight(.semibold))
-                    }
-                    .listRowBackground(DromeTheme.elevated)
-                }
+                .listRowBackground(DromeTheme.background)
 
                 NavigationLink {
-                    RatedLibraryView()
+                    RatedCollectionDetailView(collection: .fourPlus, allowsModeSwitch: true)
                 } label: {
-                    Label("Top Rated", systemImage: "star.fill")
-                        .font(.body.weight(.semibold))
+                    libraryShelfPlaylistRow(
+                        title: "Top Rated",
+                        subtitle: "4★ & 5★ tracks",
+                        systemImage: "star.fill",
+                        colors: [
+                            Color(red: 0.95, green: 0.62, blue: 0.12),
+                            Color(red: 0.72, green: 0.28, blue: 0.08),
+                        ])
                 }
-                .listRowBackground(DromeTheme.elevated)
-
-                NavigationLink {
-                    outOfRotationContent
-                } label: {
-                    Label("Out of Rotation", systemImage: "lock.fill")
-                        .font(.body.weight(.semibold))
-                }
-                .listRowBackground(DromeTheme.elevated)
-
-                if !hiddenPlaylists.isEmpty {
-                    NavigationLink {
-                        HiddenPlaylistsView(
-                            playlists: hiddenPlaylists,
-                            onUnhide: { playlist in
-                                unhidePlaylist(playlist)
-                            }
-                        )
-                    } label: {
-                        HStack {
-                            Label("Hidden Playlists", systemImage: "eye.slash")
-                                .font(.body.weight(.semibold))
-                            Spacer()
-                            Text("\(hiddenPlaylists.count)")
-                                .foregroundStyle(DromeTheme.muted)
-                        }
-                    }
-                    .listRowBackground(DromeTheme.elevated)
-                }
+                .listRowBackground(DromeTheme.background)
             }
 
             Section {
@@ -519,7 +510,7 @@ struct LibraryView: View {
                             }
                         }
                     }
-                    .listRowBackground(DromeTheme.elevated)
+                    .listRowBackground(DromeTheme.background)
                     .simultaneousGesture(
                         LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                             guard !rotation.isSystemPlaylist(playlist) else { return }
@@ -586,15 +577,82 @@ struct LibraryView: View {
                 }
                 .onMove(perform: isReorderingPlaylists ? movePlaylist : nil)
             }
+
+            // Utility buttons — not playlist rows.
+            Section {
+                NavigationLink {
+                    outOfRotationContent
+                } label: {
+                    Label("Out of Rotation", systemImage: "lock.fill")
+                        .font(.body.weight(.semibold))
+                }
+                .listRowBackground(DromeTheme.background)
+
+                if !hiddenPlaylists.isEmpty {
+                    NavigationLink {
+                        HiddenPlaylistsView(
+                            playlists: hiddenPlaylists,
+                            onUnhide: { playlist in
+                                unhidePlaylist(playlist)
+                            }
+                        )
+                    } label: {
+                        HStack {
+                            Label("Hidden Playlists", systemImage: "eye.slash")
+                                .font(.body.weight(.semibold))
+                            Spacer()
+                            Text("\(hiddenPlaylists.count)")
+                                .foregroundStyle(DromeTheme.muted)
+                        }
+                    }
+                    .listRowBackground(DromeTheme.background)
+                }
+            }
         }
         .environment(
             \.editMode,
             Binding<EditMode>.constant(isReorderingPlaylists ? .active : .inactive))
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(DromeTheme.Space.section)
+        .listStyle(.plain)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
+    }
+
+    /// Auto shelf row — same footprint as a playlist, with a gradient symbol plate.
+    private func libraryShelfPlaylistRow(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        colors: [Color]
+    ) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: colors,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                Image(systemName: systemImage)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
+            }
+            .frame(width: 56, height: 56)
+            .overlay {
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(DromeTheme.rowTitle)
+                    .foregroundStyle(.white)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(DromeTheme.muted)
+            }
+        }
     }
 
     private var albumsList: some View {
@@ -2231,10 +2289,9 @@ struct GenreBrowserView: View {
                             }
                         }
                     }
-                    .listRowBackground(DromeTheme.elevated)
+                    .listRowBackground(DromeTheme.background)
                 }
-                .listStyle(.insetGrouped)
-                .listSectionSpacing(DromeTheme.Space.section)
+                .listStyle(.plain)
                 .scrollIndicators(.hidden)
                 .scrollContentBackground(.hidden)
                 .background(DromeTheme.background)
