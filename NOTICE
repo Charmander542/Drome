@@ -52,7 +52,7 @@ Adapted files include (non-exhaustive):
   - ios/Drome/UI/Auth/LoginView.swift
     (drifting aurora wash + frosted field chrome from Aura OnboardingView)
   - ios/Drome/UI/Onboarding/OnboardingView.swift
-    (page-shifting aurora wash + spring page dots from Aura OnboardingView;
+    (accent-only aurora wash + spring page dots from Aura OnboardingView;
      phone-mock teaching pages are Drome’s)
 
 Aura remains a separate project; Drome is not affiliated with Aura.
