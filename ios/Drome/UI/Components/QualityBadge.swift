@@ -30,13 +30,23 @@ struct QualityBadge: View {
     let kind: Kind
     var compact: Bool = false
 
+    /// 8/9pt at the default size; grows with Dynamic Type instead of staying a speck at AX5.
+    @ScaledMetric(relativeTo: .caption2) private var compactSize: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption2) private var regularSize: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var compactPadH: CGFloat = 5
+    @ScaledMetric(relativeTo: .caption2) private var regularPadH: CGFloat = 7
+    @ScaledMetric(relativeTo: .caption2) private var compactPadV: CGFloat = 2
+    @ScaledMetric(relativeTo: .caption2) private var regularPadV: CGFloat = 3
+
     var body: some View {
         Text(kind.label)
-            .font(.system(size: compact ? 8 : 9, weight: .bold, design: .default))
+            .font(.system(size: compact ? compactSize : regularSize, weight: .bold, design: .default))
             .tracking(0.6)
             .foregroundStyle(kind.tint)
-            .padding(.horizontal, compact ? 5 : 7)
-            .padding(.vertical, compact ? 2 : 3)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, compact ? compactPadH : regularPadH)
+            .padding(.vertical, compact ? compactPadV : regularPadV)
             .background(kind.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .accessibilityLabel(kind.label)
     }

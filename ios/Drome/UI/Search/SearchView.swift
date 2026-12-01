@@ -376,7 +376,8 @@ struct SearchView: View {
         return VStack(alignment: .leading, spacing: 8) {
             sourcePicker
             resultFilterChips
-                .frame(height: 40)
+                .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(40))
+                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? CGFloat(44) : nil)
                 .opacity(showChips ? 1 : 0)
                 .allowsHitTesting(showChips)
                 .accessibilityHidden(!showChips)
@@ -390,14 +391,58 @@ struct SearchView: View {
     }
 
     private var sourcePicker: some View {
-        Picker("Source", selection: $source) {
-            ForEach(Source.available(hasCompanion: hasCompanion), id: \.self) { s in
-                Text(s.rawValue).tag(s)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                accessibilitySourcePicker
+            } else {
+                Picker("Source", selection: $source) {
+                    ForEach(Source.available(hasCompanion: hasCompanion), id: \.self) { s in
+                        Text(s.rawValue).tag(s)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
         }
-        .pickerStyle(.segmented)
         .onAppear { clampSourceToCompanion() }
         .onChange(of: hasCompanion) { _, _ in clampSourceToCompanion() }
+    }
+
+    /// Segmented controls stay near the default size. Accessibility sizes use
+    /// body text that can scroll when Library / Spotify / Podcasts no longer fit.
+    private var accessibilitySourcePicker: some View {
+        let sources = Source.available(hasCompanion: hasCompanion)
+        return ViewThatFits(in: .horizontal) {
+            sourceSegmentRow(sources)
+            ScrollView(.horizontal, showsIndicators: false) {
+                sourceSegmentRow(sources)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Source")
+    }
+
+    private func sourceSegmentRow(_ sources: [Source]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(sources, id: \.self) { item in
+                let selected = source == item
+                Button {
+                    source = item
+                } label: {
+                    Text(item.rawValue)
+                        .font(.body.weight(selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            selected ? DromeTheme.accent : DromeTheme.elevated2,
+                            in: Capsule())
+                        .foregroundStyle(selected ? Color.black : Color.white.opacity(0.92))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
     }
 
     private func clampSourceToCompanion() {

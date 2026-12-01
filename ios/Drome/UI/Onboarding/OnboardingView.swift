@@ -95,20 +95,24 @@ struct OnboardingView: View {
 
     private var skipHeader: some View {
         HStack {
-            Spacer()
+            Spacer(minLength: 16)
             Button("Skip") { finish() }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.88))
-                .padding(.horizontal, 12)
-                .frame(minWidth: 44, minHeight: 44)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 4)
+                .frame(minHeight: 44)
+                .fixedSize(horizontal: true, vertical: false)
                 .contentShape(Rectangle())
                 // Survives parent screen ID — tests look up this button directly.
                 .accessibilityIdentifier("drome.onboarding.skip")
                 .accessibilityLabel("Skip onboarding")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, 2)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         // Soft veil under Skip so AX5 doesn’t get a hard dark seam ~62pt down.
         .background(alignment: .top) {
             LinearGradient(
@@ -326,8 +330,9 @@ struct OnboardingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
                 .padding(.top, accessibilityLayout ? 6 : 8)
-                // Keep last lines clear of the soft bottom chrome fade.
-                .padding(.bottom, accessibilityLayout ? 28 : 20)
+                // Clear the bottom fade, page dots, and Continue — the chrome
+                // scrim draws up over the scroll view.
+                .padding(.bottom, accessibilityLayout ? 72 : 48)
                 .frame(
                     minHeight: max(geo.size.height - 8, 0),
                     // Only center when everything fits — otherwise top-align so
@@ -477,7 +482,7 @@ struct OnboardingView: View {
             .padding(.horizontal, 24)
             .accessibilityIdentifier("onboarding-continue")
         }
-        .padding(.top, 8)
+        .padding(.top, 18)
         .padding(.bottom, 10)
         // Let the aurora breathe through; keep a soft scrim so captions stay readable.
         .background {

@@ -13,6 +13,7 @@ struct PodcastNowPlayingView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .title) private var axPlayDiameter: CGFloat = 64
     var onClose: (() -> Void)? = nil
 
     @State private var isSeeking = false
@@ -242,28 +243,39 @@ struct PodcastNowPlayingView: View {
         let screenH = UIScreen.main.bounds.height
         let estimatedPane = max(400, (screenH.isFinite ? screenH : 800) - 200)
         let artSide = min(contentWidth, max(200, estimatedPane * 0.42))
-        let compactArtSide = min(contentWidth, max(120, estimatedPane * 0.28))
+        // AX5 was pushing the transport below the fold. Keep the art small and
+        // pin play / skip under the scroll view.
+        let axArtCap: CGFloat = dynamicTypeSize >= .accessibility3 ? 128 : 176
+        let compactArtSide = min(contentWidth * 0.46, axArtCap)
         let paneHeight = max(0, height)
 
         return Group {
             if usesScrollableEpisodePane {
-                ScrollView(.vertical, showsIndicators: true) {
-                    episodePaneStacked(
-                        width: width,
-                        contentWidth: contentWidth,
-                        paneHeight: nil,
-                        artSide: compactArtSide,
-                        compact: true)
+                VStack(spacing: 0) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        episodePaneStacked(
+                            width: width,
+                            contentWidth: contentWidth,
+                            paneHeight: nil,
+                            artSide: compactArtSide,
+                            compact: true,
+                            includesTransport: false)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: .infinity)
+                    transport
+                        .padding(.horizontal, horizontalPad)
+                        .padding(.bottom, 8)
                 }
                 .frame(width: max(0, width), height: paneHeight, alignment: .top)
-                .scrollBounceBehavior(.basedOnSize)
             } else {
                 episodePaneStacked(
                     width: width,
                     contentWidth: contentWidth,
                     paneHeight: paneHeight,
                     artSide: artSide,
-                    compact: false)
+                    compact: false,
+                    includesTransport: true)
             }
         }
         .overlay(alignment: .bottom) {
@@ -284,7 +296,8 @@ struct PodcastNowPlayingView: View {
         contentWidth: CGFloat,
         paneHeight: CGFloat?,
         artSide: CGFloat,
-        compact: Bool
+        compact: Bool,
+        includesTransport: Bool = true
     ) -> some View {
         VStack(spacing: 0) {
             if compact {
@@ -305,18 +318,23 @@ struct PodcastNowPlayingView: View {
                 progressBlock
                     .frame(width: contentWidth)
                     .padding(.top, 18)
-                transport
-                    .frame(width: contentWidth)
-                    .padding(.top, 16)
-                    .padding(.bottom, 28)
+                    .padding(.bottom, includesTransport ? 0 : 16)
+                if includesTransport {
+                    transport
+                        .frame(width: contentWidth)
+                        .padding(.top, 16)
+                        .padding(.bottom, 28)
+                }
             } else {
                 Spacer(minLength: 22)
                 progressBlock
                     .frame(width: contentWidth)
                 Spacer(minLength: 18)
-                transport
-                    .frame(width: contentWidth)
-                    .padding(.bottom, 28)
+                if includesTransport {
+                    transport
+                        .frame(width: contentWidth)
+                        .padding(.bottom, 28)
+                }
             }
         }
         .frame(width: max(0, width), height: paneHeight, alignment: .top)
@@ -522,6 +540,16 @@ struct PodcastNowPlayingView: View {
     // MARK: - Transport
 
     private var transport: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                accessibilityTransport
+            } else {
+                standardTransport
+            }
+        }
+    }
+
+    private var standardTransport: some View {
         HStack {
             Button {
                 showSpeedPicker = true
@@ -549,6 +577,7 @@ struct PodcastNowPlayingView: View {
                     .foregroundStyle(.white)
                     .frame(width: 52, height: 52)
             }
+            .accessibilityLabel("Skip back 15 seconds")
 
             Button {
                 podcastPlayer.playPause()
@@ -562,6 +591,8 @@ struct PodcastNowPlayingView: View {
                 }
             }
             .buttonStyle(PodcastScaleButtonStyle())
+            .accessibilityLabel(podcastPlayer.isPlaying ? "Pause" : "Play")
+            .accessibilityIdentifier("drome.podcast.nowplaying.play")
 
             Button {
                 podcastPlayer.skipForward(seconds: 30)
@@ -571,6 +602,7 @@ struct PodcastNowPlayingView: View {
                     .foregroundStyle(.white)
                     .frame(width: 52, height: 52)
             }
+            .accessibilityLabel("Skip forward 30 seconds")
 
             Spacer(minLength: 0)
 
@@ -628,6 +660,126 @@ struct PodcastNowPlayingView: View {
             .accessibilityLabel("More")
         }
         .frame(height: 72)
+    }
+
+    /// Two rows so speed, skip, play, and output stay on screen at AX5.
+    private var accessibilityTransport: some View {
+        let diameter = max(56, axPlayDiameter)
+        return VStack(spacing: 12) {
+            HStack(spacing: 16) {
+                Button {
+                    podcastPlayer.skipBackward(seconds: 15)
+                } label: {
+                    Image(systemName: "gobackward.15")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Skip back 15 seconds")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    podcastPlayer.playPause()
+                } label: {
+                    ZStack {
+                        Circle().fill(Color.white).frame(width: diameter, height: diameter)
+                        Image(systemName: podcastPlayer.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title.weight(.bold))
+                            .foregroundStyle(.black)
+                            .offset(x: podcastPlayer.isPlaying ? 0 : 2)
+                    }
+                }
+                .buttonStyle(PodcastScaleButtonStyle())
+                .accessibilityLabel(podcastPlayer.isPlaying ? "Pause" : "Play")
+                .accessibilityIdentifier("drome.podcast.nowplaying.play")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    podcastPlayer.skipForward(seconds: 30)
+                } label: {
+                    Image(systemName: "goforward.30")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Skip forward 30 seconds")
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    showSpeedPicker = true
+                } label: {
+                    Text(speedLabel(podcastPlayer.playbackSpeed))
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(podcastPlayer.playbackSpeed == 1.0
+                                         ? Color.white.opacity(0.5)
+                                         : DromeTheme.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 48, minHeight: 44)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(podcastPlayer.playbackSpeed == 1.0 ? 0.08 : 0.14))
+                        )
+                }
+                .accessibilityLabel("Playback speed \(speedLabel(podcastPlayer.playbackSpeed))")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    showOutput = true
+                } label: {
+                    Image(systemName: session.connect?.isRemote == true
+                          ? "speaker.wave.2.fill"
+                          : "hifispeaker.2.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(
+                            session.connect?.isRemote == true
+                            ? DromeTheme.accent
+                            : Color.white.opacity(0.55))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
+                .accessibilityIdentifier("drome.podcast.nowplaying.output")
+
+                Spacer(minLength: 0)
+
+                Menu {
+                    Button {
+                        toggleStar()
+                    } label: {
+                        Label(
+                            episodeIsStarred ? "Remove Star" : "Star Episode",
+                            systemImage: episodeIsStarred ? "star.slash" : "star")
+                    }
+                    Divider()
+                    Button {
+                        showSleepTimer = true
+                    } label: {
+                        Label(
+                            sleepTimer.remainingLabel.map { "Sleep Timer · \($0)" } ?? "Sleep Timer",
+                            systemImage: "moon.zzz")
+                    }
+                } label: {
+                    Image(systemName: sleepTimer.isActive
+                          ? "moon.zzz.fill"
+                          : (episodeIsStarred ? "star.fill" : "ellipsis"))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(
+                            sleepTimer.isActive || episodeIsStarred
+                            ? DromeTheme.accent
+                            : Color.white.opacity(0.55))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .accessibilityLabel("More")
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private var chaptersSheet: some View {

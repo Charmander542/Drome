@@ -269,18 +269,98 @@ extension View {
         onKeepAndPlay: @escaping () -> Void,
         onCancel: (() -> Void)? = nil
     ) -> some View {
-        confirmationDialog(
-            "Replace queue?",
+        modifier(ConfirmReplaceUserQueueModifier(
             isPresented: isPresented,
-            titleVisibility: .visible
-        ) {
-            Button("Clear Queue & Play") { onClearAndPlay() }
-            Button("Keep Queue & Play") { onKeepAndPlay() }
-            Button("Cancel", role: .cancel) { onCancel?() }
-        } message: {
-            Text(queueCount == 1
-                  ? "You have 1 song queued. Clear it, or keep it and play this song now?"
-                  : "You have \(queueCount) songs queued. Clear them, or keep them and play this song now?")
+            queueCount: queueCount,
+            onClearAndPlay: onClearAndPlay,
+            onKeepAndPlay: onKeepAndPlay,
+            onCancel: onCancel))
+    }
+}
+
+/// Default sizes keep the system confirmation dialog. Accessibility sizes use a
+/// system alert: the dialog's message sits on a translucent sheet, gets clipped
+/// behind the buttons, and does not scroll once Dynamic Type is large.
+private struct ConfirmReplaceUserQueueModifier: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var isPresented: Bool
+    var queueCount: Int
+    var onClearAndPlay: () -> Void
+    var onKeepAndPlay: () -> Void
+    var onCancel: (() -> Void)?
+
+    private var message: String {
+        queueCount == 1
+            ? "You have 1 song queued. Clear it, or keep it and play this song now?"
+            : "You have \(queueCount) songs queued. Clear them, or keep them and play this song now?"
+    }
+
+    func body(content: Content) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            content.alert("Replace queue?", isPresented: $isPresented) {
+                Button("Clear Queue & Play", action: onClearAndPlay)
+                Button("Keep Queue & Play", action: onKeepAndPlay)
+                Button("Cancel", role: .cancel) { onCancel?() }
+            } message: {
+                Text(message)
+            }
+        } else {
+            content.confirmationDialog(
+                "Replace queue?",
+                isPresented: $isPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Queue & Play") { onClearAndPlay() }
+                Button("Keep Queue & Play") { onKeepAndPlay() }
+                Button("Cancel", role: .cancel) { onCancel?() }
+            } message: {
+                Text(message)
+            }
         }
+    }
+}
+
+/// Reads a `@ScaledMetric` length after clamping Dynamic Type at AX2.
+/// The mini player can't grow without bound; text and art share this cap.
+struct AccessibilityCappedMetric<Content: View>: View {
+    var base: CGFloat
+    var relativeTo: Font.TextStyle
+    var content: (CGFloat) -> Content
+
+    init(
+        base: CGFloat,
+        relativeTo: Font.TextStyle = .body,
+        @ViewBuilder content: @escaping (CGFloat) -> Content
+    ) {
+        self.base = base
+        self.relativeTo = relativeTo
+        self.content = content
+    }
+
+    var body: some View {
+        AccessibilityCappedMetricInner(base: base, relativeTo: relativeTo, content: content)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+}
+
+private struct AccessibilityCappedMetricInner<Content: View>: View {
+    var base: CGFloat
+    var relativeTo: Font.TextStyle
+    var content: (CGFloat) -> Content
+    @ScaledMetric private var scaled: CGFloat
+
+    init(
+        base: CGFloat,
+        relativeTo: Font.TextStyle,
+        content: @escaping (CGFloat) -> Content
+    ) {
+        self.base = base
+        self.relativeTo = relativeTo
+        self.content = content
+        _scaled = ScaledMetric(wrappedValue: base, relativeTo: relativeTo)
+    }
+
+    var body: some View {
+        content(scaled)
     }
 }

@@ -25,6 +25,7 @@ struct SongRow: View {
     @State private var showReplaceQueueConfirm = false
 
     @Environment(\.songNavigator) private var songNavigator
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         // Equatable content skips heavy row rebuilds when global stores tick
@@ -45,7 +46,8 @@ struct SongRow: View {
             coverURL: session?.artworkURL(for: song, size: 96),
             accent: dromeAccent,
             accentToken: "\(dromeAccent)",
-            lightweight: lightweight
+            lightweight: lightweight,
+            titleLineLimit: dynamicTypeSize.isAccessibilitySize ? 2 : 1
         )
         .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -212,6 +214,7 @@ private struct EquatableSongRowContent: View, Equatable {
     /// String form so equatable reliably notices accent changes (Color == is flaky).
     let accentToken: String
     let lightweight: Bool
+    var titleLineLimit: Int = 1
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.song.id == rhs.song.id
@@ -228,6 +231,7 @@ private struct EquatableSongRowContent: View, Equatable {
             && lhs.coverURL == rhs.coverURL
             && lhs.accentToken == rhs.accentToken
             && lhs.lightweight == rhs.lightweight
+            && lhs.titleLineLimit == rhs.titleLineLimit
             && (lhs.trailing == nil) == (rhs.trailing == nil)
     }
 
@@ -249,7 +253,7 @@ private struct EquatableSongRowContent: View, Equatable {
                     Text(song.title)
                         .font(DromeTheme.rowTitle)
                         .foregroundStyle(isCurrent ? accent : .white)
-                        .lineLimit(1)
+                        .lineLimit(titleLineLimit)
                         .truncationMode(.tail)
                         .layoutPriority(1)
                     RatingBadge(rating: rating)
@@ -262,12 +266,13 @@ private struct EquatableSongRowContent: View, Equatable {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.caption2)
                             .foregroundStyle(DromeTheme.muted)
+                            .accessibilityLabel("Downloaded")
                     }
                 }
                 Text(subtitleLine)
                     .font(.subheadline)
                     .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
+                    .lineLimit(titleLineLimit)
                     .truncationMode(.tail)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

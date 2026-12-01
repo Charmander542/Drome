@@ -61,10 +61,20 @@ private struct PodcastMiniPlayerChrome: View {
     let onSkipForward: () -> Void
     let onOutput: () -> Void
     @ObservedObject var clock: PlaybackClock
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let title = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Skip-30 and AirPlay share one row of fixed frames and overlap at AX3/AX5.
+        // Keep play/pause; cap type at AX2 so the title and show name still fit.
+        let hideSecondary = dynamicTypeSize.isAccessibilitySize
 
+        AccessibilityCappedMetric(base: 48) { side in
+            chromeRow(title: title, side: side, hideSecondary: hideSecondary)
+        }
+    }
+
+    private func chromeRow(title: String, side: CGFloat, hideSecondary: Bool) -> some View {
         HStack(spacing: 12) {
             Button(action: onOpen) {
                 HStack(spacing: 12) {
@@ -72,14 +82,15 @@ private struct PodcastMiniPlayerChrome: View {
                         url: artworkURL,
                         placeholderSymbol: "headphones",
                         holdImageWhileLoading: true)
-                        .frame(width: 48, height: 48)
+                        .frame(width: side, height: side)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title.isEmpty ? "Episode" : title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
+                            .lineLimit(hideSecondary ? 2 : 1)
+                            .fixedSize(horizontal: false, vertical: hideSecondary)
                         Text(showName)
                             .font(.caption)
                             .foregroundStyle(Color.white.opacity(0.65))
@@ -103,27 +114,30 @@ private struct PodcastMiniPlayerChrome: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPlaying ? "Pause" : "Play")
+            .accessibilityIdentifier("drome.podcast.mini.play")
 
-            Button(action: onSkipForward) {
-                Image(systemName: "goforward.30")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Skip forward 30 seconds")
+            if !hideSecondary {
+                Button(action: onSkipForward) {
+                    Image(systemName: "goforward.30")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Skip forward 30 seconds")
 
-            Button(action: onOutput) {
-                Image(systemName: remoteOutput ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(remoteOutput ? DromeTheme.accent : .white)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
+                Button(action: onOutput) {
+                    Image(systemName: remoteOutput ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(remoteOutput ? DromeTheme.accent : .white)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hasConnect ? "Connect and AirPlay" : "AirPlay")
+                .accessibilityIdentifier("drome.podcast.mini.output")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(hasConnect ? "Connect and AirPlay" : "AirPlay")
-            .accessibilityIdentifier("drome.podcast.mini.output")
         }
         .padding(.leading, 8)
         .padding(.trailing, 6)

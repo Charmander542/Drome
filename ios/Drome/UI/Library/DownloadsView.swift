@@ -159,6 +159,7 @@ struct DownloadsView: View {
                     .font(.system(size: 64, weight: .bold))
                     .foregroundStyle(.white.opacity(0.95))
                     .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+                    .accessibilityLabel(isOfflineMode ? "Offline Library" : "Downloaded")
             }
             .frame(width: 180, height: 180)
             .shadow(color: .black.opacity(0.25), radius: 12, y: 6)

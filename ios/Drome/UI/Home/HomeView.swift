@@ -6,6 +6,8 @@ struct HomeView: View {
     @Environment(\.tabPopToRootTrigger) private var tabPopToRootTrigger
     @Environment(\.tabScrollToTopTrigger) private var tabScrollToTopTrigger
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var settingsGearSize: CGFloat = 40
+    @ScaledMetric(relativeTo: .title) private var wordmarkSize: CGFloat = 30
 
     @State private var recentEntries: [RecentPlayEntry] = []
     @State private var homePlaylists: [Playlist] = []
@@ -150,7 +152,7 @@ struct HomeView: View {
             showSettings = true
         } label: {
             Image(systemName: "gearshape.circle.fill")
-                .font(.system(size: 40, weight: .regular))
+                .font(.system(size: settingsGearSize, weight: .regular))
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(DromeTheme.accent, DromeTheme.elevated.opacity(0.94))
                 .padding(4)
@@ -166,16 +168,18 @@ struct HomeView: View {
     private var homeBrandRow: some View {
         HStack(alignment: .center, spacing: 12) {
             Text("DROME")
-                .font(.system(size: 30, weight: .heavy, design: .default))
+                .font(.system(size: wordmarkSize, weight: .heavy, design: .default))
                 .foregroundStyle(DromeTheme.accent)
                 .tracking(1.6)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .accessibilityAddTraits(.isHeader)
 
             Spacer(minLength: 8)
 
             // Reserve the gear’s footprint so DROME lines up beside it at rest.
             Color.clear
-                .frame(width: 48, height: 48)
+                .frame(width: settingsGearSize + 8, height: settingsGearSize + 8)
         }
         .padding(.horizontal, DromeTheme.Space.screen)
         .padding(.top, 0)

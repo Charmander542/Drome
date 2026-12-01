@@ -21,6 +21,9 @@ struct NowPlayingView: View {
     @EnvironmentObject private var downloads: DownloadManager
     @EnvironmentObject private var sleepTimer: SleepTimerController
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// Play glyph stays 50pt in the default layout. Accessibility sizes scale from 44.
+    @ScaledMetric(relativeTo: .title) private var accessibilityPlayGlyph: CGFloat = 44
     var onClose: (() -> Void)? = nil
 
     @State private var tab: Pane = .song
@@ -96,7 +99,8 @@ struct NowPlayingView: View {
                     VStack(spacing: 0) {
                         dismissChrome(width: width, topInset: topInset)
                             .modifier(ConditionalDismissGesture(
-                                enabled: tab == .lyrics && !isDismissClosing
+                                enabled: (tab == .lyrics || dynamicTypeSize.isAccessibilitySize)
+                                    && !isDismissClosing
                                     && !showQueue && !showAddToPlaylist
                                     && !showMoreSheet && !showConnect
                                     && !showSleepTimer && !showEqualizer,
@@ -126,7 +130,9 @@ struct NowPlayingView: View {
             }
             // Gesture on the unmoved frame so global coords don't chase the offset.
             .modifier(ConditionalDismissGesture(
-                enabled: tab == .song && !isDismissClosing
+                enabled: tab == .song
+                    && !dynamicTypeSize.isAccessibilitySize
+                    && !isDismissClosing
                     && !showQueue && !showAddToPlaylist
                     && !showMoreSheet && !showConnect
                     && !showSleepTimer && !showEqualizer,
@@ -144,7 +150,9 @@ struct NowPlayingView: View {
                         Self.expandableSheetDetents(for: queueDetent),
                         selection: $queueDetent)
                     .presentationDragIndicator(.visible)
-                    .onAppear { queueDetent = .medium }
+                    .onAppear {
+                        queueDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+                    }
                     .dromeSession(session)
             }
             .sheet(isPresented: $showAddToPlaylist) {
@@ -173,7 +181,9 @@ struct NowPlayingView: View {
                         Self.expandableSheetDetents(for: moreDetent),
                         selection: $moreDetent)
                     .presentationDragIndicator(.visible)
-                    .onAppear { moreDetent = .medium }
+                    .onAppear {
+                        moreDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+                    }
                 }
             }
             .sheet(isPresented: $showConnect) {
@@ -491,6 +501,16 @@ struct NowPlayingView: View {
     // MARK: - Song pane
 
     private func songPane(width: CGFloat, height: CGFloat, bottomInset: CGFloat) -> some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                accessibilitySongPane(width: width, height: height, bottomInset: bottomInset)
+            } else {
+                regularSongPane(width: width, height: height, bottomInset: bottomInset)
+            }
+        }
+    }
+
+    private func regularSongPane(width: CGFloat, height: CGFloat, bottomInset: CGFloat) -> some View {
         let horizontalPad: CGFloat = 24
         let contentWidth = max(0, width - horizontalPad * 2)
         let paneHeight = max(0, height)
@@ -540,6 +560,49 @@ struct NowPlayingView: View {
 
             Color.clear.frame(height: afterTransport + beforeBottom)
 
+            bottomBar
+                .frame(width: contentWidth)
+                .padding(.bottom, bottomPad)
+        }
+        .frame(width: max(0, width), height: paneHeight, alignment: .top)
+    }
+
+    /// Scrollable stack: smaller art, wrapping title and artist, rating on its
+    /// own row, and two-row controls. The fixed pane overlaps itself at AX5.
+    private func accessibilitySongPane(width: CGFloat, height: CGFloat, bottomInset: CGFloat) -> some View {
+        let horizontalPad: CGFloat = 24
+        let contentWidth = max(0, width - horizontalPad * 2)
+        let paneHeight = max(0, height)
+        let bottomPad = max(20, bottomInset) + 12
+        let artCap: CGFloat = dynamicTypeSize >= .accessibility3 ? 168 : 210
+        let artSide = min(contentWidth * 0.62, artCap)
+
+        return VStack(spacing: 12) {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 18) {
+                    artwork(side: artSide, containerWidth: max(0, width))
+                        .frame(maxWidth: .infinity)
+
+                    accessibilityMetadata
+                        .frame(width: contentWidth, alignment: .leading)
+                        .id(player.current?.id)
+
+                    ratingBlock
+                        .frame(width: contentWidth, alignment: .leading)
+                        .id(player.current?.id)
+
+                    scrubber
+                        .frame(width: contentWidth)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: .infinity)
+
+            transport
+                .frame(width: contentWidth)
             bottomBar
                 .frame(width: contentWidth)
                 .padding(.bottom, bottomPad)
@@ -841,6 +904,107 @@ struct NowPlayingView: View {
         }
     }
 
+    private var accessibilityMetadata: some View {
+        let song = player.current?.song
+        let title = cleaned(song?.title) ?? "Unknown Title"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if let song, let albumId = song.albumId, !albumId.isEmpty {
+                    NavigationLink {
+                        AlbumDetailView(
+                            albumID: albumId,
+                            placeholder: Album(
+                                id: albumId,
+                                name: song.album ?? title,
+                                artist: song.artist,
+                                artistId: song.artistId,
+                                coverArt: song.coverArt,
+                                songCount: nil, duration: nil, playCount: nil,
+                                created: nil, year: nil, genre: nil, userRating: nil
+                            )
+                        )
+                    } label: {
+                        Text(title)
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            if let song {
+                SongArtistLinks(
+                    song: song,
+                    font: .subheadline,
+                    color: Color.white.opacity(0.7),
+                    lineLimit: 3,
+                    wraps: true)
+            } else {
+                Text("Unknown Artist")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if song?.isPreview == true {
+                Text("Preview")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.white.opacity(0.15), in: Capsule())
+                    .accessibilityLabel("Thirty-second preview")
+            } else if let badge = player.activeStreamBadge ?? song?.qualityBadge {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let kind = QualityBadge.kind(from: badge) {
+                        QualityBadge(kind: kind, compact: true)
+                    }
+                    Text(badge)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DromeTheme.accent.opacity(0.95))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if let song {
+                HStack(spacing: 4) {
+                    if song.isPreview {
+                        nowPlayingWishlistButton(for: song, height: 44)
+                    } else {
+                        nowPlayingDownloadButton(for: song, height: 44)
+                    }
+                    Button {
+                        showMoreSheet = true
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("More")
+                    .accessibilityIdentifier("drome.nowplaying.more")
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var metadataBlock: some View {
         let song = player.current?.song
         let title = cleaned(song?.title) ?? "Unknown Title"
@@ -969,7 +1133,7 @@ struct NowPlayingView: View {
                         .foregroundStyle(wishlistAdded ? DromeTheme.accent : Color.white.opacity(0.7))
                 }
             }
-            .frame(width: 36, height: height)
+            .frame(minWidth: 36, minHeight: height)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1022,7 +1186,7 @@ struct NowPlayingView: View {
                         .foregroundStyle(downloaded ? DromeTheme.muted : Color.white.opacity(0.7))
                 }
             }
-            .frame(width: 36, height: height)
+            .frame(minWidth: 36, minHeight: height)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1178,6 +1342,16 @@ struct NowPlayingView: View {
     }
 
     private var transport: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                accessibilityTransport
+            } else {
+                standardTransport
+            }
+        }
+    }
+
+    private var standardTransport: some View {
         HStack(spacing: 36) {
             Button {
                 player.cycleShuffleMode()
@@ -1198,6 +1372,7 @@ struct NowPlayingView: View {
             }
             .accessibilityLabel(player.shuffleMode.userLabel)
             .accessibilityHint(player.shuffleMode.userHint)
+            .accessibilityIdentifier("drome.nowplaying.shuffle")
 
             Button {
                 if session.connect?.isRemote == true {
@@ -1257,10 +1432,102 @@ struct NowPlayingView: View {
             .accessibilityLabel(
                 player.repeatMode == .off ? "Repeat off"
                 : player.repeatMode == .one ? "Repeat one" : "Repeat all")
+            .accessibilityIdentifier("drome.nowplaying.repeat")
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
         .frame(height: 72)
+    }
+
+    /// Prev / play / next on one row, shuffle and repeat on the next, so AX5
+    /// doesn't clip the edges or overlap the title.
+    private var accessibilityTransport: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Button {
+                    if session.connect?.isRemote == true {
+                        Task { await session.connect?.sendRemote(ConnectCommandType.previous) }
+                    } else {
+                        skipPreviousWithArt()
+                    }
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(artSwipeAnimating)
+                .accessibilityLabel("Previous track")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if session.connect?.isRemote == true {
+                        let playing = session.connect?.remoteSession?.isPlaying == true
+                        Task {
+                            await session.connect?.sendRemote(
+                                playing ? ConnectCommandType.pause : ConnectCommandType.play)
+                        }
+                    } else {
+                        player.playPause()
+                    }
+                } label: {
+                    Image(systemName: transportPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: accessibilityPlayGlyph))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 56, minHeight: 56)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ScaleButtonStyle())
+                .accessibilityLabel(transportPlaying ? "Pause" : "Play")
+                .accessibilityIdentifier("drome.nowplaying.transport.play")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if session.connect?.isRemote == true {
+                        Task { await session.connect?.sendRemote(ConnectCommandType.next) }
+                    } else {
+                        skipNextWithArt()
+                    }
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(artSwipeAnimating)
+                .accessibilityLabel("Next track")
+            }
+            HStack(spacing: 12) {
+                Button {
+                    player.cycleShuffleMode()
+                    flash(player.shuffleMode.userLabel)
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.title3)
+                        .foregroundStyle(shuffleColor)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel(player.shuffleMode.userLabel)
+                .accessibilityHint(player.shuffleMode.userHint)
+                .accessibilityIdentifier("drome.nowplaying.shuffle")
+
+                Spacer(minLength: 4)
+
+                Button { player.cycleRepeatMode() } label: {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                        .font(.title3)
+                        .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.7) : DromeTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel(
+                    player.repeatMode == .off ? "Repeat off"
+                    : player.repeatMode == .one ? "Repeat one" : "Repeat all")
+                .accessibilityIdentifier("drome.nowplaying.repeat")
+            }
+        }
+        .padding(.top, 4)
     }
 
     private var transportPlaying: Bool {
@@ -1272,6 +1539,91 @@ struct NowPlayingView: View {
 
     /// Options: add to playlist, queue, sleep, output, EQ, share (lyrics stay in the pane picker).
     private var bottomBar: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 12) {
+                    HStack {
+                        Button { showAddToPlaylist = true } label: {
+                            Image(systemName: "text.badge.plus")
+                                .font(.title2)
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .disabled(player.current?.song == nil)
+                        .accessibilityLabel("Add to playlist")
+                        .accessibilityIdentifier("drome.nowplaying.add-playlist")
+
+                        Spacer(minLength: 4)
+
+                        Button { showQueue = true } label: {
+                            Image(systemName: "list.bullet")
+                                .font(.title2)
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Queue")
+                        .accessibilityIdentifier("drome.nowplaying.queue")
+
+                        Spacer(minLength: 4)
+
+                        Button { showSleepTimer = true } label: {
+                            Image(systemName: sleepTimer.isActive ? "moon.fill" : "moon.zzz")
+                                .font(.title2)
+                                .foregroundStyle(sleepTimer.isActive ? DromeTheme.accent : Color.white.opacity(0.6))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(sleepTimer.isActive ? "Sleep timer active" : "Sleep timer")
+                        .accessibilityIdentifier("drome.nowplaying.sleep")
+                    }
+                    HStack {
+                        Button { showConnect = true } label: {
+                            Image(systemName: session.connect?.isRemote == true
+                                  ? "speaker.wave.2.fill"
+                                  : "hifispeaker.2.fill")
+                                .font(.title2)
+                                .foregroundStyle(session.connect?.isRemote == true ? DromeTheme.accent : Color.white.opacity(0.6))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
+                        .accessibilityIdentifier("drome.nowplaying.connect")
+
+                        Spacer(minLength: 4)
+
+                        Button { showEqualizer = true } label: {
+                            Image(systemName: "slider.vertical.3")
+                                .font(.title2)
+                                .foregroundStyle(
+                                    AudioFXPreferences.equalizerEnabled ? DromeTheme.accent : Color.white.opacity(0.6)
+                                )
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Equalizer")
+                        .accessibilityIdentifier("drome.nowplaying.eq")
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            if let song = player.current?.song {
+                                SongShare.present(song: song)
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.title2)
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .disabled(player.current?.song == nil)
+                        .accessibilityLabel("Share")
+                        .accessibilityIdentifier("drome.nowplaying.share")
+                    }
+                }
+            } else {
+                standardBottomBar
+            }
+        }
+    }
+
+    private var standardBottomBar: some View {
         HStack {
             Spacer(minLength: 0)
             Button { showAddToPlaylist = true } label: {

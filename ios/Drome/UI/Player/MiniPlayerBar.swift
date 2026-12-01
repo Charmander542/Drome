@@ -7,6 +7,7 @@ struct MiniPlayerBar: View {
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var session: AppSession
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// Stable 3-slot strip (prev / current / next) — same pattern as NP art swipe.
     @State private var chromePages: [ChromePage] = []
@@ -69,19 +70,22 @@ struct MiniPlayerBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(transportPlaying ? "Pause" : "Play")
+                .accessibilityIdentifier("drome.music.mini.play")
 
-                Button {
-                    showOutput = true
-                } label: {
-                    Image(systemName: remote ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(remote ? DromeTheme.accent : .white)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Button {
+                        showOutput = true
+                    } label: {
+                        Image(systemName: remote ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(remote ? DromeTheme.accent : .white)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
+                    .accessibilityIdentifier("drome.music.mini.output")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
-                .accessibilityIdentifier("drome.music.mini.output")
             }
             .padding(.leading, 8)
             .padding(.trailing, 4)
@@ -129,6 +133,9 @@ struct MiniPlayerBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("music-mini-player")
             .accessibilityHint(remote ? "Playing on another Connect device." : "")
+            // AX3–AX5 overlap the title, artist, and AirPlay. Cap growth at AX2
+            // and hide AirPlay above; play/pause stays.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .sheet(isPresented: $showOutput) {
                 AudioOutputSheet()
                     .environmentObject(session)
@@ -141,25 +148,27 @@ struct MiniPlayerBar: View {
     // MARK: - Strip
 
     private var chromeStrip: some View {
-        GeometryReader { geo in
-            let slot = max(geo.size.width, 80)
-            let drag = dragX.isFinite ? dragX : 0
+        AccessibilityCappedMetric(base: 48) { side in
+            GeometryReader { geo in
+                let slot = max(geo.size.width, 80)
+                let drag = dragX.isFinite ? dragX : 0
 
-            // ZStack + page-id identity keeps the incoming cover's RemoteImage
-            // alive across the rotate (no remount → no black flash).
-            ZStack(alignment: .leading) {
-                ForEach(Array(chromePages.enumerated()), id: \.element.id) { index, page in
-                    chromeSlot(page: page)
-                        .frame(width: slot, alignment: .leading)
-                        .offset(x: CGFloat(index - 1) * slot + drag)
+                // ZStack + page-id identity keeps the incoming cover's RemoteImage
+                // alive across the rotate (no remount → no black flash).
+                ZStack(alignment: .leading) {
+                    ForEach(Array(chromePages.enumerated()), id: \.element.id) { index, page in
+                        chromeSlot(page: page, side: side)
+                            .frame(width: slot, alignment: .leading)
+                            .offset(x: CGFloat(index - 1) * slot + drag)
+                    }
                 }
+                .frame(width: slot, alignment: .leading)
+                .clipped()
+                .onAppear { slotWidth = slot }
+                .onChange(of: geo.size.width) { _, w in slotWidth = max(w, 80) }
             }
-            .frame(width: slot, alignment: .leading)
-            .clipped()
-            .onAppear { slotWidth = slot }
-            .onChange(of: geo.size.width) { _, w in slotWidth = max(w, 80) }
+            .frame(height: side)
         }
-        .frame(height: 48)
         .contentShape(Rectangle())
         .onTapGesture {
             guard !isDragging, !swipeAnimating, abs(dragX) < 4 else { return }
@@ -167,7 +176,7 @@ struct MiniPlayerBar: View {
         }
     }
 
-    private func chromeSlot(page: ChromePage) -> some View {
+    private func chromeSlot(page: ChromePage, side: CGFloat) -> some View {
         HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -175,11 +184,11 @@ struct MiniPlayerBar: View {
 
                 if let url = page.artURL {
                     RemoteImage(url: url, holdImageWhileLoading: true)
-                        .frame(width: 48, height: 48)
+                        .frame(width: side, height: side)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
-            .frame(width: 48, height: 48)
+            .frame(width: side, height: side)
 
             VStack(alignment: .leading, spacing: 2) {
                 MarqueeText(

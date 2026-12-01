@@ -3,6 +3,7 @@ import UIKit
 
 struct DiagnosticsView: View {
     @EnvironmentObject private var player: PlayerEngine
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var logText = ""
     @State private var showCopied = false
     @State private var copiedKind = "Report"
@@ -52,7 +53,7 @@ struct DiagnosticsView: View {
             Section {
                 ScrollView {
                     Text(logText.isEmpty ? "No events yet." : logText)
-                        .font(.system(.caption2, design: .monospaced))
+                        .font(.system(dynamicTypeSize.isAccessibilitySize ? .body : .caption2, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }

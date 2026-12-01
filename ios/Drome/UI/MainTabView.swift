@@ -382,12 +382,20 @@ struct MainTabView: View {
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: ax ? min(tabIconSizeScaled, 28) : 20, weight: .semibold))
-                Text(title)
-                    .font(.system(size: ax ? min(tabLabelSizeScaled, 15) : 10, weight: .medium))
-                    // Match main exactly at default/XXXL (no multilineTextAlignment).
-                    .lineLimit(1)
-                    .minimumScaleFactor(ax ? 0.7 : 0.8)
+                    .font(.system(size: ax ? min(tabIconSizeScaled, 34) : 20, weight: .semibold))
+                if ax {
+                    Text(title)
+                        .font(.system(size: min(tabLabelSizeScaled, 18), weight: .medium))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.85)
+                } else {
+                    Text(title)
+                        .font(.system(size: 10, weight: .medium))
+                        // Match main exactly at default/XXXL (no multilineTextAlignment).
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
             .foregroundStyle(selected ? dromeAccent : DromeTheme.muted)
             .frame(maxWidth: .infinity)
