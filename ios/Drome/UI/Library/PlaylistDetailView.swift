@@ -120,6 +120,7 @@ struct PlaylistDetailView: View {
                     renameText = playlist?.name ?? ""
                     showRename = true
                 },
+                coverPickerItem: $coverPickerItem,
                 onToggleEdit: {
                     isEditing.toggle()
                     if isEditing, let playlist {
@@ -286,27 +287,11 @@ struct PlaylistDetailView: View {
                 .listRowInsets(DromeTheme.DetailInsets.actions)
                 .dromeHideListSeparators()
 
-                if !isSystem {
-                    Button {
-                        showAddSongs = true
-                    } label: {
-                        Label("Add songs", systemImage: "plus.circle.fill")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .listRowBackground(DromeTheme.elevated)
-                    .dromeHideListSeparators()
-                }
-
+                // Add Songs / Share / public chrome live in More (Aura-style).
                 if isSystem {
                     Text("Tracks here stay playable on demand but are excluded from shuffle and autoplay. Manual adds and removes always win over rating automation.")
                         .font(.caption)
                         .foregroundStyle(DromeTheme.muted)
-                        .listRowBackground(Color.clear)
-                        .dromeHideListSeparators()
-                } else if playlist.isPublic == true {
-                    Label("Shared — anyone with access can edit", systemImage: "person.2.fill")
-                        .font(.caption)
-                        .foregroundStyle(DromeTheme.accent)
                         .listRowBackground(Color.clear)
                         .dromeHideListSeparators()
                 }
@@ -326,7 +311,7 @@ struct PlaylistDetailView: View {
                     .listRowBackground(Color.clear)
                     .dromeHideListSeparators()
                 } else if allSongs.isEmpty {
-                    Text(isSystem ? "Nothing out of rotation." : "No songs yet. Tap Add songs.")
+                    Text(isSystem ? "Nothing out of rotation." : "No songs yet. Open More to add songs.")
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
                         .dromeHideListSeparators()
@@ -359,6 +344,12 @@ struct PlaylistDetailView: View {
                             visibleCount: &visibleSongCount, total: allSongs.count)
                     }
                 }
+
+                if songsReady, !allSongs.isEmpty {
+                    ListSummaryRow(text: ListSummaryRow.text(
+                        songCount: allSongs.count,
+                        seconds: playlist.duration ?? allSongs.compactMap(\.duration).reduce(0, +)))
+                }
             }
             .listSectionSeparator(.hidden)
 
@@ -375,7 +366,7 @@ struct PlaylistDetailView: View {
                 coverURL: session.artworkURL(
                     id: PlaylistCoverStore.serverCoverID(
                         coverArt: playlist.coverArt, playlistID: playlist.id),
-                    size: 300),
+                    size: 800),
                 cacheKey: playlist.coverArt ?? playlist.id)
         )
         .accessibilityIdentifier("drome.playlist.screen")
@@ -505,12 +496,12 @@ struct PlaylistDetailView: View {
         VStack(spacing: DromeTheme.Space.rail) {
             ZStack {
                 playlistHeroArtwork(playlist)
-                .frame(width: 180, height: 180)
-                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.hero, style: .continuous))
+                .frame(width: 200, height: 200)
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 .shadow(color: .black.opacity(0.4), radius: 18, y: 10)
                 .overlay {
                     if isUploadingCover {
-                        RoundedRectangle(cornerRadius: DromeTheme.Radius.hero, style: .continuous)
+                        RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                             .fill(.black.opacity(0.45))
                         ProgressView()
                     }
@@ -535,35 +526,23 @@ struct PlaylistDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
 
-                Text(Playlist.songCountLabel(playlist.songs.count))
-                    .font(.caption)
-                    .foregroundStyle(DromeTheme.muted)
-
-                if !isSystem {
-                    HStack(spacing: 16) {
-                        Button {
-                            renameText = playlist.name
-                            showRename = true
-                        } label: {
-                            Label("Rename", systemImage: "pencil")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(DromeTheme.accent)
-
-                        PhotosPicker(selection: $coverPickerItem, matching: .images) {
-                            Label("Cover", systemImage: "photo")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(DromeTheme.accent)
-                        .disabled(isUploadingCover)
-                    }
-                    .padding(.top, 2)
+                // Owner / comment only — count closes the song list like Aura.
+                if let comment = playlist.comment?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !comment.isEmpty {
+                    Text(comment)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                        .multilineTextAlignment(.center)
+                } else if let owner = playlist.owner, !owner.isEmpty {
+                    Text(owner)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
                 }
             }
         }
         .frame(maxWidth: .infinity)
+        .padding(.top, 12)
     }
 
     private func load() async {
@@ -614,7 +593,7 @@ struct PlaylistDetailView: View {
     }
 
     /// Matches `PlaylistCard` / home rails — sharp enough for the 180pt hero.
-    private static let heroArtSize = 300
+    private static let heroArtSize = 800
 
     private func uploadCover(from item: PhotosPickerItem) async {
         coverPickerItem = nil
@@ -1221,6 +1200,7 @@ struct PlaylistMoreSheet: View {
     @Binding var isPresented: Bool
     var onAddSongs: () -> Void
     var onRename: () -> Void
+    var coverPickerItem: Binding<PhotosPickerItem?> = .constant(nil)
     var onToggleEdit: () -> Void
     var onShare: () -> Void
     var onTogglePublic: () -> Void
@@ -1251,6 +1231,11 @@ struct PlaylistMoreSheet: View {
                             dismissThen(onRename)
                         } label: {
                             Label("Rename", systemImage: "pencil")
+                        }
+                        .listRowBackground(DromeTheme.elevated)
+
+                        PhotosPicker(selection: coverPickerItem, matching: .images) {
+                            Label("Change Cover Art", systemImage: "photo")
                         }
                         .listRowBackground(DromeTheme.elevated)
 

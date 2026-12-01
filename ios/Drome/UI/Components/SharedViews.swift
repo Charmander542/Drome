@@ -345,7 +345,9 @@ struct PlaylistArtwork: View {
     let playlistID: String
     var coverArt: String?
     let session: AppSession
-    var size: Int = 300
+    /// Request size — floored/clamped by `PlaybackPreferences` so remote never
+    /// serves muddy thumbs.
+    var size: Int = 400
     var cacheBust: TimeInterval = 0
     var placeholderSymbol: String = "music.note.list"
 

@@ -19,6 +19,9 @@ struct DailyMixDetailView: View {
     @State private var wishlistAdded: Set<String> = []
     @State private var wishlistFailed: Set<String> = []
     @State private var wishlistBusy: Set<String> = []
+    /// Preview rows that resolved to a real library track after wishlist add —
+    /// trailing chrome shows Play instead of a check.
+    @State private var wishlistPlayable: [String: Song] = [:]
 
     private var display: DailyMix? { resolved ?? mix }
     private var isNonstop: Bool { display?.id == "mfy.nonstop" }
@@ -43,6 +46,10 @@ struct DailyMixDetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task { await loadIfNeeded() }
+        .task(id: display?.id) {
+            guard isNewPicks, let songs = display?.songs else { return }
+            await resolveNewPicksLibraryMatches(songs)
+        }
     }
 
     private func content(_ mix: DailyMix) -> some View {
@@ -127,7 +134,7 @@ struct DailyMixDetailView: View {
                     }
                     // Force refresh when wishlist chrome flips (SongRow equatable
                     // only compares trailing nil vs non-nil).
-                    .id("\(song.id)-\(wishlistAdded.contains(song.id))-\(wishlistFailed.contains(song.id))-\(wishlistBusy.contains(song.id))")
+                    .id("\(song.id)-\(wishlistAdded.contains(song.id))-\(wishlistFailed.contains(song.id))-\(wishlistBusy.contains(song.id))-\(wishlistPlayable[song.id]?.id ?? "")")
                     .listRowBackground(Color.clear)
                     .listRowInsets(DromeTheme.DetailInsets.songRow)
                     .dromeHideListSeparators()
@@ -190,13 +197,26 @@ struct DailyMixDetailView: View {
 
     @ViewBuilder
     private func wishlistTrailing(for song: Song) -> some View {
+        let playable = wishlistPlayable[song.id]
+        let added = wishlistAdded.contains(song.id) || playable != nil
         Button {
-            Task { await addPreviewToWishlist(song) }
+            if let playable {
+                playLibraryMatch(playable)
+            } else if wishlistFailed.contains(song.id) || !added {
+                Task { await addPreviewToWishlist(song) }
+            }
         } label: {
             Group {
                 if wishlistBusy.contains(song.id) {
                     ProgressView()
-                } else if wishlistAdded.contains(song.id) {
+                } else if let _ = playable {
+                    Image(systemName: "play.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(DromeTheme.accent, in: Circle())
+                } else if added {
+                    // Queued on the wishlist companion — not in the library yet.
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
@@ -221,13 +241,20 @@ struct DailyMixDetailView: View {
         }
         .buttonStyle(.borderless)
         .disabled(
-            wishlistAdded.contains(song.id)
+            (added && playable == nil)
                 || wishlistBusy.contains(song.id)
-                || song.wishlistSpotifyURL == nil
-                || session.wishlist == nil)
+                || (!added && (song.wishlistSpotifyURL == nil || session.wishlist == nil)))
         .accessibilityLabel(
-            wishlistAdded.contains(song.id) ? "Added to Wishlist"
-                : (wishlistFailed.contains(song.id) ? "Retry add" : "Add to Wishlist"))
+            playable != nil ? "Play"
+                : (added ? "Added to Wishlist"
+                    : (wishlistFailed.contains(song.id) ? "Retry add" : "Add to Wishlist")))
+    }
+
+    private func playLibraryMatch(_ song: Song) {
+        player.play(
+            [song], startAt: 0,
+            context: PlaybackContext(label: song.title, kind: .search))
+        NowPlayingPresenter.open()
     }
 
     private func addPreviewToWishlist(_ song: Song) async {
@@ -238,9 +265,49 @@ struct DailyMixDetailView: View {
             _ = try await client.add(spotifyLink: link)
             wishlistAdded.insert(song.id)
             wishlistFailed.remove(song.id)
+            if let matched = await matchLibrarySong(for: song) {
+                wishlistPlayable[song.id] = matched
+            }
         } catch {
             wishlistFailed.insert(song.id)
         }
+    }
+
+    /// Resolve New Picks previews that already exist in the library (or just landed
+    /// after a wishlist import) so the trailing control can offer Play.
+    private func resolveNewPicksLibraryMatches(_ songs: [Song]) async {
+        for song in songs where wishlistPlayable[song.id] == nil {
+            if Task.isCancelled { return }
+            if let matched = await matchLibrarySong(for: song) {
+                wishlistPlayable[song.id] = matched
+                wishlistAdded.insert(song.id)
+            }
+        }
+    }
+
+    private func matchLibrarySong(for song: Song) async -> Song? {
+        let hit = SpotifySearchHit(
+            kind: "track",
+            spotifyId: spotifyId(from: song.wishlistSpotifyURL) ?? "",
+            spotifyUrl: song.wishlistSpotifyURL ?? "",
+            title: song.title,
+            artist: song.displayArtist,
+            album: song.album ?? "",
+            coverUrl: song.coverArt ?? "",
+            trackCount: nil)
+        return await LibraryMatcher.matchedSong(for: hit, client: session.client)
+    }
+
+    private func spotifyId(from url: String?) -> String? {
+        guard let url, let parsed = URL(string: url) else { return nil }
+        let parts = parsed.path.split(separator: "/").map(String.init)
+        guard let trackIdx = parts.firstIndex(of: "track"), trackIdx + 1 < parts.count else {
+            return nil
+        }
+        return parts[trackIdx + 1]
+            .split(separator: "?")
+            .first
+            .map(String.init)
     }
 
     private func play(_ mix: DailyMix, shuffled: Bool, startAt: Int = 0) {

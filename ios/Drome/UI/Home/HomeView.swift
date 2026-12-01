@@ -44,9 +44,6 @@ struct HomeView: View {
                     DailyMixRail(
                         mixes: dailyMixes,
                         title: "Made for you",
-                        subtitle: hasCompanion
-                            ? "Time of day, Daily Mixes, and New Picks from your wishlist."
-                            : "Time of day and Daily Mixes from your listening.",
                         isLoading: mixesLoading,
                         loadError: mixesError,
                         onRetry: { Task { await loadMixes(force: true) } }

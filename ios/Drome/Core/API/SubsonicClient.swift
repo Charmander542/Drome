@@ -388,12 +388,12 @@ final class SubsonicClient {
         ], stableMediaAuth: true)
     }
 
-    /// Cover art URL. On Funnel/remote hosts, `size` is clamped unless
-    /// `preferFullSize` is set (e.g. offline download cache).
-    func coverArtURL(id: String?, size: Int = 600, preferFullSize: Bool = false) -> URL? {
+    /// Cover art URL. On Funnel/remote hosts, `size` is clamped (with a quality
+    /// floor) unless `preferFullSize` is set (e.g. offline download cache).
+    func coverArtURL(id: String?, size: Int = 800, preferFullSize: Bool = false) -> URL? {
         guard let id else { return nil }
         let resolved = preferFullSize
-            ? size
+            ? max(size, PlaybackPreferences.minimumCoverSize)
             : PlaybackPreferences.clampedCoverSize(size, serverHost: account.serverURL.host)
         return endpointURL("getCoverArt", parameters: [
             URLQueryItem(name: "id", value: id),

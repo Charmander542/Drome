@@ -130,11 +130,22 @@ struct AlbumDetailView: View {
                 }
             }
 
+            if songsReady, !allSongs.isEmpty {
+                Section {
+                    ListSummaryRow(text: ListSummaryRow.text(
+                        year: album.year,
+                        songCount: allSongs.count,
+                        seconds: album.duration ?? allSongs.compactMap(\.duration).reduce(0, +)))
+                }
+                .listSectionSeparator(.hidden)
+            }
+
             if songsReady {
                 SpotifyMissingTracksSection(
                     buttonTitle: "Find songs on this album you’re missing",
                     query: spotifyAlbumQuery(album),
-                    ownedSongs: allSongs
+                    ownedSongs: allSongs,
+                    showsSubtitle: false
                 )
             }
         }
@@ -144,7 +155,7 @@ struct AlbumDetailView: View {
         .scrollIndicators(.hidden)
         .background(
             ArtworkCanvas(
-                coverURL: session.artworkURL(id: album.coverArt ?? album.id, size: 300),
+                coverURL: session.artworkURL(id: album.coverArt ?? album.id, size: 800),
                 cacheKey: album.coverArt ?? album.id)
         )
         .toolbar {
@@ -205,8 +216,8 @@ struct AlbumDetailView: View {
 
     private func header(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
         VStack(spacing: DromeTheme.Space.lg) {
-            RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 600))
-                .frame(width: 220, height: 220)
+            RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 800))
+                .frame(width: 240, height: 240)
                 .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 12, y: 6)
 
@@ -222,19 +233,24 @@ struct AlbumDetailView: View {
                         artistId: album.artistId)
                 }
 
+                // Genre · year · lossless under the artist (Aura / sleeve-style chips).
+                // Track count + duration close the song list instead.
+                if let detail = detailMetaLine(album) {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                        .multilineTextAlignment(.center)
+                }
+
                 HStack(spacing: 6) {
                     if let rating = album.userRating, rating > 0 {
                         RatingBadge(rating: rating, size: 11)
                     }
-                    Text(metaLine(album))
-                        .font(.caption)
-                        .foregroundStyle(DromeTheme.muted)
+                    StarRatingControl(rating: album.userRating ?? 0, size: 18) { newRating in
+                        Task { await rateAlbum(album, rating: newRating) }
+                    }
                 }
-
-                StarRatingControl(rating: album.userRating ?? 0, size: 18) { newRating in
-                    Task { await rateAlbum(album, rating: newRating) }
-                }
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
 
@@ -293,15 +309,29 @@ struct AlbumDetailView: View {
         }
     }
 
-    private func metaLine(_ album: AlbumWithSongs) -> String {
+    /// Genre · year · losslessness for the header (count/time live at list foot).
+    private func detailMetaLine(_ album: AlbumWithSongs) -> String? {
         var parts: [String] = []
-        if let year = album.year { parts.append(String(year)) }
-        let count = album.songCount ?? album.songs.count
-        if count > 0 { parts.append(Playlist.songCountLabel(count)) }
-        if let duration = album.duration {
-            parts.append(Formatters.longDuration(seconds: duration))
+        if let genre = album.genre?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !genre.isEmpty {
+            parts.append(genre)
         }
+        if let year = album.year {
+            parts.append(String(year))
+        }
+        if albumLooksLossless(album) {
+            parts.append(String(localized: "Lossless"))
+        }
+        guard !parts.isEmpty else { return nil }
         return parts.joined(separator: " · ")
+    }
+
+    /// True when most tracks look like library lossless (FLAC/ALAC/WAV…).
+    private func albumLooksLossless(_ album: AlbumWithSongs) -> Bool {
+        let songs = album.songs
+        guard !songs.isEmpty else { return false }
+        let lossless = songs.filter(\.needsSoloStream).count
+        return lossless * 2 >= songs.count
     }
 
     private func spotifyAlbumQuery(_ album: AlbumWithSongs) -> String {
@@ -346,7 +376,7 @@ struct AlbumDetailView: View {
             LibraryDetailCache.store(album: loaded)
             let songs = loaded.songs
             var coverURLs = songs.prefix(24).compactMap { session.artworkURL(for: $0, size: 96) }
-            if let hero = session.artworkURL(id: loaded.coverArt ?? loaded.id, size: 600) {
+            if let hero = session.artworkURL(id: loaded.coverArt ?? loaded.id, size: 800) {
                 coverURLs.insert(hero, at: 0)
             }
             ImageLoader.shared.prefetch(coverURLs, limit: 25, priority: .userInitiated)
