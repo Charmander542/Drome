@@ -130,11 +130,12 @@ struct HorizontalRecentRail: View {
             .disabled(spinningVibe != nil)
 
         } else if let mix = dailyMixes.first(where: { $0.title == name }) {
-            // Same as the Daily Mixes rail: open the mix (collage cover), don't autoplay.
+            // Same cover as Made for you, but show the artist/daypart caption —
+            // Continue needs that cue; the Made for you rail stays cover-only.
             NavigationLink {
                 DailyMixDetailView(mix: mix)
             } label: {
-                DailyMixCard(mix: mix)
+                DailyMixCard(mix: mix, showsSubtitle: true)
             }
             .buttonStyle(.plain)
             .hoverEffectDisabled()
