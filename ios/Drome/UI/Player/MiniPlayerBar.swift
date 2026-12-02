@@ -93,8 +93,10 @@ struct MiniPlayerBar: View {
             .padding(.vertical, 8)
             .background {
                 ZStack(alignment: .bottom) {
+                    // Opaque pill — translucent fills made rows look reachable
+                    // while the overlay still ate taps.
                     RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
-                        .fill(DromeTheme.elevated.opacity(0.94))
+                        .fill(DromeTheme.elevated)
                     RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                         .fill(washColor.opacity(remote ? 0.42 : 0.28))
                     RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
@@ -109,11 +111,11 @@ struct MiniPlayerBar: View {
                 .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 .animation(.easeInOut(duration: 0.85), value: washColor)
             }
+            .contentShape(
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
             .padding(.horizontal, 8)
             .padding(.top, 6)
             .padding(.bottom, 2)
-            // Outer gaps stay clear so tab content shows through around the pill.
-            .background(Color.clear)
             .onAppear { reloadPages(keepingDrag: false) }
             .onChange(of: current.song.id) { _, _ in
                 guard !swipeAnimating else { return }

@@ -148,7 +148,7 @@ extension EnvironmentValues {
 
 enum MiniPlayerMetrics {
     /// Art (48) + vertical padding (16) + outer gaps (~8) + slack.
-    /// Used until the live mini player reports its height.
+    /// Used until the live mini player reports its measured height.
     static let clearanceHeight: CGFloat = 76
 }
 
@@ -169,12 +169,12 @@ extension View {
     }
 
     /// Keeps scrollable content clear of the floating mini player. No-op when clearance is 0.
-    /// Prefer applying once per navigation stack; also safe on individual lists.
+    /// Apply inside a `NavigationStack` so the UIKit inset probe can find the nav controller.
     ///
     /// At accessibility sizes this also sets a bottom `contentMargins` (iOS 17+;
     /// this app deploys on iOS 18) so lists can scroll the last row above the
     /// bar. The navigation safe-area inset alone does not. Default size leaves
-    /// that margin at 0 so it does not stack on the 76pt inset.
+    /// that margin at 0 so it does not stack on the measured mini-player inset.
     func dromeMiniPlayerClearance(_ height: CGFloat? = nil) -> some View {
         modifier(MiniPlayerClearanceModifier(overrideHeight: height))
     }
@@ -202,6 +202,8 @@ private struct MiniPlayerClearanceModifier: ViewModifier {
         // contentMargins is iOS 17+ / tvOS 17+; both targets deploy on 18.
         #if os(iOS)
         content
+            // `amount` is the mini player's measured height. Every page on
+            // this stack, including pushes, reserves that much bottom space.
             .contentMargins(.bottom, scrollMargin, for: .scrollContent)
             .background {
                 MiniPlayerSafeAreaSync(bottomInset: amount)
@@ -270,6 +272,17 @@ private struct MiniPlayerSafeAreaSync: UIViewControllerRepresentable {
                 if let nav = page as? UINavigationController { return nav }
                 if let nav = page.navigationController { return nav }
                 current = page.parent
+            }
+            // Walk up from our UIView — clearance used to sit outside the
+            // NavigationStack and never found a controller, leaving rows under
+            // the floating pill.
+            var responder: UIResponder? = view.superview
+            while let node = responder {
+                if let vc = node as? UIViewController {
+                    if let nav = vc as? UINavigationController { return nav }
+                    if let nav = vc.navigationController { return nav }
+                }
+                responder = node.next
             }
             return nil
         }

@@ -148,8 +148,9 @@ private struct PodcastMiniPlayerChrome: View {
         .padding(.vertical, 8)
         .background {
             ZStack(alignment: .bottom) {
+                // Match music mini: opaque pill, not material glass.
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(DromeTheme.elevated)
 
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.isPlaying)) { context in
                     GeometryReader { geo in
@@ -170,11 +171,10 @@ private struct PodcastMiniPlayerChrome: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 8)
         .padding(.top, 6)
         .padding(.bottom, 2)
-        // Outer gaps stay clear so tab content shows through around the pill.
-        .background(Color.clear)
         .id(episode.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("podcast-mini-player")
