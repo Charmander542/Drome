@@ -133,6 +133,8 @@ func lyricsQuality(lrc string) int {
 }
 
 // syncRecentAfterDownload writes LRCLIB synced .lrc next to files touched by this job.
+// Retag/unify often bumps mtimes on sibling album tracks — never stamp this
+// job's lyrics onto those unrelated files.
 func (s *lyricsSyncer) syncRecentAfterDownload(ctx context.Context, title, artist, album string, since time.Time) {
 	if s == nil || !s.cfg.Enabled {
 		return
@@ -143,18 +145,19 @@ func (s *lyricsSyncer) syncRecentAfterDownload(ctx context.Context, title, artis
 	}
 	wrote := 0
 	for _, audio := range paths {
+		ia, ial, it := inferMetaFromPath(s.musicDir, audio)
+		if !lyricsPathMatchesDownload(title, it) {
+			continue
+		}
 		t, a, al := title, artist, album
-		if t == "" || a == "" {
-			ia, ial, it := inferMetaFromPath(s.musicDir, audio)
-			if t == "" {
-				t = it
-			}
-			if a == "" {
-				a = ia
-			}
-			if al == "" {
-				al = ial
-			}
+		if t == "" {
+			t = it
+		}
+		if a == "" {
+			a = ia
+		}
+		if al == "" {
+			al = ial
 		}
 		if t == "" {
 			continue
@@ -628,6 +631,16 @@ func absFloat(v float64) float64 {
 		return -v
 	}
 	return v
+}
+
+// lyricsPathMatchesDownload reports whether a recently-touched audio file
+// belongs to this wishlist download. Empty jobTitle means playlist/album jobs
+// that sync each file under its own inferred title.
+func lyricsPathMatchesDownload(jobTitle, fileTitle string) bool {
+	if strings.TrimSpace(jobTitle) == "" {
+		return true
+	}
+	return fileTitle != "" && titlesMatch(fileTitle, jobTitle)
 }
 
 func recentAudioPaths(root string, since time.Time) []string {

@@ -35,15 +35,18 @@ const (
 )
 
 type downloadConfig struct {
-	Enabled      bool
-	MusicDir     string
-	SpotiflacBin string
-	RetagBin     string
-	GenreBin     string
-	Services     []string
-	Timeout      time.Duration
-	MaxAttempts  int
-	RetryBase    time.Duration
+	Enabled  bool
+	MusicDir string
+	// RemoteMusicDir is the pre-transcoded MP3 mirror (Funnel guests). When
+	// placing a recording under a second album, we copy the matching MP3 too.
+	RemoteMusicDir string
+	SpotiflacBin   string
+	RetagBin       string
+	GenreBin       string
+	Services       []string
+	Timeout        time.Duration
+	MaxAttempts    int
+	RetryBase      time.Duration
 	// SingleAlternates: when a Spotify Singles exclusive fails every provider,
 	// search Spotify for the nearest non-exclusive recording and download that.
 	SingleAlternates bool
@@ -55,6 +58,7 @@ func downloadConfigFromEnv() downloadConfig {
 	cfg := downloadConfig{
 		Enabled:          enabled == "1" || enabled == "true" || enabled == "yes",
 		MusicDir:         envOr("DROME_MUSIC_DIR", "/music"),
+		RemoteMusicDir:   envOr("DROME_REMOTE_MUSIC_DIR", ""),
 		SpotiflacBin:     envOr("DROME_SPOTIFLAC_BIN", "mornye"),
 		RetagBin:         envOr("DROME_RETAG_BIN", "drome-retag"),
 		GenreBin:         envOr("DROME_GENRE_BIN", "drome-genre-tag"),
@@ -63,7 +67,9 @@ func downloadConfigFromEnv() downloadConfig {
 		RetryBase:        envDuration("DROME_DOWNLOAD_RETRY_BASE", 2*time.Minute),
 		SingleAlternates: alts == "1" || alts == "true" || alts == "yes",
 	}
-	raw := envOr("DROME_SPOTIFLAC_SERVICES", "tidal,qobuz,amazon,deezer,youtube")
+	// Default omits youtube: with --quality LOSSLESS --no-fallback, YouTube
+	// cannot satisfy the tier and only burns Turnstile time / risk of junk.
+	raw := envOr("DROME_SPOTIFLAC_SERVICES", "tidal,qobuz,amazon,deezer")
 	for _, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
@@ -71,7 +77,7 @@ func downloadConfigFromEnv() downloadConfig {
 		}
 	}
 	if len(cfg.Services) == 0 {
-		cfg.Services = []string{"tidal", "qobuz", "amazon", "youtube"}
+		cfg.Services = []string{"tidal", "qobuz", "amazon", "deezer"}
 	}
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 1
@@ -283,14 +289,62 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 		}
 	}
 
-	if e.Kind == "track" && w.alreadyHave(ctx, e.Title, e.Artist) {
-		logf("skip download id=%d already have %q — %q", e.ID, e.Artist, e.Title)
-		w.setPhase("skipped", "already in library")
-		w.syncSourcePlaylist(ctx, e, e, false)
-		if err := w.store.delete(e.ID); err != nil {
-			_ = w.store.setStatus(e.ID, statusSkipped, "already in library")
+	if e.Kind == "track" {
+		q := entryRecordingQuery(e)
+		// Always scrub junk first so a WebM-as-opus cannot look like "already have".
+		w.removeJunkStubsFor(q)
+		if hit := findLibraryRecording(w.cfg.MusicDir, q); hit != nil && hit.SameAlbum {
+			if !audioFileLooksLibraryQuality(hit.Path) {
+				logf("remove invalid already-have %s for id=%d", hit.Path, e.ID)
+				_ = os.Remove(hit.Path)
+			} else {
+				logf("skip download id=%d already on album %q — %q / %q", e.ID, hit.Album, e.Artist, e.Title)
+				// Still retag so leftover Mornye release tags (date/tracktotal/label)
+				// cannot leave Navidrome showing two albums for one folder.
+				w.setPhase("retag", "unifying existing album tags")
+				if err := w.retagExisting(ctx, e, hit.Path); err != nil {
+					// Never drop the wishlist row with broken tags — retry retag.
+					w.fail(e, attempt, fmt.Errorf("retag existing: %w", err))
+					return
+				}
+				if err := verifyTrackInLibrary(w.cfg.MusicDir, e); err != nil {
+					w.fail(e, attempt, fmt.Errorf("accept existing: %w", err))
+					return
+				}
+				w.setPhase("skipped", "already in library")
+				w.syncSourcePlaylist(ctx, e, e, false)
+				if err := w.triggerScan(parent); err != nil {
+					logf("navidrome scan trigger: %v", err)
+				}
+				if err := w.store.delete(e.ID); err != nil {
+					_ = w.store.setStatus(e.ID, statusSkipped, "already in library")
+				}
+				return
+			}
 		}
-		return
+		if hit := recordingExistsElsewhere(w.cfg.MusicDir, q); hit != nil {
+			logf("place recording copy id=%d from %s → album %q", e.ID, hit.Rel, e.Album)
+			w.setPhase("place-copy", "reusing existing recording under new album")
+			res, err := w.placeRecordingCopy(ctx, e, hit.Path)
+			if err != nil {
+				w.fail(e, attempt, fmt.Errorf("place recording copy: %w", err))
+				return
+			}
+			logf("place recording ok id=%d action=%s dest=%s remote=%s",
+				e.ID, res.Action, res.Dest, res.Remote)
+			w.setPhase("scan", "triggering Navidrome scan")
+			if err := w.triggerScan(parent); err != nil {
+				logf("navidrome scan trigger: %v (library will pick up on next scheduled scan)", err)
+			}
+			w.setPhase("finishing", "syncing playlists")
+			w.syncSourcePlaylist(parent, e, e, true)
+			if err := w.store.delete(e.ID); err != nil {
+				logf("delete completed wishlist entry id=%d: %v", e.ID, err)
+				_ = w.store.setAcquired(e.ID, true)
+				_ = w.store.setStatus(e.ID, statusDone, "placed album copy")
+			}
+			return
+		}
 	}
 
 	w.setPhase("spotiflac", "running SpotiFLAC")
@@ -328,6 +382,15 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 		// Audio may already be on disk — still treat as failure so we retry
 		// retag rather than deleting the wishlist row with broken tags.
 		w.fail(e, attempt, fmt.Errorf("retag: %w", err))
+		return
+	}
+
+	// Hard accept gate: never clear the wishlist unless the library has a
+	// usable file with basic identity tags for this recording.
+	w.setPhase("verify", "confirming library audio")
+	if err := verifyTrackInLibrary(w.cfg.MusicDir, &retagEntry); err != nil {
+		w.removeJunkStubsFor(entryRecordingQuery(&retagEntry))
+		w.fail(e, attempt, fmt.Errorf("accept: %w", err))
 		return
 	}
 
@@ -411,12 +474,6 @@ func (w *downloadWorker) expandGroupedEntry(ctx context.Context, e *entry) (int,
 		if strings.TrimSpace(t.Title) == "" || t.SpotifyID == "" {
 			continue
 		}
-		if w.alreadyHave(ctx, t.Title, t.Artist) {
-			continue
-		}
-		if existing, err := w.store.findActiveByTitleArtist(e.Owner, "track", t.Title, t.Artist); err == nil && existing != nil {
-			continue
-		}
 		if t.Album == "" && e.Kind == "album" {
 			t.Album = name
 		}
@@ -435,11 +492,20 @@ func (w *downloadWorker) expandGroupedEntry(ctx context.Context, e *entry) (int,
 			Artist:             t.Artist,
 			AlbumArtist:        t.AlbumArtist,
 			Album:              t.Album,
+			UPC:                t.UPC,
+			ISRC:               t.ISRC,
+			SpotifyAlbumID:     t.SpotifyAlbumID,
 			CoverURL:           t.CoverURL,
 			Status:             status,
 			SourcePlaylistID:   e.SpotifyID,
 			SourcePlaylistName: name,
 			CreatedAt:          now,
+		}
+		if recordingOwnedOnAlbum(w.cfg.MusicDir, entryRecordingQuery(&te)) {
+			continue
+		}
+		if existing, err := w.store.findActiveByTitleArtistAlbum(e.Owner, "track", t.Title, t.Artist, t.Album); err == nil && existing != nil {
+			continue
 		}
 		if te.SpotifyURL == "" {
 			te.SpotifyURL = "https://open.spotify.com/track/" + t.SpotifyID
@@ -471,6 +537,17 @@ func (w *downloadWorker) expandGroupedEntry(ctx context.Context, e *entry) (int,
 func (w *downloadWorker) fail(e *entry, attempt int, err error) {
 	msg := truncate(err.Error(), 500)
 	backoff := w.retryBackoff(attempt, err.Error())
+	// Turnstile / signed-session pauses are infrastructure, not a bad track —
+	// park the job without burning attempt budget so the queue recovers after
+	// cooldown instead of permanently failing after 5 short pauses.
+	if isProviderVerificationError(msg) {
+		logf("download defer id=%d attempt=%d/%d verification — %s (retry in %s)",
+			e.ID, e.Attempts, w.cfg.MaxAttempts, truncate(msg, 120), backoff.Round(time.Second))
+		if markErr := w.store.scheduleRetry(e.ID, msg, e.Attempts, backoff); markErr != nil {
+			logf("schedule verification retry id=%d: %v", e.ID, markErr)
+		}
+		return
+	}
 	logf("download failed id=%d attempt=%d: %v (retry in %s)", e.ID, attempt, err, backoff.Round(time.Second))
 	if markErr := w.store.markFailed(e.ID, msg, attempt, w.cfg.MaxAttempts, backoff); markErr != nil {
 		logf("mark failed id=%d: %v", e.ID, markErr)
@@ -673,16 +750,19 @@ func (w *downloadWorker) runSpotiflac(ctx context.Context, spotifyURL string) er
 	err = cmd.Wait()
 
 	out := strings.TrimSpace(capture.String())
-	if soft := spotiflacSoftFailure(out); soft != "" {
+	wroteAudio := recentAudioExists(w.cfg.MusicDir, started)
+	if soft := spotiflacSoftFailure(out); soft != "" && !wroteAudio {
 		// SpotiFLAC (and older wrappers) often exit 0 after "Successful: 0".
 		// Prefer the soft reason; append only the useful tail (not the banner).
+		// Mornye 2.2.x can still write a FLAC then print Successful: 0 after a
+		// secondary provider Turnstile miss — trust the file when present.
 		tail := truncate(spotiflacFailureTail(out), 800)
 		if tail != "" {
 			return fmt.Errorf("spotiflac: %s\n%s", soft, tail)
 		}
 		return fmt.Errorf("spotiflac: %s", soft)
 	}
-	if err != nil {
+	if err != nil && !wroteAudio {
 		if out == "" {
 			return fmt.Errorf("spotiflac: %w", err)
 		}
@@ -690,7 +770,7 @@ func (w *downloadWorker) runSpotiflac(ctx context.Context, spotifyURL string) er
 	}
 	// Silent no-op (no extensions / no summary): treat as failure so retag
 	// is not blamed for empty output.
-	if !recentAudioExists(w.cfg.MusicDir, started) {
+	if !wroteAudio {
 		detail := "no audio files written"
 		if soft := strings.TrimSpace(out); soft != "" {
 			detail = truncate(soft, 500)
@@ -717,13 +797,62 @@ func recentAudioExists(root string, since time.Time) bool {
 		if err != nil {
 			return nil
 		}
-		if info.ModTime().Unix() >= cutoff {
+		if info.ModTime().Unix() >= cutoff && audioFileLooksValid(path) {
 			found = true
 			return fs.SkipAll
 		}
 		return nil
 	})
 	return found
+}
+
+// removeJunkStubsFor deletes tiny/WebM leftovers that match this track so a
+// fresh download is not blocked by a fake "already have" file on disk.
+func (w *downloadWorker) removeJunkStubsFor(q recordingQuery) {
+	if w == nil || w.cfg.MusicDir == "" || strings.TrimSpace(q.Title) == "" {
+		return
+	}
+	_ = filepath.WalkDir(w.cfg.MusicDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			if d != nil && d.IsDir() {
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || strings.EqualFold(name, "Playlists") {
+					if path != w.cfg.MusicDir {
+						return filepath.SkipDir
+					}
+				}
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		switch ext {
+		case ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".aiff":
+		default:
+			return nil
+		}
+		if audioFileLooksValid(path) {
+			return nil
+		}
+		stem := fileTitleKey(d.Name())
+		if !titlesMatch(stem, q.Title) {
+			return nil
+		}
+		rel, _ := filepath.Rel(w.cfg.MusicDir, path)
+		parts := strings.Split(rel, string(filepath.Separator))
+		dirArtist := ""
+		if len(parts) >= 2 {
+			dirArtist = parts[0]
+		}
+		if q.Artist != "" && dirArtist != "" && !isCompilationArtist(dirArtist) && !artistsMatch(dirArtist, q.Artist) {
+			return nil
+		}
+		if err := os.Remove(path); err != nil {
+			logf("remove junk stub %s: %v", path, err)
+			return nil
+		}
+		logf("removed junk library stub %s", path)
+		return nil
+	})
 }
 
 // spotiflacSoftFailure detects session summaries where every track failed but
@@ -814,31 +943,49 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
+func (w *downloadWorker) resolveRetagBin() (string, error) {
+	bin := w.cfg.RetagBin
+	if bin == "" {
+		return "", nil
+	}
+	if _, err := exec.LookPath(bin); err == nil {
+		return bin, nil
+	}
+	candidates := []string{
+		"/usr/local/bin/drome-retag",
+		filepath.Join(filepath.Dir(w.cfg.SpotiflacBin), "retag.py"),
+		"retag.py",
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("retag binary not found (%s)", bin)
+}
+
 // retagRecent applies wishlist Spotify metadata onto files touched by the job
 // so Navidrome never indexes Amazon ASINs / hex stubs as titles.
 func (w *downloadWorker) retagRecent(ctx context.Context, e *entry, started time.Time) error {
-	bin := w.cfg.RetagBin
-	if bin == "" {
+	return w.runRetag(ctx, e, started, nil)
+}
+
+// retagExisting retags a known library path (already-have skip) so leftover
+// Mornye release tags cannot leave Navidrome with two albums in one folder.
+func (w *downloadWorker) retagExisting(ctx context.Context, e *entry, path string) error {
+	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	if _, err := exec.LookPath(bin); err != nil {
-		// Fall back to alongside the spotiflac wrapper / repo script.
-		candidates := []string{
-			"/usr/local/bin/drome-retag",
-			filepath.Join(filepath.Dir(w.cfg.SpotiflacBin), "retag.py"),
-			"retag.py",
-		}
-		found := ""
-		for _, c := range candidates {
-			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				found = c
-				break
-			}
-		}
-		if found == "" {
-			return fmt.Errorf("retag binary not found (%s)", bin)
-		}
-		bin = found
+	return w.runRetag(ctx, e, time.Time{}, []string{path})
+}
+
+func (w *downloadWorker) runRetag(ctx context.Context, e *entry, started time.Time, files []string) error {
+	bin, err := w.resolveRetagBin()
+	if err != nil {
+		return err
+	}
+	if bin == "" {
+		return nil
 	}
 
 	kind := e.Kind
@@ -865,6 +1012,10 @@ func (w *downloadWorker) retagRecent(ctx context.Context, e *entry, started time
 		title, artist, album, albumArtist, upc = "", "", "", "", ""
 	}
 
+	since := started.Unix()
+	if since <= 0 {
+		since = time.Now().Unix()
+	}
 	args := []string{
 		"--music-dir", w.cfg.MusicDir,
 		"--kind", kind,
@@ -873,7 +1024,15 @@ func (w *downloadWorker) retagRecent(ctx context.Context, e *entry, started time
 		"--album-artist", albumArtist,
 		"--album", album,
 		"--upc", upc,
-		"--since-epoch", fmt.Sprintf("%d", started.Unix()),
+		"--isrc", e.ISRC,
+		"--since-epoch", fmt.Sprintf("%d", since),
+	}
+	if len(files) > 0 {
+		payload, err := json.Marshal(files)
+		if err != nil {
+			return fmt.Errorf("files-json: %w", err)
+		}
+		args = append(args, "--files-json", string(payload))
 	}
 	var cmd *exec.Cmd
 	if strings.HasSuffix(bin, ".py") {
@@ -950,21 +1109,49 @@ func (w *downloadWorker) tagGenreRecent(ctx context.Context, e *entry, started t
 	return nil
 }
 
+func entryRecordingQuery(e *entry) recordingQuery {
+	if e == nil {
+		return recordingQuery{}
+	}
+	return recordingQuery{
+		Title:          e.Title,
+		Artist:         e.Artist,
+		Album:          e.Album,
+		AlbumArtist:    e.AlbumArtist,
+		UPC:            e.UPC,
+		ISRC:           e.ISRC,
+		SpotifyAlbumID: e.SpotifyAlbumID,
+	}
+}
+
+// alreadyHave reports whether the recording already exists under the intended
+// album. Cross-album matches return false so the worker can place a tagged copy.
 func (w *downloadWorker) alreadyHave(ctx context.Context, title, artist string) bool {
-	if strings.TrimSpace(title) == "" {
+	return w.alreadyHaveOnAlbum(ctx, recordingQuery{Title: title, Artist: artist})
+}
+
+func (w *downloadWorker) alreadyHaveOnAlbum(ctx context.Context, q recordingQuery) bool {
+	if strings.TrimSpace(q.Title) == "" && strings.TrimSpace(q.ISRC) == "" {
 		return false
 	}
-	if diskHasTrack(w.cfg.MusicDir, title, artist) {
+	if recordingOwnedOnAlbum(w.cfg.MusicDir, q) {
 		return true
 	}
-	if w.navidrome == nil {
-		return false
+	// No album context → legacy title+artist ownership (playlist skips, etc.).
+	if strings.TrimSpace(q.Album) == "" && strings.TrimSpace(q.UPC) == "" && strings.TrimSpace(q.SpotifyAlbumID) == "" {
+		if diskHasTrack(w.cfg.MusicDir, q.Title, q.Artist) {
+			return true
+		}
+		if w.navidrome == nil {
+			return false
+		}
+		creds, ok := w.scanCreds()
+		if !ok {
+			return false
+		}
+		return w.navidrome.libraryOwns(ctx, creds.user, creds.token, creds.salt, q.Title, q.Artist)
 	}
-	creds, ok := w.scanCreds()
-	if !ok {
-		return false
-	}
-	return w.navidrome.libraryOwns(ctx, creds.user, creds.token, creds.salt, title, artist)
+	return false
 }
 
 func (w *downloadWorker) rememberOperatorCreds(creds subsonicCreds) {
@@ -976,6 +1163,7 @@ func (w *downloadWorker) rememberOperatorCreds(creds subsonicCreds) {
 	w.operatorCreds = creds
 	w.operatorOK = true
 	w.operatorCredsMu.Unlock()
+	persistOperatorCreds(creds)
 	// First authenticated app session after boot: catch Navidrome playlists up
 	// with files downloaded while SCAN_* / cached creds were unavailable.
 	if first {
@@ -994,11 +1182,59 @@ func (w *downloadWorker) scanCreds() (subsonicCreds, bool) {
 		return subsonicCreds{}, false
 	}
 	w.operatorCredsMu.RLock()
-	defer w.operatorCredsMu.RUnlock()
-	if !w.operatorOK {
+	if w.operatorOK {
+		c := w.operatorCreds
+		w.operatorCredsMu.RUnlock()
+		return c, true
+	}
+	w.operatorCredsMu.RUnlock()
+	// Survive restarts so the morning Discover job can run without an open app.
+	if c, ok := loadPersistedOperatorCreds(); ok {
+		w.operatorCredsMu.Lock()
+		w.operatorCreds = c
+		w.operatorOK = true
+		w.operatorCredsMu.Unlock()
+		return c, true
+	}
+	return subsonicCreds{}, false
+}
+
+type persistedOperatorCreds struct {
+	User  string `json:"user"`
+	Token string `json:"token"`
+	Salt  string `json:"salt"`
+}
+
+func operatorCredsPath() string {
+	db := envOr("DROME_DB_PATH", "/data/drome.db")
+	return filepath.Join(filepath.Dir(db), "operator-subsonic.json")
+}
+
+func persistOperatorCreds(creds subsonicCreds) {
+	path := operatorCredsPath()
+	raw, err := json.Marshal(persistedOperatorCreds{
+		User: creds.user, Token: creds.token, Salt: creds.salt,
+	})
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+func loadPersistedOperatorCreds() (subsonicCreds, bool) {
+	raw, err := os.ReadFile(operatorCredsPath())
+	if err != nil {
 		return subsonicCreds{}, false
 	}
-	return w.operatorCreds, true
+	var c persistedOperatorCreds
+	if json.Unmarshal(raw, &c) != nil || c.User == "" || c.Token == "" || c.Salt == "" {
+		return subsonicCreds{}, false
+	}
+	return subsonicCreds{user: c.User, token: c.Token, salt: c.Salt}, true
 }
 
 // ensurePlaylistMirror creates a Navidrome playlist for the Spotify import
@@ -1006,7 +1242,7 @@ func (w *downloadWorker) scanCreds() (subsonicCreds, bool) {
 // being appended during background downloads. Public only when the requester
 // is not Charlie (see shareImportedPlaylist).
 func (w *downloadWorker) ensurePlaylistMirror(ctx context.Context, owner, spotifyID, name string) {
-	if w == nil || w.navidrome == nil || spotifyID == "" {
+	if w == nil || w.navidrome == nil || spotifyID == "" || !isRealSpotifyCatalogID(spotifyID) {
 		return
 	}
 	name = strings.TrimSpace(name)
@@ -1270,6 +1506,11 @@ func (w *downloadWorker) refreshAllMirroredPlaylists(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		default:
+		}
+		if !isRealSpotifyCatalogID(m.SpotifyID) {
+			logf("dropping non-Spotify playlist mirror %q (%s)", m.Name, m.SpotifyID)
+			_ = w.store.deletePlaylistMirror(m.Owner, m.SpotifyID)
+			continue
 		}
 		name := m.Name
 		if strings.TrimSpace(name) == "" {

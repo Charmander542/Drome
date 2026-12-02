@@ -31,6 +31,24 @@ FEAT_SPLIT = re.compile(
 )
 GUEST_JOIN = re.compile(r",\s+")
 YEAR_SUFFIX = re.compile(r"\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$")
+# Edition/version suffixes that otherwise create a second "Starboy" album.
+EDITION_SUFFIX = re.compile(
+    r"""
+    \s*[\(\[]?\s*(?:
+        deluxe(?:\s+edition)? |
+        expanded(?:\s+edition)? |
+        (?:super\s+)?deluxe |
+        bonus\s+track\s+version |
+        digital\s+(?:deluxe|version) |
+        remaster(?:ed)?(?:\s+edition)? |
+        anniversary(?:\s+edition)? |
+        explicit\s+version |
+        clean\s+version |
+        extended\s+edition
+    )\s*[\)\]]?\s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 # Band-name continuations after a comma — not Spotify guest credits.
 BAND_COMMA_CONTINUATION = re.compile(
     r"^(New|Old|Young|Little|Big)\s+\S+", re.IGNORECASE
@@ -131,8 +149,13 @@ def primary_artist(name: str) -> str:
 
 
 def normalize_album_name(album: str) -> str:
-    """Collapse year-only path noise so sibling folders merge."""
-    a = YEAR_SUFFIX.sub("", album or "").strip().lower()
+    """Collapse year/edition path noise so sibling folders merge.
+
+    'Starboy' and 'Starboy (Deluxe)' must share one identity so Mornye's
+    deluxe download cannot leave a second album beside the standard release.
+    """
+    a = YEAR_SUFFIX.sub("", album or "").strip()
+    a = EDITION_SUFFIX.sub("", a).strip().lower()
     return re.sub(r"\s+", " ", a)
 
 
@@ -143,7 +166,10 @@ def normalize_album_key(artist: str, album: str) -> str:
 def title_key(path: Path) -> str:
     stem = path.stem
     m = re.match(r"^\d+\s*[-.]\s*(.+)$", stem)
-    return (m.group(1) if m else stem).strip().lower()
+    title = (m.group(1) if m else stem).strip()
+    # Feat. suffixes must not keep two copies of the same recording.
+    title = FEAT_SPLIT.split(title, maxsplit=1)[0].strip()
+    return title.lower()
 
 
 def easy_get(audio, key: str) -> str:
@@ -182,14 +208,104 @@ def read_title(audio) -> str:
     return ""
 
 
+# Mornye/provider release fields that differ per track and split one folder
+# into multiple Navidrome albums (seen with Starboy date=2023 vs 2016).
+RELEASE_SPLITTER_KEYS = (
+    "catalognumber",
+    "asin",
+    "musicbrainz_releasegroupid",
+    "musicbrainz_releasetrackid",
+    "musicbrainz_albumartistid",
+    "media",
+    "packaging",
+    "releasestatus",
+    "releasecountry",
+    "releasetype",
+    "releasequality",
+    "organization",
+    "label",
+    "publisher",
+    "originaldate",
+    "originalyear",
+    "releasedate",
+    "disambiguation",
+    "itunesadvisory",
+    "barcode",  # kept via upc when we write; raw barcode alone still splits
+)
+
+
 def drop_splitter_tags(audio) -> None:
-    """Provider catalog/ASIN/release-group ids split one album in Navidrome."""
-    for key in ("catalognumber", "asin", "musicbrainz_releasegroupid"):
+    """Strip provider release-identity tags that split one album in Navidrome."""
+    for key in RELEASE_SPLITTER_KEYS:
         try:
             if key in audio:
                 del audio[key]
         except Exception:
             pass
+
+
+def _year_from_tag(val: str) -> str:
+    m = re.search(r"(19|20)\d{2}", val or "")
+    return m.group(0) if m else ""
+
+
+def folder_release_year(folder: Path, preferred: str = "") -> str:
+    """Pick one album year for every track in the folder."""
+    pref = _year_from_tag(preferred)
+    if pref:
+        return pref
+    years: Counter[str] = Counter()
+    scored: list[tuple[int, str]] = []  # (tracktotal, year)
+    for path in folder.iterdir():
+        if path.suffix.lower() not in AUDIO_EXTS:
+            continue
+        try:
+            audio = MutagenFile(path, easy=True)
+        except Exception:
+            continue
+        year = _year_from_tag(easy_get(audio, "date") or easy_get(audio, "year"))
+        if not year:
+            year = _year_from_tag(
+                easy_get(audio, "originaldate") or easy_get(audio, "originalyear")
+            )
+        if year:
+            years[year] += 1
+            total = 0
+            raw = easy_get(audio, "tracktotal") or easy_get(audio, "totaltracks")
+            try:
+                total = int(str(raw).split("/")[0])
+            except ValueError:
+                total = 0
+            scored.append((total, year))
+    if not years:
+        return ""
+    # Prefer year from the fullest release (tracktotal), then majority vote.
+    if scored:
+        scored.sort(key=lambda row: (row[0], -int(row[1])), reverse=True)
+        if scored[0][0] > 1:
+            return scored[0][1]
+    return years.most_common(1)[0][0]
+
+
+def folder_track_total(folder: Path) -> int:
+    n = sum(
+        1
+        for path in folder.iterdir()
+        if path.is_file() and path.suffix.lower() in AUDIO_EXTS
+    )
+    best = n
+    for path in folder.iterdir():
+        if path.suffix.lower() not in AUDIO_EXTS:
+            continue
+        try:
+            audio = MutagenFile(path, easy=True)
+            raw = easy_get(audio, "tracktotal") or easy_get(audio, "totaltracks")
+            total = int(str(raw).split("/")[0])
+            if total > best:
+                best = total
+        except Exception:
+            continue
+    return best
 
 
 def write_tags(
@@ -202,6 +318,7 @@ def write_tags(
     trackno: int | None,
     upc: str,
     mbid: str,
+    isrc: str = "",
 ) -> None:
     audio = MutagenFile(path, easy=True)
     if audio is None:
@@ -234,6 +351,13 @@ def write_tags(
         audio["album"] = [album]
 
     drop_splitter_tags(audio)
+    # Per-track Mornye comments/URLs keep Navidrome from collapsing albums.
+    for key in ("description", "comment", "url"):
+        try:
+            if key in audio:
+                del audio[key]
+        except Exception:
+            pass
 
     if trackno and trackno > 0:
         try:
@@ -247,6 +371,12 @@ def write_tags(
                 audio[key] = [upc]
             except Exception:
                 pass
+
+    if isrc:
+        try:
+            audio["isrc"] = [isrc]
+        except Exception:
+            pass
 
     if mbid:
         try:
@@ -365,11 +495,25 @@ def folder_identity(folder: Path) -> tuple[str, str, str]:
 
 
 def unify_album_folder(
-    folder: Path, *, album_artist: str, album: str, upc: str, mbid: str
+    folder: Path,
+    *,
+    album_artist: str,
+    album: str,
+    upc: str,
+    mbid: str,
+    year: str = "",
 ) -> None:
-    """Force every file in the album folder onto one Navidrome album identity."""
+    """Force every file in the album folder onto one Navidrome album identity.
+
+    Navidrome splits same-folder tracks when date/tracktotal/label/release
+    tags disagree (Starboy landed as two albums: date 2023+tracktotal 2 vs
+    date 2016+tracktotal 18). Strip provider release junk and stamp one year
+    + tracktotal across the folder.
+    """
     if not folder.is_dir():
         return
+    canon_year = folder_release_year(folder, year)
+    canon_total = folder_track_total(folder)
     for path in folder.iterdir():
         if path.suffix.lower() not in AUDIO_EXTS:
             continue
@@ -377,6 +521,7 @@ def unify_album_folder(
             audio = MutagenFile(path, easy=True)
             if audio is None:
                 continue
+            drop_splitter_tags(audio)
             if album_artist and not is_placeholder(album_artist):
                 try:
                     audio["albumartist"] = [album_artist]
@@ -398,7 +543,28 @@ def unify_album_folder(
                     del audio["musicbrainz_albumid"]
             except Exception:
                 pass
-            drop_splitter_tags(audio)
+            if canon_year:
+                try:
+                    audio["date"] = [canon_year]
+                except Exception:
+                    pass
+                try:
+                    if "year" in audio:
+                        audio["year"] = [canon_year]
+                except Exception:
+                    pass
+            if canon_total > 0:
+                try:
+                    audio["tracktotal"] = [str(canon_total)]
+                except Exception:
+                    pass
+            # Provider comments embed per-track Spotify URLs and split identity.
+            for key in ("description", "comment", "url"):
+                try:
+                    if key in audio:
+                        del audio[key]
+                except Exception:
+                    pass
             audio.save()
         except Exception:
             continue
@@ -496,6 +662,7 @@ def process_file(
     upc: str,
     mbid: str,
     dry_run: bool,
+    isrc: str = "",
 ) -> str:
     current_title = ""
     existing_artists: list[str] = []
@@ -584,6 +751,7 @@ def process_file(
         trackno=trackno,
         upc=upc,
         mbid=mbid,
+        isrc=isrc,
     )
     if path.resolve() != dest.resolve():
         dest = move_replace(path, dest, music_dir)
@@ -596,6 +764,7 @@ def process_file(
             trackno=trackno,
             upc=upc,
             mbid=mbid,
+            isrc=isrc,
         )
     # Wishlist expands albums into per-track jobs — unify on every track write
     # so mid-album tag splits don't wait for the daily cleaner.
@@ -680,10 +849,15 @@ def main() -> int:
     ap.add_argument("--album-artist", default="", help="Primary only — used for path + albumartist tag")
     ap.add_argument("--album", default="")
     ap.add_argument("--upc", default="", help="Album UPC/barcode shared across all tracks")
+    ap.add_argument("--isrc", default="", help="Recording ISRC for identity / tags")
     ap.add_argument("--since-epoch", type=float, required=True, help="Only touch files mtime >= this")
     ap.add_argument("--files-json", default="", help="Optional explicit file list JSON array")
     ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+    # Ignore unknown flags so a newer companion binary cannot crash retag
+    # (the Mama's Boy incident: Go passed --isrc before Python accepted it).
+    args, unknown = ap.parse_known_args()
+    if unknown:
+        print(f"retag: ignoring unknown args: {unknown}", file=sys.stderr)
 
     music_dir = Path(args.music_dir)
     if not music_dir.is_dir():
@@ -747,6 +921,7 @@ def main() -> int:
                 upc=upc,
                 mbid=mbid,
                 dry_run=args.dry_run,
+                isrc=args.isrc if args.kind == "track" else "",
             )
         )
 

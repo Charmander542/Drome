@@ -67,6 +67,7 @@ struct SettingsSiriShortcutsView: View {
             .padding(.top, DromeTheme.Space.sm)
             .padding(.bottom, DromeTheme.Space.xl + 4)
         }
+        .dromeMiniPlayerClearance()
         .background(Color.black.ignoresSafeArea())
         .navigationTitle("Siri & Shortcuts")
     }
@@ -161,6 +162,7 @@ struct SettingsSiriShortcutsView: View {
                     }
                 }
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 

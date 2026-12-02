@@ -33,6 +33,23 @@ GARBAGE_TITLE = re.compile(
     r"^(?:\[[0-9a-fA-F]{5,}\]|B0[0-9A-Z]{8,}|[0-9a-fA-F]{6,}|\{[^}]*\})$"
 )
 YEAR_SUFFIX = re.compile(r"\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$")
+EDITION_SUFFIX = re.compile(
+    r"""
+    \s*[\(\[]?\s*(?:
+        deluxe(?:\s+edition)? |
+        expanded(?:\s+edition)? |
+        (?:super\s+)?deluxe |
+        bonus\s+track\s+version |
+        digital\s+(?:deluxe|version) |
+        remaster(?:ed)?(?:\s+edition)? |
+        anniversary(?:\s+edition)? |
+        explicit\s+version |
+        clean\s+version |
+        extended\s+edition
+    )\s*[\)\]]?\s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 FEAT_SPLIT = re.compile(
     r"\s+(?:feat\.?|ft\.?|featuring|with)\s+", re.IGNORECASE
 )
@@ -120,7 +137,8 @@ def primary_artist(name: str) -> str:
 
 
 def normalize_album_name(album: str) -> str:
-    a = YEAR_SUFFIX.sub("", album or "").strip().lower()
+    a = YEAR_SUFFIX.sub("", album or "").strip()
+    a = EDITION_SUFFIX.sub("", a).strip().lower()
     return re.sub(r"\s+", " ", a)
 
 
@@ -131,7 +149,9 @@ def normalize_album_key(artist: str, album: str) -> str:
 def title_key(path: Path) -> str:
     stem = path.stem
     m = re.match(r"^\d+\s*[-.]\s*(.+)$", stem)
-    return (m.group(1) if m else stem).strip().lower()
+    title = (m.group(1) if m else stem).strip()
+    title = FEAT_SPLIT.split(title, maxsplit=1)[0].strip()
+    return title.lower()
 
 
 def scan(music_dir: Path):
@@ -213,10 +233,42 @@ def scan(music_dir: Path):
     return bad, dupes, inconsistent
 
 
+RELEASE_SPLITTER_KEYS = (
+    "catalognumber",
+    "asin",
+    "musicbrainz_releasegroupid",
+    "musicbrainz_releasetrackid",
+    "musicbrainz_albumartistid",
+    "media",
+    "packaging",
+    "releasestatus",
+    "releasecountry",
+    "releasetype",
+    "releasequality",
+    "organization",
+    "label",
+    "publisher",
+    "originaldate",
+    "originalyear",
+    "releasedate",
+    "disambiguation",
+    "itunesadvisory",
+    "description",
+    "comment",
+    "url",
+)
+
+
 def write_album_tags(path: Path, *, album_artist: str, album: str, upc: str, mbid: str) -> None:
     audio = MutagenFile(path, easy=True)
     if audio is None:
         return
+    for key in RELEASE_SPLITTER_KEYS:
+        try:
+            if key in audio:
+                del audio[key]
+        except Exception:
+            pass
     if album_artist:
         try:
             audio["albumartist"] = [album_artist]

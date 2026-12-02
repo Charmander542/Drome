@@ -8,6 +8,7 @@ struct SettingsView: View {
     @EnvironmentObject private var downloads: DownloadManager
     @ObservedObject private var accentStore = AccentStore.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var path = NavigationPath()
     @State private var showAccounts = false
@@ -113,8 +114,9 @@ struct SettingsView: View {
 
     private var titleRow: some View {
         Text("Settings")
-            .font(.system(size: 34, weight: .bold))
+            .font(.largeTitle.weight(.bold))
             .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
             .padding(.bottom, 2)
@@ -153,16 +155,33 @@ struct SettingsView: View {
             Button {
                 path.append(Route.homeNetwork)
             } label: {
-                HStack {
-                    Text("Home network")
-                        .foregroundStyle(DromeTheme.accent)
-                    Spacer()
-                    Text(homeNetworkLabel)
-                        .foregroundStyle(DromeTheme.muted)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.white.opacity(0.28))
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Home network")
+                                .foregroundStyle(DromeTheme.accent)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(homeNetworkLabel)
+                                .foregroundStyle(DromeTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.28))
+                    }
+                } else {
+                    HStack {
+                        Text("Home network")
+                            .foregroundStyle(DromeTheme.accent)
+                        Spacer()
+                        Text(homeNetworkLabel)
+                            .foregroundStyle(DromeTheme.muted)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.28))
+                    }
                 }
             }
             .buttonStyle(.borderless)
@@ -337,15 +356,28 @@ struct SettingsView: View {
 
     // MARK: - Row helpers
 
+    @ViewBuilder
     private func settingsValueRow(_ title: String, value: String) -> some View {
-        HStack {
-            Text(title)
-                .foregroundStyle(.white)
-            Spacer()
-            Text(value)
-                .foregroundStyle(DromeTheme.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(value)
+                    .foregroundStyle(DromeTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.white)
+                Spacer()
+                Text(value)
+                    .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
         }
     }
 
@@ -363,16 +395,23 @@ struct SettingsView: View {
                 Image(systemName: systemImage)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(DromeTheme.accent)
-                    .frame(width: 28, alignment: .center)
+                    .frame(minWidth: 28, alignment: .center)
+                    .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.body)
-                        .foregroundStyle(.white)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        // “Appearance” hyphenates as “Appear-ance” at AX5.
+                        AccessibilityFittingLabel(text: title, font: .body)
+                    } else {
+                        Text(title)
+                            .font(.body)
+                            .foregroundStyle(.white)
+                    }
                     if let subtitle {
                         Text(subtitle)
                             .font(.caption)
                             .foregroundStyle(DromeTheme.muted)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 1)
+                            .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                     }
                 }
                 Spacer(minLength: 8)
@@ -391,8 +430,10 @@ struct SettingsView: View {
             Image(systemName: systemImage)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(DromeTheme.accent)
-                .frame(width: 28, alignment: .center)
+                .frame(minWidth: 28, alignment: .center)
+                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
             Text(title)
+                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                 .foregroundStyle(.white)
             Spacer()
             Image(systemName: "chevron.right")
@@ -435,5 +476,7 @@ extension View {
             .scrollIndicators(.hidden)
             .scrollContentBackground(.hidden)
             .background(Color.black)
+            // The sheet may not inherit the tab stack's scroll margin.
+            .dromeMiniPlayerClearance()
     }
 }

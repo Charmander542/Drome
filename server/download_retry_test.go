@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,6 +54,39 @@ func TestSpotiflacAuthBackoffRemaining(t *testing.T) {
 	}
 	if rem := spotiflacAuthBackoffRemaining(dir, now.Add(50*time.Minute)); rem != 0 {
 		t.Fatalf("expected 0 after expiry, got %v", rem)
+	}
+}
+
+func TestFailDoesNotBurnAttemptOnVerification(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "t.db")
+	store, err := openStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	e := &entry{
+		Owner: "t", Kind: "track", SpotifyID: "0b6xZk9f96N77BfmYWnQNC",
+		SpotifyURL: "https://open.spotify.com/track/0b6xZk9f96N77BfmYWnQNC",
+		Title: "Mama's Boy", Artist: "Dominic Fike", Status: statusQueued,
+	}
+	if err := store.insert(e); err != nil {
+		t.Fatal(err)
+	}
+	w := &downloadWorker{cfg: downloadConfig{MaxAttempts: 5, RetryBase: time.Minute}, store: store}
+	w.fail(e, 1, fmt.Errorf("verification paused after a failed attempt — next try in 5 min"))
+	got, err := store.get(e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Attempts != 0 {
+		t.Fatalf("verification fail burned attempts: got %d want 0", got.Attempts)
+	}
+	if got.Status != statusFailed {
+		t.Fatalf("status=%s", got.Status)
+	}
+	if got.NextRetry.IsZero() {
+		t.Fatal("expected next_retry_at for verification park")
 	}
 }
 

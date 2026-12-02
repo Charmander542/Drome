@@ -48,6 +48,7 @@ struct DailyMixRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
         .onAppear {
             MixCoverTags.beginShelf(mixIds: mixes.map(\.id))

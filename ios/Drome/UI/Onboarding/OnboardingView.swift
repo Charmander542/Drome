@@ -24,6 +24,8 @@ struct OnboardingView: View {
     @State private var scrolledFlashPage: Int? = nil
     /// Aurora wash scales in once — same entrance beat as Login / Aura intro.
     @State private var appeared = false
+    /// Measured dots + Continue, used as scroll bottom inset at accessibility sizes.
+    @State private var bottomChromeHeight: CGFloat = 160
 
     /// Grows with Dynamic Type so Large XXL captions aren’t clipped.
     @ScaledMetric(relativeTo: .body) private var captionBaseHeight: CGFloat = 72
@@ -93,22 +95,30 @@ struct OnboardingView: View {
         pages.map(\.title).max(by: { $0.count < $1.count }) ?? displayedTitle
     }
 
+    private var skipButton: some View {
+        Button("Skip") { finish() }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.white.opacity(0.88))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
+            // Survives parent screen ID — tests look up this button directly.
+            .accessibilityIdentifier("drome.onboarding.skip")
+            .accessibilityLabel("Skip onboarding")
+    }
+
     private var skipHeader: some View {
         HStack {
-            Spacer()
-            Button("Skip") { finish() }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.88))
-                .padding(.horizontal, 12)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-                // Survives parent screen ID — tests look up this button directly.
-                .accessibilityIdentifier("drome.onboarding.skip")
-                .accessibilityLabel("Skip onboarding")
+            Spacer(minLength: 16)
+            skipButton
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 20)
         .padding(.top, 4)
         .padding(.bottom, 2)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         // Soft veil under Skip so AX5 doesn’t get a hard dark seam ~62pt down.
         .background(alignment: .top) {
             LinearGradient(
@@ -135,7 +145,11 @@ struct OnboardingView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 0) {
-                skipHeader
+                // Default size keeps Skip in the header. Accessibility sizes
+                // put it in the bottom bar with the dots and Continue.
+                if !accessibilityLayout {
+                    skipHeader
+                }
 
                 pageChrome
                     .id(page)
@@ -145,7 +159,11 @@ struct OnboardingView: View {
                     .accessibilityIdentifier("drome.onboarding.screen")
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                bottomChrome
+                // Default size only. Accessibility pages lay this bar out
+                // under the text scroll, not over it.
+                if !accessibilityLayout {
+                    bottomChrome
+                }
             }
         }
         .background {
@@ -242,7 +260,82 @@ struct OnboardingView: View {
 
     // MARK: - Unified page chrome (mock → title → caption)
 
+    @ViewBuilder
     private var pageChrome: some View {
+        if accessibilityLayout {
+            accessibilityPageChrome
+        } else {
+            regularPageChrome
+        }
+    }
+
+    /// Accessibility sizes: the text scroll and the controls bar (dots,
+    /// Continue, Skip) are siblings. The scroll view is the flexible child
+    /// (`minHeight: 0`), so its frame ends where the bar starts.
+    ///
+    /// AX5 on a short phone (~667pt): mock capped at 150, and the bar is well
+    /// over 160. The scroll view gets only the height that is left.
+    private var accessibilityPageChrome: some View {
+        let mockCap: CGFloat = dynamicTypeSize >= .accessibility5
+            ? 150
+            : OnboardingTourChrome.mockMaxHeightAX
+
+        return VStack(spacing: 0) {
+            if page == 0 {
+                Text("DROME")
+                    .font(DromeTheme.brandFont)
+                    .foregroundStyle(liveAccent)
+                    .tracking(1.6)
+                    .padding(.bottom, 6)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityHidden(true)
+            }
+
+            phonePreview(for: page)
+                .frame(maxWidth: OnboardingTourChrome.mockMaxWidthAX)
+                .frame(maxHeight: mockCap)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, OnboardingTourChrome.mockHorizontalPadding)
+                .padding(.bottom, OnboardingTourChrome.mockBottomSpacingAX)
+                .layoutPriority(1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(pageAccessibilityLabel)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    titleBlock
+                        .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
+                        .padding(.bottom, OnboardingTourChrome.titleBottomSpacingAX)
+
+                    captionBlock
+                        .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
+
+                    if page == accentPageIndex {
+                        OnboardingAccentChooser(reduceMotion: reduceMotion)
+                            .padding(.horizontal, OnboardingTourChrome.captionHorizontalPadding)
+                            .padding(.top, 10)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .top)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+            }
+            .scrollIndicators(.visible)
+            // minHeight 0 lets the scroll view shrink to the leftover space
+            // instead of pushing the controls off the bottom of the column.
+            .frame(minHeight: 0, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
+            .layoutPriority(-1)
+            .clipped()
+
+            controlsBar
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var regularPageChrome: some View {
         GeometryReader { geo in
             let hardCap: CGFloat = {
                 if accessibilityLayout { return OnboardingTourChrome.mockMaxHeightAX }
@@ -272,7 +365,9 @@ struct OnboardingView: View {
             let contentFits = (mockCap + measuredCopyHeight + chromePad + mockBottom + fadeSafety)
                 <= geo.size.height + 1
             // Safety net: if even minMock + copy won’t fit, force scrollable top-aligned layout.
-            let mustScroll = !contentFits
+            // Accessibility sizes always top-align so captions can scroll clear of the bar.
+            let mustScroll = accessibilityLayout
+                || !contentFits
                 || (minMock + measuredCopyHeight + chromePad + mockBottom + fadeSafety)
                     > geo.size.height + 1
             let showScrollIndicators = accessibilityLayout
@@ -326,10 +421,14 @@ struct OnboardingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
                 .padding(.top, accessibilityLayout ? 6 : 8)
-                // Keep last lines clear of the soft bottom chrome fade.
-                .padding(.bottom, accessibilityLayout ? 28 : 20)
+                // At AX the scroll view can still draw under the dots and
+                // Continue. Pad by the measured chrome height so the last line
+                // can scroll fully above them. Default keeps the short fade pad.
+                .padding(
+                    .bottom,
+                    accessibilityLayout ? bottomChromeHeight + 24 : 48)
                 .frame(
-                    minHeight: max(geo.size.height - 8, 0),
+                    minHeight: accessibilityLayout ? 0 : max(geo.size.height - 8, 0),
                     // Only center when everything fits — otherwise top-align so
                     // captions scroll into view instead of sitting under the bar.
                     alignment: mustScroll ? .top : .center)
@@ -446,6 +545,21 @@ struct OnboardingView: View {
         }
     }
 
+    /// Dots, Continue, and Skip, in that order. Only the accessibility
+    /// column lays this out; default size keeps Skip in the header and the
+    /// rest in the bottom safe-area inset.
+    private var controlsBar: some View {
+        VStack(spacing: 0) {
+            bottomChrome
+            HStack {
+                Spacer(minLength: 16)
+                skipButton
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 4)
+        }
+    }
+
     private var bottomChrome: some View {
         VStack(spacing: 10) {
             pageDots
@@ -477,7 +591,7 @@ struct OnboardingView: View {
             .padding(.horizontal, 24)
             .accessibilityIdentifier("onboarding-continue")
         }
-        .padding(.top, 8)
+        .padding(.top, 18)
         .padding(.bottom, 10)
         // Let the aurora breathe through; keep a soft scrim so captions stay readable.
         .background {
@@ -490,7 +604,9 @@ struct OnboardingView: View {
                 startPoint: .top,
                 endPoint: .bottom)
             .ignoresSafeArea(edges: .bottom)
-            .padding(.top, -36)
+            // At accessibility sizes the scrim must stay inside the chrome.
+            // A negative top pad draws the fade, dots, and Continue over the caption.
+            .padding(.top, accessibilityLayout ? 0 : -36)
         }
     }
 
@@ -509,12 +625,17 @@ struct OnboardingView: View {
                                 ? .easeInOut(duration: 0.15)
                                 : .spring(response: 0.3, dampingFraction: 0.7),
                             value: page)
-                        // Expand hit target to 44pt without pushing neighbors apart.
+                        // Expand the hit target to 44pt without pushing neighbors
+                        // apart. At accessibility sizes the vertical padding
+                        // stays in the bar, so the capsules are laid out below
+                        // the text scroll instead of drawing over it. Default
+                        // size still cancels that padding and keeps an 8pt row.
                         .padding(18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(-18)
+                .padding(.horizontal, -18)
+                .padding(.vertical, accessibilityLayout ? 0 : -18)
                 .accessibilityHidden(true)
             }
         }

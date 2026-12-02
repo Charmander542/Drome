@@ -421,6 +421,12 @@ func copyMissingEntryFields(dst, src *entry) {
 	if dst.UPC == "" && src.UPC != "" {
 		dst.UPC = src.UPC
 	}
+	if dst.ISRC == "" && src.ISRC != "" {
+		dst.ISRC = src.ISRC
+	}
+	if dst.SpotifyAlbumID == "" && src.SpotifyAlbumID != "" {
+		dst.SpotifyAlbumID = src.SpotifyAlbumID
+	}
 }
 
 // completeEntry fills blank title/artist/album/cover from Spotify (API, public
@@ -501,6 +507,9 @@ func (c *spotifyClient) resolveAPI(ctx context.Context, e *entry) error {
 				Artists []spotifyArtist `json:"artists"`
 				Images  []spotifyImage  `json:"images"`
 			} `json:"album"`
+			ExternalIDs struct {
+				ISRC string `json:"isrc"`
+			} `json:"external_ids"`
 		}
 		if err := c.apiGET(ctx, "/tracks/"+e.SpotifyID, &t); err != nil {
 			return err
@@ -513,6 +522,8 @@ func (c *spotifyClient) resolveAPI(ctx context.Context, e *entry) error {
 		}
 		e.Album = t.Album.Name
 		e.CoverURL = bestImage(t.Album.Images)
+		e.ISRC = t.ExternalIDs.ISRC
+		e.SpotifyAlbumID = t.Album.ID
 		if t.Album.ID != "" {
 			if upc, err := c.albumUPC(ctx, t.Album.ID); err == nil {
 				e.UPC = upc
@@ -655,6 +666,16 @@ func (c *spotifyClient) albumTracks(ctx context.Context, albumID string) (name s
 	if len(tracks) == 0 {
 		return name, albumArtist, cover, nil, fmt.Errorf("album %s has no tracks", albumID)
 	}
+	upc, _ := c.albumUPC(ctx, albumID)
+	for i := range tracks {
+		tracks[i].SpotifyAlbumID = albumID
+		tracks[i].UPC = upc
+		if tracks[i].CoverURL == "" {
+			tracks[i].CoverURL = cover
+		}
+	}
+	// Album track listing omits ISRC — hydrate from /tracks?ids=.
+	tracks = c.hydratePlaylistTracks(ctx, tracks)
 	logf("album %s: %d tracks (%s)", albumID, len(tracks), name)
 	return name, albumArtist, cover, tracks, nil
 }
@@ -829,16 +850,22 @@ type searchHit struct {
 
 // playlistTrack is one track pulled from a Spotify playlist for wishlist import.
 type playlistTrack struct {
-	SpotifyID   string
-	SpotifyURL  string
-	Title       string
-	Artist      string
-	AlbumArtist string
-	Album       string
-	CoverURL    string
+	SpotifyID      string
+	SpotifyURL     string
+	Title          string
+	Artist         string
+	AlbumArtist    string
+	Album          string
+	CoverURL       string
+	ISRC           string
+	UPC            string
+	SpotifyAlbumID string
 }
 
 func (c *spotifyClient) playlistTracks(ctx context.Context, playlistID string) (name string, tracks []playlistTrack, err error) {
+	if !isRealSpotifyCatalogID(playlistID) {
+		return "", nil, fmt.Errorf("not a Spotify playlist id: %q", playlistID)
+	}
 	var best []playlistTrack
 	consider := func(src, n string, t []playlistTrack, e error) {
 		if n != "" && name == "" {
@@ -1568,7 +1595,7 @@ func (c *spotifyClient) hydratePlaylistTracks(ctx context.Context, tracks []play
 	idx := make(map[string]int, len(tracks))
 	for i, t := range tracks {
 		idx[t.SpotifyID] = i
-		if t.Title == "" || t.CoverURL == "" || t.Album == "" {
+		if t.Title == "" || t.CoverURL == "" || t.Album == "" || t.ISRC == "" || t.SpotifyAlbumID == "" {
 			need = append(need, t.SpotifyID)
 		}
 	}
@@ -1649,6 +1676,15 @@ func mergePlaylistTrack(base, extra playlistTrack) playlistTrack {
 	if base.CoverURL == "" {
 		base.CoverURL = extra.CoverURL
 	}
+	if base.ISRC == "" {
+		base.ISRC = extra.ISRC
+	}
+	if base.UPC == "" {
+		base.UPC = extra.UPC
+	}
+	if base.SpotifyAlbumID == "" {
+		base.SpotifyAlbumID = extra.SpotifyAlbumID
+	}
 	if base.SpotifyURL == "" && base.SpotifyID != "" {
 		base.SpotifyURL = "https://open.spotify.com/track/" + base.SpotifyID
 	}
@@ -1676,10 +1712,14 @@ func (c *spotifyClient) tracksByIDs(ctx context.Context, ids []string) ([]playli
 				Name    string          `json:"name"`
 				Artists []spotifyArtist `json:"artists"`
 				Album   struct {
+					ID      string          `json:"id"`
 					Name    string          `json:"name"`
 					Artists []spotifyArtist `json:"artists"`
 					Images  []spotifyImage  `json:"images"`
 				} `json:"album"`
+				ExternalIDs struct {
+					ISRC string `json:"isrc"`
+				} `json:"external_ids"`
 				ExternalURLs struct {
 					Spotify string `json:"spotify"`
 				} `json:"external_urls"`
@@ -1697,13 +1737,15 @@ func (c *spotifyClient) tracksByIDs(ctx context.Context, ids []string) ([]playli
 				u = "https://open.spotify.com/track/" + t.ID
 			}
 			tracks = append(tracks, playlistTrack{
-				SpotifyID:   t.ID,
-				SpotifyURL:  u,
-				Title:       t.Name,
-				Artist:      joinArtists(t.Artists),
-				AlbumArtist: firstArtistName(t.Album.Artists),
-				Album:       t.Album.Name,
-				CoverURL:    bestImage(t.Album.Images),
+				SpotifyID:      t.ID,
+				SpotifyURL:     u,
+				Title:          t.Name,
+				Artist:         joinArtists(t.Artists),
+				AlbumArtist:    firstArtistName(t.Album.Artists),
+				Album:          t.Album.Name,
+				CoverURL:       bestImage(t.Album.Images),
+				ISRC:           t.ExternalIDs.ISRC,
+				SpotifyAlbumID: t.Album.ID,
 			})
 		}
 	}

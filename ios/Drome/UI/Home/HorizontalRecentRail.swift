@@ -34,6 +34,7 @@ struct HorizontalRecentRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 

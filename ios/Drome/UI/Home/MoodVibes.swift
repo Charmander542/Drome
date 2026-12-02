@@ -179,6 +179,7 @@ struct MoodVibeRail: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
 
             if let error {
                 Text(error)

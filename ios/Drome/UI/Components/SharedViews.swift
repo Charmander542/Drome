@@ -197,6 +197,7 @@ struct HorizontalAlbumRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 }
@@ -282,6 +283,7 @@ struct HorizontalArtistRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 }
@@ -463,6 +465,7 @@ struct HorizontalPlaylistRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 }
@@ -577,42 +580,56 @@ struct LibraryPlayShuffleRow: View {
     var onPlay: () -> Void
     var onShuffle: () -> Void
 
-    var body: some View {
-        HStack(spacing: DromeTheme.Space.md) {
-            Button(action: onPlay) {
-                Label(playTitle, systemImage: playSystemImage)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .foregroundStyle(.white)
-                    .background { pillBackground(DromeTheme.accent) }
-            }
-            .buttonStyle(.plain)
-            .disabled(!canPlay)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-            if showsShuffle {
-                Button(action: onShuffle) {
-                    Group {
-                        if songsReady {
-                            Label("Shuffle", systemImage: "shuffle")
-                        } else {
-                            ProgressView()
-                        }
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .foregroundStyle(.white)
-                    .background { pillBackground(Color.white.opacity(0.12)) }
-                }
-                .buttonStyle(.plain)
-                .disabled(!canPlay)
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 10) {
+                playButton
+                if showsShuffle { shuffleButton }
+            }
+        } else {
+            HStack(spacing: DromeTheme.Space.md) {
+                playButton
+                if showsShuffle { shuffleButton }
             }
         }
+    }
+
+    private var playButton: some View {
+        Button(action: onPlay) {
+            Label(playTitle, systemImage: playSystemImage)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .foregroundStyle(.white)
+                .background { pillBackground(DromeTheme.accent) }
+        }
+        .buttonStyle(.plain)
+        .disabled(!canPlay)
+    }
+
+    private var shuffleButton: some View {
+        Button(action: onShuffle) {
+            Group {
+                if songsReady {
+                    Label("Shuffle", systemImage: "shuffle")
+                } else {
+                    ProgressView()
+                }
+            }
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .foregroundStyle(.white)
+            .background { pillBackground(Color.white.opacity(0.12)) }
+        }
+        .buttonStyle(.plain)
+        .disabled(!canPlay)
     }
 
     @ViewBuilder

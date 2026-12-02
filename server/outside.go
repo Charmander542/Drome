@@ -282,16 +282,42 @@ func (s *server) planOutsidePicks(
 		musicDir = s.downloads.cfg.MusicDir
 	}
 	picks = chooseOutsidePicks(candidates, func(title, artist string) bool {
-		if s.navidrome.libraryOwns(ctx, creds.user, creds.token, creds.salt, title, artist) {
-			return true
-		}
-		return musicDir != "" && diskHasTrack(musicDir, title, artist)
+		return s.libraryHasTrack(ctx, creds, musicDir, title, artist, "", "")
 	}, wished, perArtist, limit)
 	return picks, ""
 }
 
+// libraryHasTrack is true when this song already exists anywhere in the shared
+// library (Navidrome search, on-disk title match, or recording identity). Auto
+// picks only wants brand-new tracks — not another album of something we own.
+func (s *server) libraryHasTrack(
+	ctx context.Context,
+	creds subsonicCreds,
+	musicDir, title, artist, album, isrc string,
+) bool {
+	title = strings.TrimSpace(title)
+	artist = strings.TrimSpace(artist)
+	if title == "" && strings.TrimSpace(isrc) == "" {
+		return false
+	}
+	if s.navidrome != nil && creds.user != "" && title != "" &&
+		s.navidrome.libraryOwns(ctx, creds.user, creds.token, creds.salt, title, artist) {
+		return true
+	}
+	if musicDir == "" {
+		return false
+	}
+	if title != "" && diskHasTrack(musicDir, title, artist) {
+		return true
+	}
+	q := recordingQuery{Title: title, Artist: artist, Album: album, ISRC: isrc}
+	return findLibraryRecording(musicDir, q) != nil
+}
+
 // enqueueOutsidePick inserts one planned track onto the owner's wishlist as a
 // queued download. Returns false when it was skipped (already owned/wishlisted).
+// Auto picks never queues a song that already exists in the library under any
+// album — cross-album placement is for manual wishlist imports only.
 func (s *server) enqueueOutsidePick(ctx context.Context, owner string, pick outsidePick, creds subsonicCreds) (bool, error) {
 	id := strings.TrimSpace(pick.SpotifyID)
 	if id == "" && pick.SpotifyURL != "" {
@@ -319,11 +345,11 @@ func (s *server) enqueueOutsidePick(ctx context.Context, owner string, pick outs
 	if existing, err := s.store.findActiveByTitleArtist(owner, entry.Kind, entry.Title, entry.Artist); err == nil && existing != nil {
 		return false, nil
 	}
-	if s.navidrome != nil && creds.user != "" &&
-		s.navidrome.libraryOwns(ctx, creds.user, creds.token, creds.salt, entry.Title, entry.Artist) {
-		return false, nil
+	musicDir := ""
+	if s.downloads != nil {
+		musicDir = s.downloads.cfg.MusicDir
 	}
-	if s.downloads != nil && diskHasTrack(s.downloads.cfg.MusicDir, entry.Title, entry.Artist) {
+	if s.libraryHasTrack(ctx, creds, musicDir, entry.Title, entry.Artist, entry.Album, entry.ISRC) {
 		return false, nil
 	}
 	if err := s.store.insert(entry); err != nil {
@@ -346,19 +372,39 @@ func (s *server) handleDiscoverInbox(w http.ResponseWriter, r *http.Request) {
 	if picks == nil {
 		picks = []outsidePick{}
 	}
-	// Fresh live suggestions when the inbox is empty.
+	// Fresh live suggestions when the inbox is empty (first open of the day /
+	// before the 24h planner tick has run).
 	if len(picks) == 0 {
 		if s.spotify != nil && s.spotify.hasAPICreds() {
 			if creds, ok := s.playlistCreds(r); ok && s.navidrome != nil {
-				ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-				live, _ := s.planOutsidePicks(ctx, owner, creds, requestArtistSeeds(r), 4, 3, 12)
-				cancel()
-				for _, pick := range live {
-					_ = s.store.upsertDiscoverPick(owner, pick)
+				cfg := outsidePlanConfigFromEnv()
+				ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+				fetch := cfg.PerRun * 4
+				if fetch < 20 {
+					fetch = 20
 				}
-				picks, _ = s.store.listDiscoverPicks(owner, 40)
+				live, note := s.planOutsidePicks(ctx, owner, creds, requestArtistSeeds(r),
+					cfg.SeedArtists, cfg.PerArtist, fetch)
+				cancel()
+				if note != "" {
+					logf("discover live fill %s: %s", owner, note)
+				}
+				added := 0
+				for _, pick := range live {
+					if added >= cfg.PerRun {
+						break
+					}
+					if err := s.store.upsertDiscoverPick(owner, pick); err != nil {
+						continue
+					}
+					added++
+				}
+				picks, _ = s.store.listDiscoverPicks(owner, cfg.PerRun)
 				if picks == nil {
 					picks = []outsidePick{}
+				}
+				if added > 0 {
+					logf("discover live fill: stored %d pick(s) for %s", added, owner)
 				}
 			}
 		}

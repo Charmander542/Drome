@@ -300,6 +300,7 @@ struct EqualizerSheet: View {
             }
             .padding(.horizontal, 16)
         }
+        .dromeIgnoreMiniPlayerScrollMargin()
     }
 
     private var presetList: some View {

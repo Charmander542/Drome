@@ -10,23 +10,25 @@ import (
 )
 
 type entry struct {
-	ID          int64     `json:"id"`
-	Owner       string    `json:"owner"`
-	Kind        string    `json:"kind"` // "track", "album", or "playlist"
-	SpotifyID   string    `json:"spotifyId"`
-	SpotifyURL  string    `json:"spotifyUrl"`
-	Title       string    `json:"title"`
-	Artist      string    `json:"artist"`
-	AlbumArtist string    `json:"albumArtist,omitempty"` // primary only — for Navidrome album grouping
-	Album       string    `json:"album"`
-	UPC         string    `json:"upc,omitempty"`
-	CoverURL    string    `json:"coverUrl"`
-	Acquired    bool      `json:"acquired"`
-	Status      string    `json:"status,omitempty"` // queued|downloading|done|failed|skipped
-	StatusMsg   string    `json:"statusMessage,omitempty"`
-	Attempts    int       `json:"attempts,omitempty"`
-	NextRetry   time.Time `json:"nextRetryAt,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID             int64     `json:"id"`
+	Owner          string    `json:"owner"`
+	Kind           string    `json:"kind"` // "track", "album", or "playlist"
+	SpotifyID      string    `json:"spotifyId"`
+	SpotifyURL     string    `json:"spotifyUrl"`
+	Title          string    `json:"title"`
+	Artist         string    `json:"artist"`
+	AlbumArtist    string    `json:"albumArtist,omitempty"` // primary only — for Navidrome album grouping
+	Album          string    `json:"album"`
+	UPC            string    `json:"upc,omitempty"`
+	ISRC           string    `json:"isrc,omitempty"`           // recording identity (same audio across albums)
+	SpotifyAlbumID string    `json:"spotifyAlbumId,omitempty"` // release identity
+	CoverURL       string    `json:"coverUrl"`
+	Acquired       bool      `json:"acquired"`
+	Status         string    `json:"status,omitempty"` // queued|downloading|done|failed|skipped
+	StatusMsg      string    `json:"statusMessage,omitempty"`
+	Attempts       int       `json:"attempts,omitempty"`
+	NextRetry      time.Time `json:"nextRetryAt,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
 	// SourcePlaylistID/Name tag tracks imported from a Spotify playlist.
 	SourcePlaylistID   string `json:"sourcePlaylistId,omitempty"`
 	SourcePlaylistName string `json:"sourcePlaylistName,omitempty"`
@@ -83,7 +85,7 @@ CREATE INDEX IF NOT EXISTS entries_status_idx ON entries(status, id);`
 		db.Close()
 		return nil, err
 	}
-	// Migrate DBs created before status / source-playlist / retry columns existed.
+	// Migrate DBs created before status / source-playlist / retry / identity columns existed.
 	for _, stmt := range []string{
 		`ALTER TABLE entries ADD COLUMN status TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE entries ADD COLUMN status_msg TEXT NOT NULL DEFAULT ''`,
@@ -91,6 +93,10 @@ CREATE INDEX IF NOT EXISTS entries_status_idx ON entries(status, id);`
 		`ALTER TABLE entries ADD COLUMN source_playlist_name TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE entries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE entries ADD COLUMN next_retry_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE entries ADD COLUMN album_artist TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE entries ADD COLUMN upc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE entries ADD COLUMN isrc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE entries ADD COLUMN spotify_album_id TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			db.Close()
@@ -147,25 +153,38 @@ func (s *wishlistStore) Close() error { return s.db.Close() }
 // findActiveByTitleArtist returns an existing non-acquired wishlist row with the
 // same owner/kind/title/artist (case-insensitive). Used to stop duplicate
 // Spotify album/track adds when the Spotify ID differs (deluxe/region).
+// When album is non-empty, only matches rows on the same album so a compilation
+// add is not swallowed by an active main-album wishlist row.
 func (s *wishlistStore) findActiveByTitleArtist(owner, kind, title, artist string) (*entry, error) {
-	row := s.db.QueryRow(`
+	return s.findActiveByTitleArtistAlbum(owner, kind, title, artist, "")
+}
+
+func (s *wishlistStore) findActiveByTitleArtistAlbum(owner, kind, title, artist, album string) (*entry, error) {
+	q := `
 		SELECT id, owner, kind, spotify_id, spotify_url, title, artist, album, cover_url,
 		       acquired, status, status_msg, attempts, next_retry_at,
-		       source_playlist_id, source_playlist_name, created_at
+		       source_playlist_id, source_playlist_name, created_at,
+		       album_artist, upc, isrc, spotify_album_id
 		FROM entries
 		WHERE owner = ? AND kind = ?
 		  AND lower(trim(title)) = lower(trim(?))
 		  AND lower(trim(artist)) = lower(trim(?))
 		  AND acquired = 0
-		  AND status NOT IN ('done')
-		ORDER BY id DESC
-		LIMIT 1`, owner, kind, title, artist)
+		  AND status NOT IN ('done')`
+	args := []any{owner, kind, title, artist}
+	if strings.TrimSpace(album) != "" {
+		q += ` AND lower(trim(album)) = lower(trim(?))`
+		args = append(args, album)
+	}
+	q += ` ORDER BY id DESC LIMIT 1`
+	row := s.db.QueryRow(q, args...)
 	var e entry
 	var acquired int
 	var createdAt, nextRetry string
 	if err := row.Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
 		&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
-		&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt); err != nil {
+		&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt,
+		&e.AlbumArtist, &e.UPC, &e.ISRC, &e.SpotifyAlbumID); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -306,11 +325,13 @@ func (s *wishlistStore) get(id int64) (*entry, error) {
 	var createdAt, nextRetry string
 	err := s.db.QueryRow(`
 		SELECT id, owner, kind, spotify_id, spotify_url, title, artist, album, cover_url, acquired, status, status_msg,
-		       attempts, next_retry_at, source_playlist_id, source_playlist_name, created_at
+		       attempts, next_retry_at, source_playlist_id, source_playlist_name, created_at,
+		       album_artist, upc, isrc, spotify_album_id
 		FROM entries WHERE id = ?`, id).
 		Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
 			&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
-			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt)
+			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt,
+			&e.AlbumArtist, &e.UPC, &e.ISRC, &e.SpotifyAlbumID)
 	if err != nil {
 		return nil, err
 	}
@@ -377,8 +398,11 @@ func (s *wishlistStore) updateMetadata(e *entry) error {
 		return nil
 	}
 	_, err := s.db.Exec(`
-		UPDATE entries SET title = ?, artist = ?, album = ?, cover_url = ?
-		WHERE id = ?`, e.Title, e.Artist, e.Album, e.CoverURL, e.ID)
+		UPDATE entries SET title = ?, artist = ?, album = ?, cover_url = ?,
+		       album_artist = ?, upc = ?, isrc = ?, spotify_album_id = ?
+		WHERE id = ?`,
+		e.Title, e.Artist, e.Album, e.CoverURL,
+		e.AlbumArtist, e.UPC, e.ISRC, e.SpotifyAlbumID, e.ID)
 	return err
 }
 
@@ -477,6 +501,9 @@ func (s *wishlistStore) unshareList(owner, username string) error {
 }
 
 func (s *wishlistStore) upsertPlaylistMirror(owner, spotifyID, navidromeID, name string) error {
+	if !isRealSpotifyCatalogID(spotifyID) {
+		return fmt.Errorf("refusing non-Spotify playlist mirror id %q", spotifyID)
+	}
 	_, err := s.db.Exec(`
 		INSERT INTO playlist_mirrors (owner, spotify_id, navidrome_id, name)
 		VALUES (?, ?, ?, ?)
@@ -484,6 +511,11 @@ func (s *wishlistStore) upsertPlaylistMirror(owner, spotifyID, navidromeID, name
 			navidrome_id = excluded.navidrome_id,
 			name = excluded.name`,
 		owner, spotifyID, navidromeID, name)
+	return err
+}
+
+func (s *wishlistStore) deletePlaylistMirror(owner, spotifyID string) error {
+	_, err := s.db.Exec(`DELETE FROM playlist_mirrors WHERE owner = ? AND spotify_id = ?`, owner, spotifyID)
 	return err
 }
 
@@ -499,10 +531,10 @@ func (s *wishlistStore) playlistMirror(owner, spotifyID string) (navidromeID, na
 }
 
 type playlistMirrorRow struct {
-	Owner      string
-	SpotifyID  string
+	Owner       string
+	SpotifyID   string
 	NavidromeID string
-	Name       string
+	Name        string
 }
 
 func (s *wishlistStore) listPlaylistMirrors() ([]playlistMirrorRow, error) {

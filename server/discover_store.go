@@ -77,3 +77,24 @@ func (s *wishlistStore) clearDiscoverPick(owner, spotifyID string) error {
 	}
 	return err
 }
+
+// clearDiscoverInbox drops every Discover pick for owner (fresh daily batch).
+func (s *wishlistStore) clearDiscoverInbox(owner string) error {
+	_, err := s.db.Exec(`DELETE FROM discover_inbox WHERE owner = ?`, owner)
+	return err
+}
+
+// discoverInboxFreshToday is true when owner has at least one pick updated
+// since local midnight (so the morning job already ran).
+func (s *wishlistStore) discoverInboxFreshToday(owner string, loc *time.Location) bool {
+	if loc == nil {
+		loc = time.Local
+	}
+	now := time.Now().In(loc)
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).UTC()
+	var n int
+	err := s.db.QueryRow(`
+SELECT COUNT(*) FROM discover_inbox
+WHERE owner = ? AND updated_at >= ?`, owner, start.Format(time.RFC3339)).Scan(&n)
+	return err == nil && n > 0
+}

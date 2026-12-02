@@ -170,25 +170,50 @@ extension View {
 
     /// Keeps scrollable content clear of the floating mini player. No-op when clearance is 0.
     /// Apply inside a `NavigationStack` so the UIKit inset probe can find the nav controller.
+    ///
+    /// At accessibility sizes this also sets a bottom `contentMargins` (iOS 17+;
+    /// this app deploys on iOS 18) so lists can scroll the last row above the
+    /// bar. The navigation safe-area inset alone does not. Default size leaves
+    /// that margin at 0 so it does not stack on the measured mini-player inset.
     func dromeMiniPlayerClearance(_ height: CGFloat? = nil) -> some View {
         modifier(MiniPlayerClearanceModifier(overrideHeight: height))
+    }
+
+    /// Horizontal rails size to their content. A bottom scroll margin inherited
+    /// from the tab stack would make each rail as tall as the mini player.
+    func dromeIgnoreMiniPlayerScrollMargin() -> some View {
+        contentMargins(.bottom, 0, for: .scrollContent)
     }
 }
 
 private struct MiniPlayerClearanceModifier: ViewModifier {
     var overrideHeight: CGFloat?
     @Environment(\.miniPlayerClearance) private var clearance
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func body(content: Content) -> some View {
         let amount = max(0, overrideHeight ?? clearance)
+        // Same placement overrides an ancestor; a later edge does not clear
+        // the others. Accessibility sizes only — at the default size `amount`
+        // matches the navigation inset, and a second margin would open a gap.
+        let scrollMargin = dynamicTypeSize.isAccessibilitySize ? amount : CGFloat(0)
+        // MiniPlayerSafeAreaSync is a UIViewControllerRepresentable and only
+        // exists on iOS. tvOS compiles this file and must not reference it.
+        // contentMargins is iOS 17+ / tvOS 17+; both targets deploy on 18.
+        #if os(iOS)
         content
             // `amount` is the mini player's measured height. Every page on
             // this stack, including pushes, reserves that much bottom space.
+            .contentMargins(.bottom, scrollMargin, for: .scrollContent)
             .background {
                 MiniPlayerSafeAreaSync(bottomInset: amount)
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
+        #else
+        content
+            .contentMargins(.bottom, scrollMargin, for: .scrollContent)
+        #endif
     }
 }
 
@@ -288,18 +313,240 @@ extension View {
         onKeepAndPlay: @escaping () -> Void,
         onCancel: (() -> Void)? = nil
     ) -> some View {
-        confirmationDialog(
-            "Replace queue?",
+        modifier(ConfirmReplaceUserQueueModifier(
             isPresented: isPresented,
-            titleVisibility: .visible
-        ) {
-            Button("Clear Queue & Play") { onClearAndPlay() }
-            Button("Keep Queue & Play") { onKeepAndPlay() }
-            Button("Cancel", role: .cancel) { onCancel?() }
-        } message: {
-            Text(queueCount == 1
-                  ? "You have 1 song queued. Clear it, or keep it and play this song now?"
-                  : "You have \(queueCount) songs queued. Clear them, or keep them and play this song now?")
+            queueCount: queueCount,
+            onClearAndPlay: onClearAndPlay,
+            onKeepAndPlay: onKeepAndPlay,
+            onCancel: onCancel))
+    }
+}
+
+/// Default sizes keep the system confirmation dialog. Accessibility sizes use a
+/// solid sheet: the system alert and confirmation dialog both clip the message
+/// behind the buttons at AX5 and sit on a low-contrast surface.
+private struct ConfirmReplaceUserQueueModifier: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var isPresented: Bool
+    var queueCount: Int
+    var onClearAndPlay: () -> Void
+    var onKeepAndPlay: () -> Void
+    var onCancel: (() -> Void)?
+
+    private var message: String {
+        if dynamicTypeSize.isAccessibilitySize {
+            // The long sentence clips its last word ("now?") in the AX5 alert.
+            return queueCount == 1
+                ? "Clear the queued song, or keep it?"
+                : "Clear \(queueCount) queued songs, or keep them?"
         }
+        return queueCount == 1
+            ? "You have 1 song queued. Clear it, or keep it and play this song now?"
+            : "You have \(queueCount) songs queued. Clear them, or keep them and play this song now?"
+    }
+
+    /// Both presentations stay attached. Switching with `if` dropped the alert
+    /// and left the clipped dialog on screen at AX5.
+    private var dialogPresented: Binding<Bool> {
+        Binding(
+            get: { isPresented && !dynamicTypeSize.isAccessibilitySize },
+            set: { newValue in
+                if !newValue { isPresented = false }
+            })
+    }
+
+    private var sheetPresented: Binding<Bool> {
+        Binding(
+            get: { isPresented && dynamicTypeSize.isAccessibilitySize },
+            set: { newValue in
+                if !newValue { isPresented = false }
+            })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                "Replace queue?",
+                isPresented: dialogPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Queue & Play") { onClearAndPlay() }
+                Button("Keep Queue & Play") { onKeepAndPlay() }
+                Button("Cancel", role: .cancel) { onCancel?() }
+            } message: {
+                Text(message)
+            }
+            .sheet(isPresented: sheetPresented) {
+                ReplaceQueuePrompt(
+                    message: message,
+                    onClear: {
+                        isPresented = false
+                        onClearAndPlay()
+                    },
+                    onKeep: {
+                        isPresented = false
+                        onKeepAndPlay()
+                    },
+                    onCancel: {
+                        isPresented = false
+                        onCancel?()
+                    })
+            }
+    }
+}
+
+/// Scrollable replace-queue prompt. The message has no line limit and no fixed
+/// height; the buttons follow it in the scroll so they cannot cover the copy.
+private struct ReplaceQueuePrompt: View {
+    var message: String
+    var onClear: () -> Void
+    var onKeep: () -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(message)
+                        .font(.body)
+                        .foregroundStyle(Color.white)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 12) {
+                        promptButton("Clear Queue & Play", fill: DromeTheme.accent, action: onClear)
+                        promptButton("Keep Queue & Play", fill: DromeTheme.elevated2, action: onKeep)
+                        Button("Cancel", role: .cancel, action: onCancel)
+                            .font(.headline)
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle("Replace queue?")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(DromeTheme.elevated, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            #endif
+            .background(DromeTheme.elevated)
+        }
+        .preferredColorScheme(.dark)
+        #if os(iOS)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(DromeTheme.elevated)
+        #endif
+    }
+
+    private func promptButton(
+        _ title: String,
+        fill: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(DromeTheme.contrastingInk(on: fill))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .padding(.horizontal, 12)
+                .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Keeps a single word from hyphenating mid-glyph at accessibility sizes.
+/// One line at the caller’s font when it fits; otherwise two lines at a
+/// smaller text style, with word joiners so SwiftUI cannot insert a hyphen.
+struct AccessibilityFittingLabel: View {
+    var text: String
+    var font: Font
+    var color: Color = .white
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            singleLine(font)
+            singleLine(.callout.weight(.semibold))
+            singleLine(.subheadline.weight(.semibold))
+            singleLine(.footnote.weight(.semibold))
+            Text(Self.unbreakableWords(text))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(color)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .allowsTightening(true)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func singleLine(_ font: Font) -> some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// Word joiner (U+2060) inside each word. Spaces stay breakable.
+    private static func unbreakableWords(_ string: String) -> String {
+        string.split(separator: " ", omittingEmptySubsequences: false)
+            .map { word in
+                word.map(String.init).joined(separator: "\u{2060}")
+            }
+            .joined(separator: " ")
+    }
+}
+
+/// Reads a `@ScaledMetric` length after clamping Dynamic Type at AX2.
+/// The mini player can't grow without bound; text and art share this cap.
+struct AccessibilityCappedMetric<Content: View>: View {
+    var base: CGFloat
+    var relativeTo: Font.TextStyle
+    var content: (CGFloat) -> Content
+
+    init(
+        base: CGFloat,
+        relativeTo: Font.TextStyle = .body,
+        @ViewBuilder content: @escaping (CGFloat) -> Content
+    ) {
+        self.base = base
+        self.relativeTo = relativeTo
+        self.content = content
+    }
+
+    var body: some View {
+        AccessibilityCappedMetricInner(base: base, relativeTo: relativeTo, content: content)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+}
+
+private struct AccessibilityCappedMetricInner<Content: View>: View {
+    var base: CGFloat
+    var relativeTo: Font.TextStyle
+    var content: (CGFloat) -> Content
+    @ScaledMetric private var scaled: CGFloat
+
+    init(
+        base: CGFloat,
+        relativeTo: Font.TextStyle,
+        content: @escaping (CGFloat) -> Content
+    ) {
+        self.base = base
+        self.relativeTo = relativeTo
+        self.content = content
+        _scaled = ScaledMetric(wrappedValue: base, relativeTo: relativeTo)
+    }
+
+    var body: some View {
+        content(scaled)
     }
 }

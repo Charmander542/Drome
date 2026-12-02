@@ -650,6 +650,7 @@ private struct ArtistSongPagesRail: View {
             .scrollTargetBehavior(.viewAligned)
             .contentMargins(.leading, leadingInset, for: .scrollContent)
             .contentMargins(.trailing, peek, for: .scrollContent)
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
         .frame(height: pageHeight)
     }

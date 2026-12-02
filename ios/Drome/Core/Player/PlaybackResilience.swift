@@ -14,6 +14,28 @@ enum PlaybackResilience {
             || reason.hasPrefix("failed")
     }
 
+    /// Quiet exists to ignore brief buffering after insert. The paused-wanting
+    /// dead state (UI playing, AV rate=0) must still recover during that window —
+    /// especially after long idle when the first kick's `play()` no-ops.
+    static func piercesRecoveryQuiet(_ reason: String) -> Bool {
+        if isHardFailure(reason) { return true }
+        return reason.contains("paused-wanting")
+    }
+
+    /// After long suspend, `playImmediately` alone can leave rate=0 until a real
+    /// pause→play cycle re-seats the transport (the user workaround).
+    /// Use on the first stalled recovery attempt, or immediately when returning
+    /// from background — not on a speculative first health nudge.
+    static func shouldCyclePausePlayAfterForce(
+        forcePlayAttempt: Int,
+        reason: String
+    ) -> Bool {
+        if reason.contains("foreground") || reason.contains("become-active") {
+            return true
+        }
+        return forcePlayAttempt >= 1
+    }
+
     /// Minimum acceptable on-disk MP3 cache size for a track of `duration` seconds.
     static func minimumStreamCacheBytes(durationSeconds: Int?) -> Int {
         guard let duration = durationSeconds, duration > 15 else { return 48_000 }
@@ -56,10 +78,12 @@ enum PlaybackResilience {
     /// Whether the Nth rebuild should invalidate the on-disk stream cache.
     /// Invalidate from attempt 1 — mid-size truncated files passed the byte
     /// floor and got reused once, wasting a rebuild before the old >=2 rule.
-    /// `paused-wanting` is transport-stuck with a healthy buffer — nuking a
-    /// warm cache forces a fresh HTTP transcode and makes silence worse.
+    /// Healthy-buffer `paused-wanting` keeps warm cache. Underrun variants must
+    /// still be allowed to invalidate — the HTTP pipe already died mid-track.
     static func shouldInvalidateCache(rebuildAttempt: Int, reason: String = "") -> Bool {
-        if reason.contains("paused-wanting") { return false }
+        if reason.contains("paused-wanting"), !reason.contains("underrun") {
+            return false
+        }
         return rebuildAttempt >= 1
     }
 
@@ -70,11 +94,27 @@ enum PlaybackResilience {
         itemReady: Bool,
         bufferEmpty: Bool
     ) -> Bool {
-        reason.contains("paused-wanting") && itemReady && !bufferEmpty
+        reason.contains("paused-wanting")
+            && !reason.contains("underrun")
+            && itemReady
+            && !bufferEmpty
     }
 
     /// How many force-play attempts before a paused-wanting episode may rebuild.
     static let maxPausedWantingForcePlays = 2
+
+    /// Empty buffer / playhead past loaded ranges is an HTTP underrun — force
+    /// playImmediately cannot refill a dead pipe (Saturn report: playhead 121s
+    /// with loadedRanges ending at 91s and bufEmpty=true).
+    static func pausedWantingNeedsBufferRecovery(
+        bufferEmpty: Bool,
+        playhead: TimeInterval,
+        loadedRanges: [(start: TimeInterval, end: TimeInterval)]
+    ) -> Bool {
+        if bufferEmpty { return true }
+        if loadedRanges.isEmpty { return playhead > 1.0 }
+        return !loadedRangesContain(target: playhead, ranges: loadedRanges, slack: 1.0)
+    }
 
     /// Soft-seek allowed only on the first stall of a fresh track.
     static func canSoftSeek(
