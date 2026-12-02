@@ -26,6 +26,9 @@ AUDIO_EXTS = {".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".aiff"}
 # track). Never unlink these during duplicate collapse / guest-folder merges.
 PROTECTED_AUDIO_MARKERS = (
     "father stretch my hands og",
+    # Genius/Rap Boulevard mashup (Pt.1–3 w/ Kendrick) — distinct from album cuts.
+    "father stretch my hands part. 1, part. 2",
+    "father stretch my hands parts 1-3",
 )
 
 GARBAGE_TITLE = re.compile(

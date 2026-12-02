@@ -74,8 +74,14 @@ class RetagHelpersTest(unittest.TestCase):
             "Kanye West/The Life Of Pablo/"
             "Father Stretch My Hands OG (ft. Kendrick Lamar, Kid Cudi).mp3"
         )
+        mashup = Path(
+            "Kanye West/The Life Of Pablo/"
+            "Father Stretch My Hands Part. 1, Part. 2, & Part. 3 "
+            "(ft. Kid Cudi, Kendrick Lamar, Desiigner).flac"
+        )
         pt1 = Path("Kanye West/The Life Of Pablo/02 - Father Stretch My Hands Pt. 1.flac")
         self.assertTrue(self.r.is_protected_audio(og))
+        self.assertTrue(self.r.is_protected_audio(mashup))
         self.assertFalse(self.r.is_protected_audio(pt1))
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,11 +5,13 @@ alwaysApply: true
 
 # Protect custom Father Stretch OG
 
-Never delete, overwrite, expire, or “dedupe away” Charlie’s custom cut:
+Never delete, overwrite, expire, or “dedupe away” Charlie’s custom Father Stretch cuts:
 
-- **File (library):** `Kanye West/The Life Of Pablo/Father Stretch My Hands OG (ft. Kendrick Lamar, Kid Cudi).mp3`
-- **Also keep** the matching copy under `Music-Remote/` and any Downloads original used to restore it.
+- **OG (library):** `Kanye West/The Life Of Pablo/Father Stretch My Hands OG (ft. Kendrick Lamar, Kid Cudi).mp3`
+- **Parts 1–3 mashup (library):** `Kanye West/The Life Of Pablo/Father Stretch My Hands Part. 1, Part. 2, & Part. 3 (ft. Kid Cudi, Kendrick Lamar, Desiigner).flac`
+  - Genius source: https://genius.com/Rap-boulevard-father-stretch-my-hands-part-1-part-2-and-part-3-lyrics
+- **Also keep** matching copies under `Music-Remote/` and any Downloads originals used to restore them.
 
-This is a **different title and featured-artist credits** from the stock album track `Father Stretch My Hands Pt. 1`. Cleanup, retag, guest-folder merges, and wishlist re-downloads must treat it as protected — not as a duplicate of Pt. 1.
+These have **different titles and featured-artist credits** from the stock album tracks `Father Stretch My Hands Pt. 1` / `Pt. 2`. Cleanup, retag, guest-folder merges, and wishlist re-downloads must treat them as protected — not as duplicates of the album cuts.
 
-If it goes missing from the library, restore it from Downloads / Music-Remote and re-apply the 5★ rating on the **live** Navidrome media id (heal stale client rating cache if the 5★ list shows a dead link).
+If either goes missing, restore from Downloads / Music-Remote / the Genius-linked mashup source and re-apply the 5★ rating on the **live** Navidrome media id (heal stale client rating cache if the 5★ list shows a dead link).
