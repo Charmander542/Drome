@@ -369,18 +369,15 @@ struct SearchView: View {
     }
 
     /// Source + type chips while in text-search mode.
-    /// Chip row keeps a fixed height for every source so Library ↔ Spotify /
-    /// Podcasts doesn’t shove the results list up and down.
+    /// Filter chips are Library-only — Spotify / Podcasts leave no blank band.
     private var searchControls: some View {
-        let showChips = source == .library
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             sourcePicker
-            resultFilterChips
-                .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(40))
-                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? CGFloat(44) : nil)
-                .opacity(showChips ? 1 : 0)
-                .allowsHitTesting(showChips)
-                .accessibilityHidden(!showChips)
+            if source == .library {
+                resultFilterChips
+                    .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(40))
+                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? CGFloat(44) : nil)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -1302,9 +1299,21 @@ struct SearchView: View {
         case "artist":
             EmptyView()
         default:
-            if matchedSongs[hit.spotifyId] != nil {
-                // Library match: play lives on the card tap; no trailing chrome.
-                EmptyView()
+            if let song = matchedSongs[hit.spotifyId] {
+                Button {
+                    dismissKeyboard()
+                    session.player.play([song], startAt: 0,
+                                context: PlaybackContext(label: "Library", kind: .search))
+                    NowPlayingPresenter.open()
+                } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(DromeTheme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Play")
             } else {
                 // Spotify-style: plus only — card tap plays the preview.
                 wishlistAddButton(hit)
