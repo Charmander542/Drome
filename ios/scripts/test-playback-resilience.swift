@@ -138,6 +138,18 @@ enum PlaybackResilienceTests {
             PlaybackResilience.recoveryElapsed(accurate: 181, published: 180) == 181,
             "healthy accurate playhead wins")
         expect(
+            PlaybackResilience.recoveryElapsed(
+                accurate: 0, published: 0, pendingResume: 119) == 119,
+            "pending stall resume survives post-rebuild AV/UI zero")
+        expect(
+            PlaybackResilience.recoveryElapsed(
+                accurate: 50, published: 0, pendingResume: 119) == 119,
+            "pending resume holds while AV is still far from target")
+        expect(
+            PlaybackResilience.recoveryElapsed(
+                accurate: 120, published: 0, pendingResume: 119) == 120,
+            "accurate near pending resume takes over")
+        expect(
             PlaybackResilience.shouldAdvanceNearEnd(position: 208, duration: 210),
             "stall in last 2.5s advances")
         expect(

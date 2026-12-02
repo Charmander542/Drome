@@ -221,6 +221,10 @@ final class PlayerEngine: ObservableObject {
     private var stallRebuildTask: Task<Void, Never>?
     /// Waits for seekable ranges before honoring a mid-track recovery seek.
     private var deferredRecoverySeekTask: Task<Void, Never>?
+    /// Sticky resume target while a mid-track stall/format rebuild seeks.
+    /// Keeps health / time-observer from treating the post-rebuild AV 0:00 as
+    /// the real playhead (live report: Not Just On Christmas 119s → 0s).
+    private var pendingRecoveryResumeAt: TimeInterval?
     private var lastStallRecoveryAt: Date = .distantPast
     private var stallStartedAt: Date?
     /// Soft seeks attempted for the current stall episode.
@@ -777,6 +781,9 @@ final class PlayerEngine: ObservableObject {
         let position = recoveryElapsed()
         if position > 0.5 {
             setPlayhead(elapsed: position)
+            pendingRecoveryResumeAt = position
+        } else {
+            pendingRecoveryResumeAt = nil
         }
         // Shorter quiet than stall recovery — format swaps should feel snappy.
         beginRecoveryQuietPeriod(2.0)
@@ -803,6 +810,7 @@ final class PlayerEngine: ObservableObject {
                     // Queue moved on during the rebuild — don't seek the new track.
                     self.deferRebuildPlayback = false
                     self.eagerFormatRebuildSeek = false
+                    self.pendingRecoveryResumeAt = nil
                     return
                 }
                 // Seek owns playback from here — safe to clear the defer flag.
@@ -1117,6 +1125,9 @@ final class PlayerEngine: ObservableObject {
         clearStallRecoveryState(resetForcedResilient: true)
         deferredRecoverySeekTask?.cancel()
         deferredRecoverySeekTask = nil
+        pendingRecoveryResumeAt = nil
+        deferRebuildPlayback = false
+        eagerFormatRebuildSeek = false
         healthProbeCancellable?.cancel()
         healthProbeCancellable = nil
         routeSampleTask?.cancel()
@@ -2227,6 +2238,7 @@ final class PlayerEngine: ObservableObject {
 
     private func commitRecoverySeek(to target: TimeInterval, thenPlay: Bool) {
         eagerFormatRebuildSeek = false
+        pendingRecoveryResumeAt = nil
         seek(to: target, clampToPartialSeekable: false)
         if thenPlay {
             activateAudioSession()
@@ -2236,7 +2248,16 @@ final class PlayerEngine: ObservableObject {
 
     /// Sticky playhead for stall recovery — never trust a mid-track AV zero.
     private func recoveryElapsed() -> TimeInterval {
-        PlaybackResilience.recoveryElapsed(accurate: accurateElapsed(), published: elapsed)
+        PlaybackResilience.recoveryElapsed(
+            accurate: accurateElapsed(),
+            published: elapsed,
+            pendingResume: pendingRecoveryResumeAt)
+    }
+
+    /// True while a mid-track rebuild is waiting to seek back to the stall point.
+    private var isAwaitingRecoverySeek: Bool {
+        guard let pending = pendingRecoveryResumeAt, pending > 0.5 else { return false }
+        return deferredRecoverySeekTask != nil || deferRebuildPlayback
     }
 
     /// True while an AVPlayer seek is outstanding (scrub, lyric tap, etc.).
@@ -3589,6 +3610,11 @@ final class PlayerEngine: ObservableObject {
                 if !self.wantsToPlay, seconds > 0.35, self.elapsed < 0.35 {
                     return
                 }
+                // Post-rebuild AV sits at 0:00 until the deferred resume seek
+                // commits — publishing that zero wiped sticky mid-track resume.
+                if self.isAwaitingRecoverySeek, seconds < 0.75 {
+                    return
+                }
                 #if !os(tvOS)
                 // Health checks must run even when the playhead is stuck — the
                 // UI throttle below used to skip them, hiding real stalls while
@@ -4791,8 +4817,16 @@ final class PlayerEngine: ObservableObject {
         stallRecoveryTask = nil
         stallRebuildTask?.cancel()
         stallRebuildTask = nil
-        deferredRecoverySeekTask?.cancel()
-        deferredRecoverySeekTask = nil
+        // Soft clears (playhead advanced / healthy) must not cancel an in-flight
+        // mid-track resume seek — that stranded recovery at 0:00. Track changes
+        // pass resetForcedResilient and tear everything down.
+        if resetForcedResilient || !isAwaitingRecoverySeek {
+            deferredRecoverySeekTask?.cancel()
+            deferredRecoverySeekTask = nil
+            pendingRecoveryResumeAt = nil
+            deferRebuildPlayback = false
+            eagerFormatRebuildSeek = false
+        }
         stallStartedAt = nil
         stallSoftSeekCount = 0
         pausedWantingForcePlayCount = 0
@@ -4850,6 +4884,7 @@ final class PlayerEngine: ObservableObject {
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self, self.wantsToPlay, !self.isRebuilding else { return }
+                if self.isAwaitingRecoverySeek { return }
                 let seconds = self.player.currentTime().seconds
                 guard seconds.isFinite, seconds >= 0 else {
                     self.checkPlaybackHealth()
@@ -4863,6 +4898,13 @@ final class PlayerEngine: ObservableObject {
     /// Detect truly stuck playback. Never use `isPlaybackLikelyToKeepUp` alone.
     private func checkPlaybackHealth() {
         guard wantsToPlay, !isRebuilding, let item = player.currentItem else {
+            silentBufferTicks = 0
+            return
+        }
+        // Mid-track rebuild deliberately parks at 0 until seekWhenSeekable —
+        // force-play / nested stall recovery here restarts the song and cancels
+        // the pending resume seek.
+        if isAwaitingRecoverySeek {
             silentBufferTicks = 0
             return
         }
@@ -5009,7 +5051,7 @@ final class PlayerEngine: ObservableObject {
             streamCache.invalidate(songID: song.id)
         }
         let resumeAt = PlaybackResilience.recoveryElapsed(
-            accurate: position, published: elapsed)
+            accurate: position, published: elapsed, pendingResume: pendingRecoveryResumeAt)
         logRebuildReason(
             "stall (\(reason)) #\(stallRebuildCountForTrack) pos=\(Int(resumeAt))s")
         stallRecoveryTask?.cancel()
@@ -5027,8 +5069,15 @@ final class PlayerEngine: ObservableObject {
         let resume = wantsToPlay
         // rebuildWindowStreaming attaches EQ asynchronously. For start-at-0
         // recoveries, let that Task kick play when it finishes. Mid-track
-        // resumes stay paused until seekable covers the playhead.
+        // resumes stay paused until seekable covers the playhead — and must
+        // defer the rebuildWindow auto-kick the same way format swaps do,
+        // otherwise we audibly restart at 0:00 and cancel the resume seek
+        // once the playhead "advances" from zero (Not Just On Christmas).
         if resumeAt > 0.5 {
+            setPlayhead(elapsed: resumeAt)
+            pendingRecoveryResumeAt = resumeAt
+            deferRebuildPlayback = true
+            let resumeSongID = song.id
             rebuildWindow(startPlaying: false)
             if resume { setPlaybackIntent(true) }
             deferredRecoverySeekTask?.cancel()
@@ -5039,10 +5088,27 @@ final class PlayerEngine: ObservableObject {
                     try? await Task.sleep(for: .milliseconds(50))
                     if Task.isCancelled { return }
                 }
-                guard let self, !Task.isCancelled, self.wantsToPlay else { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.current?.song.id == resumeSongID else {
+                    self.deferRebuildPlayback = false
+                    self.pendingRecoveryResumeAt = nil
+                    return
+                }
+                guard self.wantsToPlay else {
+                    self.deferRebuildPlayback = false
+                    self.pendingRecoveryResumeAt = nil
+                    return
+                }
+                self.deferRebuildPlayback = false
+                DromeDiagnostics.logPlayer(
+                    String(
+                        format: "stall rebuild resume seek → %.2fs play=%@",
+                        resumeAt, resume ? "yes" : "no"))
                 self.seekWhenSeekable(to: resumeAt, thenPlay: resume)
             }
         } else {
+            pendingRecoveryResumeAt = nil
+            deferRebuildPlayback = false
             rebuildWindow(startPlaying: resume)
             if resume { setPlaybackIntent(true) }
         }
