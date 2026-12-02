@@ -148,7 +148,16 @@ extension EnvironmentValues {
 
 enum MiniPlayerMetrics {
     /// Art (48) + vertical padding (16) + outer gaps (~8) + slack.
+    /// Used until the live mini player reports its measured height.
     static let clearanceHeight: CGFloat = 76
+}
+
+/// Live height of the floating mini player, including its outer padding.
+struct MiniPlayerHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
 
 extension View {
@@ -160,7 +169,7 @@ extension View {
     }
 
     /// Keeps scrollable content clear of the floating mini player. No-op when clearance is 0.
-    /// Prefer applying once per navigation stack; also safe on individual lists.
+    /// Apply inside a `NavigationStack` so the UIKit inset probe can find the nav controller.
     func dromeMiniPlayerClearance(_ height: CGFloat? = nil) -> some View {
         modifier(MiniPlayerClearanceModifier(overrideHeight: height))
     }
@@ -173,9 +182,8 @@ private struct MiniPlayerClearanceModifier: ViewModifier {
     func body(content: Content) -> some View {
         let amount = max(0, overrideHeight ?? clearance)
         content
-            // Push UIKit additionalSafeAreaInsets onto the hosting navigation
-            // controller so every page (root + NavigationLink pushes) clears
-            // the floating mini player.
+            // `amount` is the mini player's measured height. Every page on
+            // this stack, including pushes, reserves that much bottom space.
             .background {
                 MiniPlayerSafeAreaSync(bottomInset: amount)
                     .frame(width: 0, height: 0)
@@ -239,6 +247,17 @@ private struct MiniPlayerSafeAreaSync: UIViewControllerRepresentable {
                 if let nav = page as? UINavigationController { return nav }
                 if let nav = page.navigationController { return nav }
                 current = page.parent
+            }
+            // Walk up from our UIView — clearance used to sit outside the
+            // NavigationStack and never found a controller, leaving rows under
+            // the floating pill.
+            var responder: UIResponder? = view.superview
+            while let node = responder {
+                if let vc = node as? UIViewController {
+                    if let nav = vc as? UINavigationController { return nav }
+                    if let nav = vc.navigationController { return nav }
+                }
+                responder = node.next
             }
             return nil
         }

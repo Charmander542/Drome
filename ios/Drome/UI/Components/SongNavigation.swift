@@ -227,6 +227,9 @@ struct SongNavigationStack<Content: View>: View {
     var body: some View {
         NavigationStack(path: $navigator.path) {
             content()
+                // Inside the stack so additionalSafeAreaInsets land on the real
+                // UINavigationController — clearance outside never found it.
+                .dromeMiniPlayerClearance()
                 .background {
                     NavigationDepthReader(
                         depth: $navigationDepth,

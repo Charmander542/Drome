@@ -13,6 +13,9 @@ struct MainTabView: View {
     @State private var showNowPlaying = false
     @State private var showPodcastNowPlaying = false
     @State private var keyboardVisible = false
+    /// Measured height of the floating mini player. Falls back to the 76pt
+    /// constant until the first layout pass.
+    @State private var measuredMiniPlayerHeight: CGFloat = MiniPlayerMetrics.clearanceHeight
     /// Bumped when the user re-taps an already-selected tab (pop to root).
     @State private var tabPopTriggers = [0, 0, 0, 0]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -53,8 +56,8 @@ struct MainTabView: View {
                 }
 
                 // Tab content fills the space above the solid tab bar. The mini
-                // player overlays that field on a clear backdrop so the pill
-                // floats instead of sitting in a black slab. Custom switch (not
+                // player floats over that field; stacks reserve its measured
+                // height so rows aren't trapped underneath. Custom switch (not
                 // TabView) keeps iOS liquid-glass UITabBar from appearing.
                 ZStack(alignment: .bottom) {
                     Group {
@@ -65,12 +68,18 @@ struct MainTabView: View {
                             SongNavigationStack {
                                 DownloadsView(isOfflineMode: true)
                             }
-                            .dromeMiniPlayerClearance()
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     floatingMiniPlayer
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: MiniPlayerHeightKey.self,
+                                    value: proxy.size.height)
+                            }
+                        }
                         .opacity(keyboardVisible ? 0 : 1)
                         .allowsHitTesting(!keyboardVisible)
                         .accessibilityHidden(keyboardVisible)
@@ -187,10 +196,14 @@ struct MainTabView: View {
             uiTestChromeSwitchers
         }
         .environment(router)
+        .onPreferenceChange(MiniPlayerHeightKey.self) { height in
+            guard height > 1, abs(height - measuredMiniPlayerHeight) > 1 else { return }
+            measuredMiniPlayerHeight = height
+        }
         .environment(
             \.miniPlayerClearance,
             (!keyboardVisible && activeMiniPlayer != .none)
-                ? MiniPlayerMetrics.clearanceHeight
+                ? max(measuredMiniPlayerHeight, MiniPlayerMetrics.clearanceHeight)
                 : 0
         )
     }
@@ -232,7 +245,6 @@ struct MainTabView: View {
             SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.home.rawValue]) {
                 HomeView()
             }
-            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .home ? 1 : 0)
             .allowsHitTesting(selectedTab == .home)
 
@@ -241,14 +253,12 @@ struct MainTabView: View {
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)
             }
-            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .search ? 1 : 0)
             .allowsHitTesting(selectedTab == .search)
 
             SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.library.rawValue]) {
                 LibraryView()
             }
-            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .library ? 1 : 0)
             .allowsHitTesting(selectedTab == .library)
 
@@ -257,7 +267,6 @@ struct MainTabView: View {
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)
             }
-            .dromeMiniPlayerClearance()
             .opacity(selectedTab == .podcasts ? 1 : 0)
             .allowsHitTesting(selectedTab == .podcasts)
         }
