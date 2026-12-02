@@ -111,6 +111,10 @@ final class PlayerEngine: ObservableObject {
     private var isRebuilding = false
     /// Nested rebuilds (AirPlay flip mid-advance) must not clear this early.
     private var rebuildDepth = 0
+    /// Supersedes in-flight `rebuildWindowStreaming` Tasks. Nested depth used to
+    /// leave `isRebuilding=true` forever when an older Task never finished
+    /// (cold-start base-URL flip + tap-play: ready item, rate=0, depth=1).
+    private var rebuildWindowGeneration = 0
     /// Prevents didPlayToEndTime + currentItem KVO from both advancing the queue.
     private var isHandlingTrackEnd = false
     #if !os(tvOS)
@@ -2584,6 +2588,20 @@ final class PlayerEngine: ObservableObject {
             resetDuration: true)
         bufferProgress = 0
         isBuffering = startPlaying
+        // Explicit track choice supersedes coalesced Next / natural-end advances
+        // queued while a prior rebuild was stuck — otherwise finishRebuildSideEffects
+        // would skip the song the user just tapped (gloria Daily Mix report).
+        pendingNextCount = 0
+        pendingAdvanceAfterRebuild = false
+        // Drop route/base-URL rebuilds coalesced during cold-start restore —
+        // otherwise gloria's rebuild "done" immediately tears down again for a
+        // stale pendingNetworkRebuild and never kicks play.
+        pendingAirPlayRebuild = false
+        pendingNetworkRebuild = false
+        pendingBluetoothRebuild = false
+        // Fresh track starts at 0:00 — don't inherit a mid-track format-rebuild defer.
+        deferRebuildPlayback = false
+        eagerFormatRebuildSeek = false
         #if !os(tvOS)
         clearStallRecoveryState(resetForcedResilient: true)
         streamCache.cancelPrefetch()
@@ -3016,7 +3034,10 @@ final class PlayerEngine: ObservableObject {
 
     #if !os(tvOS)
     private func rebuildWindowStreaming(startPlaying: Bool) {
-        rebuildDepth += 1
+        // Own this rebuild alone — don't nest depth on top of a stuck prior Task.
+        rebuildWindowGeneration += 1
+        let windowGeneration = rebuildWindowGeneration
+        rebuildDepth = 1
         isRebuilding = true
         let engagePlayback = shouldEngagePlayback(startPlaying: startPlaying)
         // Promote engage into sticky intent up front so completion can honor a
@@ -3051,8 +3072,10 @@ final class PlayerEngine: ObservableObject {
 
         guard let current else {
             suspension?.end()
-            rebuildDepth = max(0, rebuildDepth - 1)
-            if rebuildDepth == 0 { isRebuilding = false }
+            if rebuildWindowGeneration == windowGeneration {
+                rebuildDepth = 0
+                isRebuilding = false
+            }
             return
         }
         let queueItem = current
@@ -3063,21 +3086,23 @@ final class PlayerEngine: ObservableObject {
             guard let self else { return }
             defer {
                 suspension?.end()
-                self.rebuildDepth = max(0, self.rebuildDepth - 1)
-                if self.rebuildDepth == 0 {
-                    self.isRebuilding = false
-                    self.pushNowPlayingInfo()
-                    DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
-                    let dispatched = self.finishRebuildSideEffects()
-                    // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
-                    // Live wantsToPlay covers tap/pause during the EQ wait.
-                    if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
-                        self.kickPlaybackIfNeeded()
-                    }
-                    self.flushPendingSharePlaySnapshotIfNeeded()
+                // Only the latest rebuild may clear the flag — an older Task
+                // finishing late must not touch depth owned by a newer one.
+                guard self.rebuildWindowGeneration == windowGeneration else { return }
+                self.rebuildDepth = 0
+                self.isRebuilding = false
+                self.pushNowPlayingInfo()
+                DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
+                let dispatched = self.finishRebuildSideEffects()
+                // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
+                // Live wantsToPlay covers tap/pause during the EQ wait.
+                if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
+                    self.kickPlaybackIfNeeded()
                 }
+                self.flushPendingSharePlaySnapshotIfNeeded()
             }
-            guard self.playbackGeneration == rebuildGen,
+            guard self.rebuildWindowGeneration == windowGeneration,
+                  self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
             // Deezer CDN links expire (~15m). New Picks caches them for hours —
             // refresh before insert or AVPlayer fails with PlayerRemoteXPC / nw_connection.
@@ -3096,14 +3121,20 @@ final class PlayerEngine: ObservableObject {
                         userKey: self.client.account.userKey)
                 }
             }
-            guard self.playbackGeneration == rebuildGen,
+            guard self.rebuildWindowGeneration == windowGeneration,
+                  self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
             guard let playerItem = self.makePlayerItem(for: playSong) else {
-                self.pendingAdvanceAfterRebuild = true
+                // Only the live rebuild may request an advance — a superseded
+                // Task must not flip pendingAdvance after the user picked a track.
+                if self.rebuildWindowGeneration == windowGeneration {
+                    self.pendingAdvanceAfterRebuild = true
+                }
                 return
             }
             await self.attachEqualizer(to: playerItem)
-            guard self.playbackGeneration == rebuildGen,
+            guard self.rebuildWindowGeneration == windowGeneration,
+                  self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
             let liveItem = queueItem.withSong(playSong)
             self.window.append((playerItem, liveItem))
