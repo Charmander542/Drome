@@ -65,9 +65,15 @@ final class AppNavigationRouter {
     var selectedTab: Tab = .home
     /// Pending handoff for SearchView. Cleared (or focus-cleared) after consume.
     var pendingSearchIntent: SearchIntent?
+    /// Album/artist to push on the selected tab after dismissing Now Playing.
+    var pendingLibraryDestination: LibraryDestination?
 
     func selectTab(_ tab: Tab) {
         selectedTab = tab
+    }
+
+    func openLibraryDestination(_ destination: LibraryDestination) {
+        pendingLibraryDestination = destination
     }
 
     /// Switch to Search with mode / filter / one-shot focus.

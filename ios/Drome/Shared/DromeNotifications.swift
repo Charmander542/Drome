@@ -7,10 +7,35 @@ extension Notification.Name {
     /// Posted when `ServerReachability` flips `SubsonicClient.baseURL` (home ↔ away).
     static let dromeServerBaseURLChanged = Notification.Name("drome.serverBaseURLChanged")
     static let dromeOpenPlaylist = Notification.Name("drome.openPlaylist")
+    /// Dismiss full Now Playing and push album/artist on the active tab stack
+    /// (so the mini player + tab bar stay). See `LibraryRouteBridge`.
+    static let dromeOpenLibraryDestination = Notification.Name("drome.openLibraryDestination")
     static let dromeReplayOnboarding = Notification.Name("drome.replayOnboarding")
     static let dromeReloadGenres = Notification.Name("drome.reloadGenres")
     /// Boot / stamp corpus finished writing songs+albums+artists into SQLite.
     static let dromeLibraryIndexUpdated = Notification.Name("drome.libraryIndexUpdated")
+}
+
+/// Album / artist destinations opened from the full player (or anywhere that
+/// should land on a tab stack with the mini player still visible).
+enum LibraryDestination: Equatable {
+    case album(SongNavigation.AlbumRoute)
+    case artist(SongNavigation.ArtistRoute)
+}
+
+@MainActor
+enum LibraryRouteBridge {
+    private(set) static var pending: LibraryDestination?
+
+    static func open(_ destination: LibraryDestination) {
+        pending = destination
+        NotificationCenter.default.post(name: .dromeOpenLibraryDestination, object: nil)
+    }
+
+    static func consume() -> LibraryDestination? {
+        defer { pending = nil }
+        return pending
+    }
 }
 
 enum NowPlayingPresenter {

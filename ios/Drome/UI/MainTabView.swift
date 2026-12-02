@@ -174,6 +174,19 @@ struct MainTabView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenLibraryDestination)) { _ in
+            // Collapse the full player first so album/artist land on a tab with
+            // mini player + menu still visible.
+            var txn = Transaction()
+            txn.disablesAnimations = true
+            withTransaction(txn) {
+                showNowPlaying = false
+                showPodcastNowPlaying = false
+            }
+            if let destination = LibraryRouteBridge.consume() {
+                router.openLibraryDestination(destination)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .dromeFocusCarPlaySearch)) { _ in
             router.selectTab(.search)
         }
@@ -242,13 +255,19 @@ struct MainTabView: View {
     @ViewBuilder
     private var tabContent: some View {
         ZStack {
-            SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.home.rawValue]) {
+            SongNavigationStack(
+                popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.home.rawValue],
+                isSelected: selectedTab == .home
+            ) {
                 HomeView()
             }
             .opacity(selectedTab == .home ? 1 : 0)
             .allowsHitTesting(selectedTab == .home)
 
-            SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.search.rawValue]) {
+            SongNavigationStack(
+                popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.search.rawValue],
+                isSelected: selectedTab == .search
+            ) {
                 SearchView()
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)
@@ -256,13 +275,19 @@ struct MainTabView: View {
             .opacity(selectedTab == .search ? 1 : 0)
             .allowsHitTesting(selectedTab == .search)
 
-            SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.library.rawValue]) {
+            SongNavigationStack(
+                popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.library.rawValue],
+                isSelected: selectedTab == .library
+            ) {
                 LibraryView()
             }
             .opacity(selectedTab == .library ? 1 : 0)
             .allowsHitTesting(selectedTab == .library)
 
-            SongNavigationStack(popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.podcasts.rawValue]) {
+            SongNavigationStack(
+                popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.podcasts.rawValue],
+                isSelected: selectedTab == .podcasts
+            ) {
                 PodcastsView()
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)

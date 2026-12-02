@@ -9,10 +9,9 @@ struct SpotifyMissingTracksSection: View {
     let query: String
     /// Local tracks used to filter out songs already owned.
     let ownedSongs: [Song]
-    /// Album pages omit the secondary caption for a cleaner Aura-like row.
-    var showsSubtitle: Bool = true
 
     @EnvironmentObject private var session: AppSession
+    @Environment(\.dromeAccent) private var dromeAccent
 
     @State private var hits: [SpotifySearchHit] = []
     @State private var added = Set<String>()
@@ -36,37 +35,42 @@ struct SpotifyMissingTracksSection: View {
                             Task { await loadIfNeeded() }
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "magnifyingglass")
+                                Image(systemName: "sparkles")
                                     .font(.body.weight(.semibold))
-                                    .foregroundStyle(DromeTheme.accent)
+                                    .foregroundStyle(dromeAccent)
                                     .frame(width: 28, alignment: .center)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(buttonTitle)
-                                        .font(DromeTheme.rowTitle)
-                                        .foregroundStyle(.white)
-                                    if showsSubtitle {
-                                        Text("Search Spotify for popular tracks missing from your library")
-                                            .font(.caption)
-                                            .foregroundStyle(DromeTheme.muted)
-                                            .lineLimit(2)
-                                    }
-                                }
+                                Text(buttonTitle)
+                                    .font(DromeTheme.rowTitle)
+                                    .foregroundStyle(.white)
+                                    .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DromeTheme.muted)
+                                    .foregroundStyle(Color.white.opacity(0.45))
                             }
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 13)
+                            .background(
+                                dromeAccent.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        .buttonStyle(.borderless)
-                        .listRowBackground(DromeTheme.background)
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(
+                            top: 10,
+                            leading: DromeTheme.Space.screen,
+                            bottom: 10,
+                            trailing: DromeTheme.Space.screen))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     } else if isLoading {
                         HStack(spacing: 12) {
                             ProgressView()
+                                .tint(dromeAccent)
                             Text("Checking Spotify…")
                                 .foregroundStyle(DromeTheme.muted)
                         }
-                        .listRowBackground(DromeTheme.background)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     } else if let error {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(error)
@@ -77,36 +81,38 @@ struct SpotifyMissingTracksSection: View {
                                 Task { await loadIfNeeded() }
                             }
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DromeTheme.accent)
+                            .foregroundStyle(dromeAccent)
                             .buttonStyle(.borderless)
                         }
-                        .listRowBackground(DromeTheme.background)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     } else if hits.isEmpty {
-                        Text("Nothing missing — Spotify’s top matches look like tracks you already have.")
+                        Text("Nothing missing — top matches look like tracks you already have.")
                             .font(.subheadline)
                             .foregroundStyle(DromeTheme.muted)
-                            .listRowBackground(DromeTheme.background)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     } else {
                         if let addError {
                             Text(addError)
                                 .font(.caption)
                                 .foregroundStyle(.red)
-                                .listRowBackground(DromeTheme.background)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                         }
                         ForEach(hits) { hit in
                             hitRow(hit)
-                                .listRowBackground(DromeTheme.background)
+                                .listRowInsets(EdgeInsets(
+                                    top: 6,
+                                    leading: DromeTheme.Space.screen,
+                                    bottom: 6,
+                                    trailing: DromeTheme.Space.screen))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                         }
                     }
-                } header: {
-                    if isExpanded {
-                        Text("Missing from your library")
-                    }
-                } footer: {
-                    if isExpanded && !hits.isEmpty {
-                        Text("Tap a track to preview, then + to add it to your wishlist.")
-                    }
                 }
+                .listSectionSeparator(.hidden)
             }
         }
     }
@@ -122,18 +128,13 @@ struct SpotifyMissingTracksSection: View {
                 }
             }
             .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(hit.title)
-                    .font(DromeTheme.rowTitle)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text([hit.artist, hit.album].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
-            }
+            Text(hit.title)
+                .font(DromeTheme.rowTitle)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
             Spacer(minLength: 0)
             Button {
                 Task { await add(hit) }
@@ -141,14 +142,15 @@ struct SpotifyMissingTracksSection: View {
                 Group {
                     if adding.contains(hit.id) {
                         ProgressView()
+                            .tint(dromeAccent)
                     } else if added.contains(hit.id) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(DromeTheme.accent)
+                            .foregroundStyle(dromeAccent)
                     } else {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(DromeTheme.accent)
+                            .foregroundStyle(dromeAccent)
                     }
                 }
                 .frame(minWidth: 44, minHeight: 44)

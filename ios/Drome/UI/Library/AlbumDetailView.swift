@@ -144,8 +144,7 @@ struct AlbumDetailView: View {
                 SpotifyMissingTracksSection(
                     buttonTitle: "Find songs on this album you’re missing",
                     query: spotifyAlbumQuery(album),
-                    ownedSongs: allSongs,
-                    showsSubtitle: false
+                    ownedSongs: allSongs
                 )
             }
         }

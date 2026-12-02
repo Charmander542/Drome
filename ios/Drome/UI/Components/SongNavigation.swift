@@ -99,6 +99,10 @@ final class SongNavigator: ObservableObject {
     @Published private(set) var albumRoute: SongNavigation.AlbumRoute?
     @Published private(set) var artistRoute: SongNavigation.ArtistRoute?
 
+    /// When set (full Now Playing), album/artist opens dismiss the player and
+    /// land on the active tab stack instead of pushing under the modal.
+    var externalHandler: ((LibraryDestination) -> Void)?
+
     func viewAlbum(for song: Song) {
         guard let route = SongNavigation.albumRoute(for: song) else { return }
         presentAlbum(route)
@@ -109,7 +113,16 @@ final class SongNavigator: ObservableObject {
         presentAlbum(SongNavigation.AlbumRoute(album: album))
     }
 
+    func viewAlbum(_ route: SongNavigation.AlbumRoute) {
+        guard !route.albumId.isEmpty else { return }
+        presentAlbum(route)
+    }
+
     private func presentAlbum(_ route: SongNavigation.AlbumRoute) {
+        if let externalHandler {
+            externalHandler(.album(route))
+            return
+        }
         albumRoute = route
         path.append(route)
     }
@@ -124,7 +137,16 @@ final class SongNavigator: ObservableObject {
         presentArtist(SongNavigation.ArtistRoute(artistId: id, name: name))
     }
 
+    func viewArtist(_ route: SongNavigation.ArtistRoute) {
+        guard !route.artistId.isEmpty else { return }
+        presentArtist(route)
+    }
+
     private func presentArtist(_ route: SongNavigation.ArtistRoute) {
+        if let externalHandler {
+            externalHandler(.artist(route))
+            return
+        }
         artistRoute = route
         path.append(route)
     }
@@ -203,6 +225,10 @@ extension View {
 struct SongNavigationStack<Content: View>: View {
     /// Bumped by the tab bar when the user re-taps the selected tab.
     var popToRootTrigger: Int = 0
+    /// Only the visible tab should consume `pendingLibraryDestination`.
+    var isSelected: Bool = true
+    /// When set, album/artist opens leave this stack (used by full Now Playing).
+    var externalLibraryHandler: ((LibraryDestination) -> Void)? = nil
     @StateObject private var navigator = SongNavigator()
     /// Remount clears destination `NavigationLink` pushes (playlists, etc.) that
     /// are not reflected in `path`.
@@ -210,10 +236,18 @@ struct SongNavigationStack<Content: View>: View {
     @State private var navigationDepth = 0
     @State private var scrollToTopTrigger = 0
     @State private var uiKitPopToRoot: (() -> Void)?
+    @Environment(AppNavigationRouter.self) private var router
     @ViewBuilder var content: () -> Content
 
-    init(popToRootTrigger: Int = 0, @ViewBuilder content: @escaping () -> Content) {
+    init(
+        popToRootTrigger: Int = 0,
+        isSelected: Bool = true,
+        externalLibraryHandler: ((LibraryDestination) -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.popToRootTrigger = popToRootTrigger
+        self.isSelected = isSelected
+        self.externalLibraryHandler = externalLibraryHandler
         self.content = content
     }
 
@@ -251,6 +285,11 @@ struct SongNavigationStack<Content: View>: View {
         .environment(\.songNavigator, navigator)
         .environment(\.tabPopToRootTrigger, popToRootTrigger)
         .environment(\.tabScrollToTopTrigger, scrollToTopTrigger)
+        .onAppear { syncExternalHandler() }
+        .onChange(of: isSelected) { _, _ in consumePendingLibraryRouteIfNeeded() }
+        .onChange(of: router.pendingLibraryDestination) { _, _ in
+            consumePendingLibraryRouteIfNeeded()
+        }
         .onChange(of: popToRootTrigger) { _, trigger in
             guard trigger > 0 else { return }
             // Always return to the tab root. NavigationLink pushes (Daily Mix,
@@ -265,6 +304,21 @@ struct SongNavigationStack<Content: View>: View {
             if !wasDeep {
                 scrollToTopTrigger += 1
             }
+        }
+    }
+
+    private func syncExternalHandler() {
+        navigator.externalHandler = externalLibraryHandler
+    }
+
+    private func consumePendingLibraryRouteIfNeeded() {
+        guard isSelected, let destination = router.pendingLibraryDestination else { return }
+        router.pendingLibraryDestination = nil
+        switch destination {
+        case .album(let route):
+            navigator.viewAlbum(route)
+        case .artist(let route):
+            navigator.viewArtist(route)
         }
     }
 }
