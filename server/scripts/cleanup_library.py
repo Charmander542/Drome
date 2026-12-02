@@ -29,9 +29,24 @@ except ImportError:
     sys.exit(1)
 
 AUDIO_EXTS = {".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".aiff"}
+# Custom library edits that must never be dropped as "duplicates" of the
+# stock album cut. Matched case-insensitively against the filename stem.
+PROTECTED_AUDIO_MARKERS = (
+    "father stretch my hands og",
+    # Genius/Rap Boulevard mashup (Pt.1–3 w/ Kendrick) — distinct from album cuts.
+    "father stretch my hands part. 1, part. 2",
+    "father stretch my hands parts 1-3",
+)
 GARBAGE_TITLE = re.compile(
     r"^(?:\[[0-9a-fA-F]{5,}\]|B0[0-9A-Z]{8,}|[0-9a-fA-F]{6,}|\{[^}]*\})$"
 )
+
+
+def is_protected_audio(path: Path) -> bool:
+    """True for hand-kept custom files cleanup must never unlink."""
+    name = path.name.lower()
+    stem = path.stem.lower()
+    return any(marker in name or marker in stem for marker in PROTECTED_AUDIO_MARKERS)
 YEAR_SUFFIX = re.compile(r"\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$")
 EDITION_SUFFIX = re.compile(
     r"""
@@ -356,18 +371,40 @@ def merge_dupe_group(group: dict, music_dir: Path, apply: bool, normalize: bool)
             key = title_key(src)
             if key in seen_titles and seen_titles[key].exists():
                 existing = seen_titles[key]
-                if existing.stat().st_size >= src.stat().st_size:
+                if is_protected_audio(existing):
+                    actions.append(f"KEEP protected {existing} (skip drop {src})")
+                    if apply and existing.resolve() != src.resolve():
+                        src.unlink(missing_ok=True)
+                    continue
+                if is_protected_audio(src):
+                    actions.append(f"KEEP protected {src} (over {existing})")
+                    if apply and existing.exists() and existing.resolve() != src.resolve():
+                        existing.unlink(missing_ok=True)
+                        dest = keep_path / src.name
+                    seen_titles[key] = src if not apply else dest
+                    # Fall through to move/tag the protected file.
+                elif existing.stat().st_size >= src.stat().st_size:
                     actions.append(f"DROP duplicate {src} (keeping {existing})")
                     if apply:
                         src.unlink(missing_ok=True)
                     continue
-                actions.append(f"REPLACE {existing} with {src}")
-                if apply:
-                    existing.unlink(missing_ok=True)
-                    dest = keep_path / src.name
+                else:
+                    actions.append(f"REPLACE {existing} with {src}")
+                    if apply:
+                        existing.unlink(missing_ok=True)
+                        dest = keep_path / src.name
             if dest.exists() and dest.resolve() != src.resolve():
                 if title_key(dest) == key:
-                    actions.append(f"REPLACE {dest} with {src}")
+                    if is_protected_audio(dest):
+                        actions.append(f"KEEP protected {dest} (skip replace {src})")
+                        if apply:
+                            src.unlink(missing_ok=True)
+                        seen_titles[key] = dest
+                        continue
+                    if is_protected_audio(src):
+                        actions.append(f"KEEP protected {src} (replace {dest})")
+                    else:
+                        actions.append(f"REPLACE {dest} with {src}")
                     if apply:
                         dest.unlink(missing_ok=True)
                 else:

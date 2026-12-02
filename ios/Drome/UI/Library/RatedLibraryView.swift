@@ -326,6 +326,11 @@ struct RatedCollectionDetailView: View {
             defer { isRefreshing = false }
             await ratings.discoverFromServer()
             applyLocalCache()
+        } else {
+            // Local cache can outlive a Navidrome reimport — heal dead ids so
+            // 5★ rows don't keep a stream-404 ghost next to the live file.
+            await ratings.healDeadRatings()
+            applyLocalCache()
         }
     }
 
