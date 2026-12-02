@@ -69,6 +69,33 @@ class RetagHelpersTest(unittest.TestCase):
             )
             self.assertFalse(guest.exists())
 
+    def test_protected_father_stretch_og_never_dropped(self):
+        og = Path(
+            "Kanye West/The Life Of Pablo/"
+            "Father Stretch My Hands OG (ft. Kendrick Lamar, Kid Cudi).mp3"
+        )
+        pt1 = Path("Kanye West/The Life Of Pablo/02 - Father Stretch My Hands Pt. 1.flac")
+        self.assertTrue(self.r.is_protected_audio(og))
+        self.assertFalse(self.r.is_protected_audio(pt1))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            album = root / "Kanye West" / "The Life Of Pablo"
+            album.mkdir(parents=True)
+            protected = album / (
+                "Father Stretch My Hands OG (ft. Kendrick Lamar, Kid Cudi).mp3"
+            )
+            protected.write_bytes(b"custom-og")
+            stock = album / "21 - Father Stretch My Hands OG (ft. Kendrick Lamar, Kid Cudi).mp3"
+            stock.write_bytes(b"stock-redownload-much-larger-bytes-xxxxx")
+
+            # move_replace of a stock file onto the protected path must keep OG.
+            result = self.r.move_replace(stock, protected, root)
+            self.assertEqual(result, protected)
+            self.assertTrue(protected.is_file())
+            self.assertEqual(protected.read_bytes(), b"custom-og")
+            self.assertFalse(stock.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

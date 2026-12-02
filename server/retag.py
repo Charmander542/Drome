@@ -22,10 +22,21 @@ from mutagen import File as MutagenFile
 from mutagen.mp4 import MP4
 
 AUDIO_EXTS = {".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".aiff"}
+# Hand-kept custom cuts (different title/artist credits than the stock album
+# track). Never unlink these during duplicate collapse / guest-folder merges.
+PROTECTED_AUDIO_MARKERS = (
+    "father stretch my hands og",
+)
 
 GARBAGE_TITLE = re.compile(
     r"^(?:\[[0-9a-fA-F]{5,}\]|B0[0-9A-Z]{8,}|[0-9a-fA-F]{6,}|\{[^}]*\})$"
 )
+
+
+def is_protected_audio(path: Path) -> bool:
+    name = path.name.lower()
+    stem = path.stem.lower()
+    return any(marker in name or marker in stem for marker in PROTECTED_AUDIO_MARKERS)
 FEAT_SPLIT = re.compile(
     r"\s+(?:feat\.?|ft\.?|featuring|with)\s+", re.IGNORECASE
 )
@@ -428,6 +439,10 @@ def move_replace(source: Path, dest: Path, music_dir: Path) -> Path:
     try:
         if dest.exists() and dest.resolve() != source.resolve():
             if title_key(dest) == title_key(source):
+                if is_protected_audio(dest):
+                    # Hand-kept custom cut already on disk — never overwrite it.
+                    source.unlink(missing_ok=True)
+                    return dest
                 dest.unlink(missing_ok=True)
             else:
                 # Different track already at this exact path — keep both.
@@ -447,6 +462,8 @@ def move_replace(source: Path, dest: Path, music_dir: Path) -> Path:
                     if other.resolve() == source.resolve():
                         continue
                     if title_key(other) == key and other.name != dest.name:
+                        if is_protected_audio(other):
+                            continue
                         other.unlink(missing_ok=True)
                 except OSError:
                     continue
@@ -607,11 +624,19 @@ def merge_sibling_album_folders(music_dir: Path, primary: str, album: str) -> li
                 key = title_key(src)
                 if dest.exists():
                     try:
-                        if dest.stat().st_size >= src.stat().st_size:
+                        if is_protected_audio(dest):
+                            actions.append(f"KEEP protected {dest} (skip drop {src})")
+                            src.unlink(missing_ok=True)
+                            continue
+                        if is_protected_audio(src):
+                            actions.append(f"KEEP protected {src} (replace {dest})")
+                            dest.unlink(missing_ok=True)
+                        elif dest.stat().st_size >= src.stat().st_size:
                             actions.append(f"DROP duplicate {src} (keeping {dest})")
                             src.unlink(missing_ok=True)
                             continue
-                        dest.unlink(missing_ok=True)
+                        else:
+                            dest.unlink(missing_ok=True)
                     except OSError:
                         continue
                 else:
@@ -620,6 +645,20 @@ def merge_sibling_album_folders(music_dir: Path, primary: str, album: str) -> li
                     for existing in keep.iterdir():
                         if existing.is_file() and title_key(existing) == key:
                             try:
+                                if is_protected_audio(existing):
+                                    actions.append(
+                                        f"KEEP protected {existing} (skip drop {src})"
+                                    )
+                                    src.unlink(missing_ok=True)
+                                    collision = True
+                                    break
+                                if is_protected_audio(src):
+                                    actions.append(
+                                        f"KEEP protected {src} (replace {existing})"
+                                    )
+                                    existing.unlink(missing_ok=True)
+                                    dest = keep / src.name
+                                    break
                                 if existing.stat().st_size >= src.stat().st_size:
                                     actions.append(
                                         f"DROP duplicate {src} (keeping {existing})"

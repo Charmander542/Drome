@@ -227,10 +227,90 @@ final class RatingsStore: ObservableObject {
             } catch {
                 // Local index remains usable even if discovery fails.
             }
+            await self.healDeadRatings()
         }
         discoveryTask = task
         await task.value
         discoveryTask = nil
+    }
+
+    /// Drop or rematch local rated rows whose Navidrome ids no longer resolve.
+    /// Rated collections are served from `song_ratings` JSON snapshots — after a
+    /// library rescan/reimport the file can still exist under a new id while the
+    /// 5★ list keeps streaming the dead one.
+    func healDeadRatings() async {
+        let cached = cachedSongs(minRating: 1)
+        guard !cached.isEmpty else { return }
+
+        for stale in cached {
+            if Task.isCancelled { return }
+            let stillLive: Bool
+            do {
+                _ = try await client.song(id: stale.id)
+                stillLive = true
+            } catch SubsonicError.api(let code, _) where code == 70 {
+                stillLive = false
+            } catch {
+                // Network / transient — leave the row alone.
+                continue
+            }
+            if stillLive { continue }
+
+            let replacement = await Self.matchReplacement(for: stale, client: client)
+            let rating = self.rating(for: stale)
+            guard rating > 0 else { continue }
+
+            // Always clear the dead local snapshot so Rated lists stop showing
+            // an unplayable row.
+            var next = ratings
+            next.removeValue(forKey: stale.id)
+            ratings = next
+            revision &+= 1
+            let key = userKey
+            let deadID = stale.id
+            let db = database
+            await Task.detached(priority: .utility) {
+                try? db.clearSongRating(userKey: key, songId: deadID)
+            }.value
+
+            guard let replacement else { continue }
+            if ratings[replacement.id] == nil || (ratings[replacement.id] ?? 0) < rating {
+                setRating(rating, for: replacement)
+            }
+        }
+    }
+
+    private static func matchReplacement(for stale: Song, client: SubsonicClient) async -> Song? {
+        let title = stale.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let artist = (stale.displayArtist).trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = [title, artist].filter { !$0.isEmpty }.joined(separator: " ")
+        do {
+            let result = try await client.search(query, artistCount: 0, albumCount: 0, songCount: 20)
+            let titleKey = LibraryMatcher.normalize(title)
+            let artistKey = LibraryMatcher.normalize(artist)
+            let albumKey = LibraryMatcher.normalize(stale.album ?? "")
+            // Prefer exact title; break ties with artist then album so the
+            // custom Father Stretch OG never rematches onto Pt. 1.
+            let ranked = result.songs.compactMap { song -> (Song, Int)? in
+                let t = LibraryMatcher.normalize(song.title)
+                guard t == titleKey else { return nil }
+                var score = 2
+                let a = LibraryMatcher.normalize(song.displayArtist)
+                if !artistKey.isEmpty, (a.contains(artistKey) || artistKey.contains(a)) {
+                    score += 2
+                }
+                let al = LibraryMatcher.normalize(song.album ?? "")
+                if !albumKey.isEmpty, al == albumKey {
+                    score += 1
+                }
+                return (song, score)
+            }
+            .sorted { $0.1 > $1.1 }
+            return ranked.first?.0
+        } catch {
+            return nil
+        }
     }
 }
 
