@@ -7,6 +7,7 @@ struct MiniPlayerBar: View {
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var session: AppSession
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// Stable 3-slot strip (prev / current / next) — same pattern as NP art swipe.
     @State private var chromePages: [ChromePage] = []
@@ -25,63 +26,67 @@ struct MiniPlayerBar: View {
             let a11yTitle = center?.title ?? cleaned(current.song.title) ?? "Unknown Title"
             let a11yArtist = center?.artist ?? displayArtist(for: current.song)
 
-            HStack(spacing: 4) {
-                if player.isSlowConnection {
-                    Text("Slow connection")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(DromeTheme.muted)
-                        .padding(.horizontal, 6)
-                        .accessibilityIdentifier("drome.music.mini.slowConnection")
-                }
-                chromeStrip
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(1)
-                    .gesture(swipeGesture)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("drome.music.mini.open")
-                    .accessibilityLabel("\(a11yTitle), \(a11yArtist)")
-                    .accessibilityHint("Swipe left or right to change tracks. Double tap to open now playing.")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { onOpen() }
-                    .accessibilityAction(named: "Next") {
-                        completeSwipe(goingNext: true)
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    if player.isSlowConnection {
+                        Text("Slow connection")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(DromeTheme.muted)
+                            .padding(.horizontal, 6)
+                            .accessibilityIdentifier("drome.music.mini.slowConnection")
                     }
-                    .accessibilityAction(named: "Previous") {
-                        completeSwipe(goingNext: false)
-                    }
-
-                Button {
-                    if remote {
-                        let playing = session.connect?.remoteSession?.isPlaying == true
-                        Task {
-                            await session.connect?.sendRemote(
-                                playing ? ConnectCommandType.pause : ConnectCommandType.play)
+                    chromeStrip
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(1)
+                        .gesture(swipeGesture)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("drome.music.mini.open")
+                        .accessibilityLabel("\(a11yTitle), \(a11yArtist)")
+                        .accessibilityHint("Swipe left or right to change tracks. Double tap to open now playing.")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { onOpen() }
+                        .accessibilityAction(named: "Next") {
+                            completeSwipe(goingNext: true)
                         }
-                    } else {
-                        player.playPause()
-                    }
-                } label: {
-                    Image(systemName: transportPlaying ? "pause.fill" : "play.fill")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(transportPlaying ? "Pause" : "Play")
+                        .accessibilityAction(named: "Previous") {
+                            completeSwipe(goingNext: false)
+                        }
 
-                Button {
-                    showOutput = true
-                } label: {
-                    Image(systemName: remote ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(remote ? DromeTheme.accent : .white)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                    Button {
+                        if remote {
+                            let playing = session.connect?.remoteSession?.isPlaying == true
+                            Task {
+                                await session.connect?.sendRemote(
+                                    playing ? ConnectCommandType.pause : ConnectCommandType.play)
+                            }
+                        } else {
+                            player.playPause()
+                        }
+                    } label: {
+                        Image(systemName: transportPlaying ? "pause.fill" : "play.fill")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(transportPlaying ? "Pause" : "Play")
+                    .accessibilityIdentifier("drome.music.mini.play")
+
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        outputButton(remote: remote)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
-                .accessibilityIdentifier("drome.music.mini.output")
+
+                // AX hides the side button so play doesn't collide with AirPlay.
+                // A second row keeps output reachable without widening the title row.
+                if dynamicTypeSize.isAccessibilitySize {
+                    HStack {
+                        Spacer(minLength: 0)
+                        outputButton(remote: remote)
+                    }
+                    .padding(.bottom, 4)
+                }
             }
             .padding(.leading, 8)
             .padding(.trailing, 4)
@@ -129,6 +134,9 @@ struct MiniPlayerBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("music-mini-player")
             .accessibilityHint(remote ? "Playing on another Connect device." : "")
+            // AX3–AX5 overlap the title and artist. Cap growth at AX2.
+            // AirPlay moves to its own row at accessibility sizes.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .sheet(isPresented: $showOutput) {
                 AudioOutputSheet()
                     .environmentObject(session)
@@ -138,28 +146,45 @@ struct MiniPlayerBar: View {
         }
     }
 
+    private func outputButton(remote: Bool) -> some View {
+        Button {
+            showOutput = true
+        } label: {
+            Image(systemName: remote ? "speaker.wave.2.fill" : "hifispeaker.2.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(remote ? DromeTheme.accent : .white)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
+        .accessibilityIdentifier("drome.music.mini.output")
+    }
+
     // MARK: - Strip
 
     private var chromeStrip: some View {
-        GeometryReader { geo in
-            let slot = max(geo.size.width, 80)
-            let drag = dragX.isFinite ? dragX : 0
+        AccessibilityCappedMetric(base: 48) { side in
+            GeometryReader { geo in
+                let slot = max(geo.size.width, 80)
+                let drag = dragX.isFinite ? dragX : 0
 
-            // ZStack + page-id identity keeps the incoming cover's RemoteImage
-            // alive across the rotate (no remount → no black flash).
-            ZStack(alignment: .leading) {
-                ForEach(Array(chromePages.enumerated()), id: \.element.id) { index, page in
-                    chromeSlot(page: page)
-                        .frame(width: slot, alignment: .leading)
-                        .offset(x: CGFloat(index - 1) * slot + drag)
+                // ZStack + page-id identity keeps the incoming cover's RemoteImage
+                // alive across the rotate (no remount → no black flash).
+                ZStack(alignment: .leading) {
+                    ForEach(Array(chromePages.enumerated()), id: \.element.id) { index, page in
+                        chromeSlot(page: page, side: side)
+                            .frame(width: slot, alignment: .leading)
+                            .offset(x: CGFloat(index - 1) * slot + drag)
+                    }
                 }
+                .frame(width: slot, alignment: .leading)
+                .clipped()
+                .onAppear { slotWidth = slot }
+                .onChange(of: geo.size.width) { _, w in slotWidth = max(w, 80) }
             }
-            .frame(width: slot, alignment: .leading)
-            .clipped()
-            .onAppear { slotWidth = slot }
-            .onChange(of: geo.size.width) { _, w in slotWidth = max(w, 80) }
+            .frame(height: side)
         }
-        .frame(height: 48)
         .contentShape(Rectangle())
         .onTapGesture {
             guard !isDragging, !swipeAnimating, abs(dragX) < 4 else { return }
@@ -167,7 +192,7 @@ struct MiniPlayerBar: View {
         }
     }
 
-    private func chromeSlot(page: ChromePage) -> some View {
+    private func chromeSlot(page: ChromePage, side: CGFloat) -> some View {
         HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -175,11 +200,11 @@ struct MiniPlayerBar: View {
 
                 if let url = page.artURL {
                     RemoteImage(url: url, holdImageWhileLoading: true)
-                        .frame(width: 48, height: 48)
+                        .frame(width: side, height: side)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
-            .frame(width: 48, height: 48)
+            .frame(width: side, height: side)
 
             VStack(alignment: .leading, spacing: 2) {
                 MarqueeText(

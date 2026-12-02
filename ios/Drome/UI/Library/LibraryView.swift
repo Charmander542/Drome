@@ -333,20 +333,27 @@ struct LibraryView: View {
                                         }
                                     }
                                 }
+                                // Size the chip to the word. A flexible width
+                                // inside the scroll view was squeezing "Albums" to "Al".
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 10)
                                 .padding(.top, 10)
                                 .padding(.bottom, 6)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .fixedSize(horizontal: true, vertical: false)
                             .accessibilityLabel(item.rawValue)
                             .accessibilityIdentifier(item.accessibilityIdentifier)
                             .accessibilityAddTraits(filter == item ? .isSelected : [])
                         }
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                 }
-                .frame(height: max(filterBarHeightScaled, 52))
+                .dromeIgnoreMiniPlayerScrollMargin()
+                // minHeight, not a fixed height — a short frame was clipping the line.
+                .frame(minHeight: max(filterBarHeightScaled, 52))
             } else {
                 // Match main at default / XXXL (equal-width, fixed 44pt).
                 HStack(spacing: 0) {
@@ -803,12 +810,21 @@ struct LibraryView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(DromeTheme.rowTitle)
-                    .foregroundStyle(.white)
+                if dynamicTypeSize.isAccessibilitySize {
+                    // “Downloaded” hyphenates as “Down-loaded” at AX5. Step the
+                    // font down, then allow two unbreakable lines.
+                    AccessibilityFittingLabel(text: title, font: DromeTheme.rowTitle)
+                } else {
+                    Text(title)
+                        .font(DromeTheme.rowTitle)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
             }
         }
     }

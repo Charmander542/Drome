@@ -9,6 +9,8 @@ struct SongArtistLinks: View {
     var lineLimit: Int? = 1
     /// When false, names are display-only so the parent song card can play on tap.
     var navigatesOnTap: Bool = true
+    /// Stack each name so accessibility sizes can wrap instead of truncating one line.
+    var wraps: Bool = false
 
     /// Optional — never use `@EnvironmentObject` here so a missing injector
     /// cannot fatalError on tap. `SongNavigationStack` sets this key.
@@ -29,6 +31,25 @@ struct SongArtistLinks: View {
                     .foregroundStyle(color)
                     .lineLimit(lineLimit)
                     .truncationMode(.tail)
+            } else if wraps && navigatesOnTap {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(credits.enumerated()), id: \.offset) { _, credit in
+                        Button {
+                            open(credit)
+                        } label: {
+                            Text(credit.name)
+                                .font(font)
+                                .foregroundStyle(color)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(lineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("View \(credit.name)")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else if navigatesOnTap {
                 ViewThatFits(in: .horizontal) {
                     artistButtons(truncate: false)

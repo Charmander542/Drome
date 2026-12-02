@@ -15,7 +15,7 @@ struct VibeTuner: View {
     /// Non-nil while an AX pan is in progress; holds offset at touch-down.
     @State private var axDragStartOffset: CGFloat?
 
-    /// Accessibility-only scaling. Default/XXXL keep the fixed 9pt captions.
+    /// 9pt at the default size. Grows with Dynamic Type, including the standard dial.
     @ScaledMetric(relativeTo: .caption2) private var chipCaptionSizeScaled: CGFloat = 9
     @ScaledMetric(relativeTo: .caption2) private var stationIconSizeScaled: CGFloat = 9
     @ScaledMetric(relativeTo: .body) private var stationIconSelectedSizeScaled: CGFloat = 14
@@ -25,9 +25,7 @@ struct VibeTuner: View {
     private let vibes = MoodVibe.spectrum
     private var ax: Bool { dynamicTypeSize.isAccessibilitySize }
 
-    private var chipCaptionSize: CGFloat {
-        ax ? min(chipCaptionSizeScaled, 20) : 9
-    }
+    private var chipCaptionSize: CGFloat { chipCaptionSizeScaled }
 
     /// Minimum AX dial column width so shortLabels ("Happy", "Night", …) fit.
     private var axMinSlotWidth: CGFloat {
@@ -212,7 +210,7 @@ struct VibeTuner: View {
             HStack(spacing: 0) {
                 ForEach(vibes) { vibe in
                     Text(vibe.shortLabel)
-                        .font(.system(size: 9, weight: vibe == selected ? .bold : .medium))
+                        .font(.system(size: chipCaptionSize, weight: vibe == selected ? .bold : .medium))
                         .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)

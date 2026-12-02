@@ -223,8 +223,6 @@ final class PlayerEngine: ObservableObject {
     private var stallSoftSeekCount = 0
     /// Force-play attempts for paused-wanting before allowing a rebuild.
     private var pausedWantingForcePlayCount = 0
-    /// After a stall rebuild, keep using MP3/cache until the next track.
-    private var stallForcedResilient = false
     /// Rebuilds attempted for the current track — circuit-breaks infinite thrash.
     private var stallRebuildCountForTrack = 0
     /// Counts consecutive "playing but playhead stuck + empty buffer" ticks.
@@ -240,6 +238,10 @@ final class PlayerEngine: ObservableObject {
     /// so the periodic time observer alone can't detect true BT silence.
     private var healthProbeCancellable: AnyCancellable?
     #endif
+    /// After a stall rebuild, keep using MP3/cache until the next track.
+    /// Lives outside the iOS-only stall block: tvOS reads it (always false)
+    /// from lossless-upgrade checks that are compiled for every platform.
+    private var stallForcedResilient = false
     private let sharePlayBridge = SharePlayCoordinatorBridge()
     private let groupStateObserver = GroupStateObserver()
     private var sharePlaySession: GroupSession<DromeListenTogether>?

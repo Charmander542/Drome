@@ -25,6 +25,7 @@ struct HorizontalSongRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
         .confirmReplaceUserQueue(
             isPresented: $showReplaceQueueConfirm,

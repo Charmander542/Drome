@@ -488,7 +488,7 @@ struct LyricsView: View {
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: Capsule())
         .padding(.bottom, 12)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .modifier(LyricsSyncChromeScroller(enabled: dynamicTypeSize.isAccessibilitySize))
     }
 
     /// Listen-to-align: lock the tapped line’s stamp to the current playhead.
@@ -765,9 +765,11 @@ struct LyricsView: View {
         @Environment(\.scenePhase) private var scenePhase
 
         /// Same size for every line — only opacity / scale change, so neighbors don't jump.
-        /// Caps accessibility growth so scroll geometry stays stable.
+        /// Uncapped so AX3 and AX5 are actually different sizes.
         @ScaledMetric(relativeTo: .title2) private var scaledBase: CGFloat = 24
-        private var baseSize: CGFloat { min(scaledBase, 34) }
+        @ScaledMetric(relativeTo: .caption) private var markerSize: CGFloat = 15
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+        private var baseSize: CGFloat { scaledBase }
 
         var body: some View {
             VStack(alignment: stackAlignment, spacing: 3) {
@@ -779,7 +781,11 @@ struct LyricsView: View {
                 }
 
                 words
-                    .frame(maxWidth: line.side == .group ? 300 : 270, alignment: frameAlignment)
+                    .frame(
+                        maxWidth: dynamicTypeSize.isAccessibilitySize
+                            ? .infinity
+                            : (line.side == .group ? 300 : 270),
+                        alignment: frameAlignment)
             }
             .frame(maxWidth: .infinity, alignment: frameAlignment)
             .padding(.leading, line.side == .secondary ? 28 : 0)
@@ -831,7 +837,7 @@ struct LyricsView: View {
                 let opacity = LyricsClock.wordOpacity(elapsedMs: word.elapsed(atMs: atMs))
                 let piece = Text(gap + word.text)
                     .font(.system(
-                        size: word.marker ? 15 : baseSize,
+                        size: word.marker ? markerSize : baseSize,
                         weight: word.marker ? .semibold : .semibold))
                     .foregroundColor(Color.white.opacity(opacity))
                 return partial + piece
@@ -845,7 +851,7 @@ struct LyricsView: View {
                 let gap = item.offset == 0 ? "" : " "
                 let piece = Text(gap + word.text)
                     .font(.system(
-                        size: word.marker ? 15 : baseSize,
+                        size: word.marker ? markerSize : baseSize,
                         weight: .semibold))
                     .foregroundColor(Color.white.opacity(opacity))
                 return partial + piece
@@ -899,6 +905,24 @@ struct LyricsView: View {
             case .past: return Color.white.opacity(0.58)
             case .upcoming: return Color.white.opacity(0.24)
             }
+        }
+    }
+}
+
+/// Lets the sync pill grow with Dynamic Type and scroll sideways instead of
+/// staying locked at accessibility1.
+private struct LyricsSyncChromeScroller: ViewModifier {
+    var enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            ScrollView(.horizontal, showsIndicators: false) {
+                content
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .dromeIgnoreMiniPlayerScrollMargin()
+        } else {
+            content
         }
     }
 }

@@ -27,6 +27,11 @@ struct ListSummaryRow: View {
             .frame(maxWidth: .infinity, minHeight: Self.listRowMinimum, alignment: .topLeading)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-            .dromeHideListSeparators()
+            // Unavailable on tvOS. SharedViews.dromeHideListSeparators is not in
+            // the DromeTV target, so the calls live here and only on iOS.
+            #if os(iOS)
+            .listRowSeparator(.hidden)
+            .listSectionSeparator(.hidden)
+            #endif
     }
 }

@@ -13,6 +13,9 @@ struct MainTabView: View {
     @State private var showNowPlaying = false
     @State private var showPodcastNowPlaying = false
     @State private var keyboardVisible = false
+    /// Measured height of the floating mini player. Falls back to the 76pt
+    /// constant until the first layout pass.
+    @State private var measuredMiniPlayerHeight: CGFloat = MiniPlayerMetrics.clearanceHeight
     /// Bumped when the user re-taps an already-selected tab (pop to root).
     @State private var tabPopTriggers = [0, 0, 0, 0]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -71,6 +74,13 @@ struct MainTabView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     floatingMiniPlayer
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: MiniPlayerHeightKey.self,
+                                    value: proxy.size.height)
+                            }
+                        }
                         .opacity(keyboardVisible ? 0 : 1)
                         .allowsHitTesting(!keyboardVisible)
                         .accessibilityHidden(keyboardVisible)
@@ -187,10 +197,14 @@ struct MainTabView: View {
             uiTestChromeSwitchers
         }
         .environment(router)
+        .onPreferenceChange(MiniPlayerHeightKey.self) { height in
+            guard height > 1, abs(height - measuredMiniPlayerHeight) > 1 else { return }
+            measuredMiniPlayerHeight = height
+        }
         .environment(
             \.miniPlayerClearance,
             (!keyboardVisible && activeMiniPlayer != .none)
-                ? MiniPlayerMetrics.clearanceHeight
+                ? max(measuredMiniPlayerHeight, MiniPlayerMetrics.clearanceHeight)
                 : 0
         )
     }
@@ -382,12 +396,20 @@ struct MainTabView: View {
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: ax ? min(tabIconSizeScaled, 28) : 20, weight: .semibold))
-                Text(title)
-                    .font(.system(size: ax ? min(tabLabelSizeScaled, 15) : 10, weight: .medium))
-                    // Match main exactly at default/XXXL (no multilineTextAlignment).
-                    .lineLimit(1)
-                    .minimumScaleFactor(ax ? 0.7 : 0.8)
+                    .font(.system(size: ax ? min(tabIconSizeScaled, 34) : 20, weight: .semibold))
+                if ax {
+                    Text(title)
+                        .font(.system(size: min(tabLabelSizeScaled, 18), weight: .medium))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.85)
+                } else {
+                    Text(title)
+                        .font(.system(size: 10, weight: .medium))
+                        // Match main exactly at default/XXXL (no multilineTextAlignment).
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
             .foregroundStyle(selected ? dromeAccent : DromeTheme.muted)
             .frame(maxWidth: .infinity)
