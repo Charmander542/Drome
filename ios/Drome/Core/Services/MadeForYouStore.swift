@@ -578,6 +578,8 @@ enum MadeForYouStore {
     }
 
     /// Companion discover inbox → Deezer preview songs for the New Picks card.
+    /// Dedupes by Spotify id and title+artist so remasters / shared Deezer hits
+    /// can't show up twice in the shelf (or the play queue).
     private static func buildNewPicks(session: AppSession, length: Int) async -> [Song] {
         guard let client = session.wishlist else { return [] }
         var picks = (try? await client.discoverPicks()) ?? []
@@ -590,7 +592,9 @@ enum MadeForYouStore {
         }
         guard !picks.isEmpty else { return [] }
 
-        let slice = Array(picks.prefix(length))
+        // Oversample: Deezer misses + title/artist collisions shrink the list.
+        let poolLimit = max(length * 3, length + 12)
+        let slice = uniquedOutsidePicks(picks, limit: poolLimit)
         var resolved: [Song?] = Array(repeating: nil, count: slice.count)
         await withTaskGroup(of: (Int, Song?).self) { group in
             for (i, pick) in slice.enumerated() {
@@ -612,7 +616,33 @@ enum MadeForYouStore {
                 resolved[i] = song
             }
         }
-        return resolved.compactMap { $0 }
+        return uniquedPreviewSongs(resolved.compactMap { $0 }, limit: length)
+    }
+
+    private static func uniquedOutsidePicks(_ picks: [OutsidePick], limit: Int) -> [OutsidePick] {
+        var seen = Set<String>()
+        var out: [OutsidePick] = []
+        for pick in picks {
+            let keys = NewPicksPolicy.pickKeys(
+                spotifyId: pick.spotifyId, title: pick.title, artist: pick.artist)
+            guard NewPicksPolicy.claim(keys, seen: &seen) else { continue }
+            out.append(pick)
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    private static func uniquedPreviewSongs(_ songs: [Song], limit: Int) -> [Song] {
+        var seen = Set<String>()
+        var out: [Song] = []
+        for song in songs {
+            let keys = NewPicksPolicy.songKeys(
+                id: song.id, title: song.title, artist: song.displayArtist)
+            guard NewPicksPolicy.claim(keys, seen: &seen) else { continue }
+            out.append(song)
+            if out.count >= limit { break }
+        }
+        return out
     }
 
     /// Prefer songs the last two shelves didn't serve; fill from the rest.
