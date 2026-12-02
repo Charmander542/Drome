@@ -172,3 +172,75 @@ struct FaceFramedPhoto: View {
         }
     }
 }
+
+/// Full-bleed artist header art: Vision frames on the face so heads sit in the
+/// open band below the Dynamic Island / nav, instead of being cropped by them.
+struct ArtistHeroArt: View {
+    let url: URL?
+    /// Points already under the status bar / island that the hero bleeds into.
+    let topInset: CGFloat
+
+    @State private var image: UIImage?
+    @State private var analysis: FaceFraming.Analysis?
+    @State private var loadedKey: String?
+
+    var body: some View {
+        GeometryReader { geo in
+            let box = geo.size
+            // Keep the face in the upper open third of the visible hero (below chrome).
+            let openHeight = max(1, box.height - topInset)
+            let targetY = topInset + openHeight * 0.36
+            ZStack {
+                Rectangle()
+                    .fill(Color(white: 0.16))
+                if let image, let analysis, analysis.face != nil {
+                    FaceFramedPhoto(
+                        image: image,
+                        analysis: analysis,
+                        target: .init(faceCenterY: targetY))
+                } else if let image {
+                    // No face yet / logo art: mild top bias so foreheads stay in frame.
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: box.width, height: box.height * 1.22)
+                        .offset(y: box.height * 0.1)
+                        .frame(width: box.width, height: box.height, alignment: .center)
+                } else if url == nil {
+                    Image(systemName: "person.crop.rectangle")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: box.width, height: box.height)
+            .clipped()
+        }
+        .task(id: url?.absoluteString) {
+            await load()
+        }
+    }
+
+    private func load() async {
+        guard let url else {
+            image = nil
+            analysis = nil
+            loadedKey = nil
+            return
+        }
+        let key = url.absoluteString
+        if loadedKey == key, image != nil { return }
+
+        if let preview = ImageLoader.shared.previewImage(for: url) {
+            image = preview
+            if analysis == nil, let cached = FaceFraming.cached(key) {
+                analysis = cached
+            }
+        }
+
+        guard let loaded = await ImageLoader.shared.image(for: url) else { return }
+        guard !Task.isCancelled else { return }
+        image = loaded
+        loadedKey = key
+        analysis = await FaceFraming.analyse(loaded, key: key)
+    }
+}

@@ -208,21 +208,9 @@ struct ArtistDetailView: View {
         // Taller frame + slight downward bias so faces / subjects aren’t cropped off the top.
         let heroBody: CGFloat = 400
         return ZStack(alignment: .bottomLeading) {
-            GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                // Navidrome first, Spotify portrait upgrades in place (holdImage avoids flash).
-                RemoteImage(
-                    url: heroImageURL,
-                    placeholderSymbol: "person.crop.rectangle",
-                    holdImageWhileLoading: true)
-                    // Draw taller than the slot, then nudge down so more of the
-                    // upper subject stays in frame under the Dynamic Island.
-                    .frame(width: w, height: h * 1.18)
-                    .offset(y: h * 0.06)
-                    .frame(width: w, height: h, alignment: .center)
-                    .clipped()
-            }
+            // Face-aware framing keeps heads below the island; falls back to a
+            // mild top bias when Vision finds no face.
+            ArtistHeroArt(url: heroImageURL, topInset: bleed)
 
             LinearGradient(
                 colors: [
