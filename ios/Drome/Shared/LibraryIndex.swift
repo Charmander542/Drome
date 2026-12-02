@@ -55,6 +55,14 @@ struct LibraryIndex: Sendable {
             .flatMap { Self.decode(Song.self, $0) }
     }
 
+    /// Every indexed track that belongs to this artist (primary or credit).
+    func songs(matchingArtistId artistId: String, name: String, serverKey: String) throws -> [Song] {
+        let jsons = try database.allLibraryJSON(kind: .songs, serverKey: serverKey)
+        return jsons.compactMap { Self.decode(Song.self, $0) }.filter {
+            ArtistCatalog.belongs($0, artistId: artistId, artistName: name)
+        }
+    }
+
     // MARK: - Albums
 
     func replaceAlbums(_ albums: [Album], serverKey: String, isComplete: Bool) throws {

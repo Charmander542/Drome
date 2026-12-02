@@ -267,11 +267,12 @@ struct ArtistDetailView: View {
             actionIconButton(
                 systemImage: "shuffle",
                 label: "Shuffle",
-                disabled: playPool.isEmpty
+                disabled: downloadPool.isEmpty
             ) {
-                guard !playPool.isEmpty else { return }
+                // Prefer the full owned catalog over Top Songs when shuffling.
+                guard !downloadPool.isEmpty else { return }
                 player.playShuffled(
-                    playPool,
+                    downloadPool,
                     context: PlaybackContext(label: artist.name, kind: .artist(id: artist.id)))
             }
 
@@ -445,26 +446,40 @@ struct ArtistDetailView: View {
             }
             warmImages(artist: loaded, songs: topSongs + ownedSongs)
 
+            let songsIndexed = await session.songsIndexComplete()
             async let topTask = session.client.topSongs(artistName: loaded.name, count: 10)
-            async let searchTask = session.client.search(
-                loaded.name, artistCount: 0, albumCount: 0, songCount: 40)
+            async let ownedTask = ArtistCatalog.collectOwned(
+                artist: loaded,
+                client: session.client,
+                library: session.library,
+                serverKey: session.account.serverKey,
+                songsIndexComplete: songsIndexed)
             async let infoTask = session.client.artistInfo2(id: loaded.id, count: 12)
 
             let fetchedTop = (try? await topTask) ?? []
-            let search = try? await searchTask
-
-            var byID: [String: Song] = [:]
-            for song in fetchedTop { byID[song.id] = song }
-            for song in search?.songs ?? [] {
-                let artistMatch = song.displayArtist
-                    .localizedCaseInsensitiveContains(loaded.name)
-                    || (song.artist?.localizedCaseInsensitiveContains(loaded.name) ?? false)
-                if artistMatch {
-                    byID[song.id] = song
-                }
-            }
-            let owned = Array(byID.values)
+            // Paint Top Songs as soon as they arrive; owned catalog can take longer
+            // when it fans out getAlbum over a large discography.
             session.ratings.ingest(fetchedTop)
+            apply(
+                artist: loaded,
+                topSongs: fetchedTop,
+                owned: ownedSongs,
+                related: relatedArtists,
+                bio: biography,
+                hero: nil)
+            warmImages(artist: loaded, songs: fetchedTop + ownedSongs)
+
+            var owned = await ownedTask
+            if owned.isEmpty, !fetchedTop.isEmpty {
+                owned = ArtistCatalog.sortedForAllSongs(fetchedTop)
+            } else if !fetchedTop.isEmpty {
+                // Keep top songs in the owned set so download / missing-tracks
+                // filters stay consistent with the Top Songs rail.
+                var byID: [String: Song] = [:]
+                for song in owned { byID[song.id] = song }
+                for song in fetchedTop { byID[song.id] = song }
+                owned = ArtistCatalog.sortedForAllSongs(Array(byID.values))
+            }
             session.ratings.ingest(owned)
             LibraryDetailCache.store(artist: loaded, topSongs: fetchedTop, owned: owned)
             apply(
