@@ -95,21 +95,25 @@ struct OnboardingView: View {
         pages.map(\.title).max(by: { $0.count < $1.count }) ?? displayedTitle
     }
 
+    private var skipButton: some View {
+        Button("Skip") { finish() }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.white.opacity(0.88))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
+            // Survives parent screen ID — tests look up this button directly.
+            .accessibilityIdentifier("drome.onboarding.skip")
+            .accessibilityLabel("Skip onboarding")
+    }
+
     private var skipHeader: some View {
         HStack {
             Spacer(minLength: 16)
-            Button("Skip") { finish() }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.88))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 44)
-                .fixedSize(horizontal: true, vertical: false)
-                .contentShape(Rectangle())
-                // Survives parent screen ID — tests look up this button directly.
-                .accessibilityIdentifier("drome.onboarding.skip")
-                .accessibilityLabel("Skip onboarding")
+            skipButton
         }
         .padding(.horizontal, 20)
         .padding(.top, 4)
@@ -141,7 +145,11 @@ struct OnboardingView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 0) {
-                skipHeader
+                // Default size keeps Skip in the header. Accessibility sizes
+                // put it in the bottom bar with the dots and Continue.
+                if !accessibilityLayout {
+                    skipHeader
+                }
 
                 pageChrome
                     .id(page)
@@ -151,8 +159,8 @@ struct OnboardingView: View {
                     .accessibilityIdentifier("drome.onboarding.screen")
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                // Accessibility pages own their inset so the text scroll is
-                // the view that stops above the dots and Continue.
+                // Default size only. Accessibility pages lay this bar out
+                // under the text scroll, not over it.
                 if !accessibilityLayout {
                     bottomChrome
                 }
@@ -261,14 +269,12 @@ struct OnboardingView: View {
         }
     }
 
-    /// Accessibility sizes: the phone mock stays put and only the title,
-    /// caption, and accent chooser scroll. The dots and Continue are a
-    /// safe-area inset on that ScrollView, so the first layout already ends
-    /// above the full bar. Padding inside the content only clears the text
-    /// after the user scrolls.
+    /// Accessibility sizes: the text scroll and the controls bar (dots,
+    /// Continue, Skip) are siblings. The scroll view is the flexible child
+    /// (`minHeight: 0`), so its frame ends where the bar starts.
     ///
-    /// AX5 on a short phone (~667pt): skip ~56, mock capped at 150, and the
-    /// Continue bar is well over 160. The inset is the bar's own height.
+    /// AX5 on a short phone (~667pt): mock capped at 150, and the bar is well
+    /// over 160. The scroll view gets only the height that is left.
     private var accessibilityPageChrome: some View {
         let mockCap: CGFloat = dynamicTypeSize >= .accessibility5
             ? 150
@@ -291,6 +297,7 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, OnboardingTourChrome.mockHorizontalPadding)
                 .padding(.bottom, OnboardingTourChrome.mockBottomSpacingAX)
+                .layoutPriority(1)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(pageAccessibilityLabel)
 
@@ -314,11 +321,18 @@ struct OnboardingView: View {
                 .padding(.bottom, 12)
             }
             .scrollIndicators(.visible)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .bottom, spacing: 8) {
-                bottomChrome
-            }
+            // minHeight 0 lets the scroll view shrink to the leftover space
+            // instead of pushing the controls off the bottom of the column.
+            .frame(minHeight: 0, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
+            .layoutPriority(-1)
+            .clipped()
+
+            controlsBar
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var regularPageChrome: some View {
@@ -528,6 +542,21 @@ struct OnboardingView: View {
                 }
                 .allowsHitTesting(false)
             }
+        }
+    }
+
+    /// Dots, Continue, and Skip, in that order. Only the accessibility
+    /// column lays this out; default size keeps Skip in the header and the
+    /// rest in the bottom safe-area inset.
+    private var controlsBar: some View {
+        VStack(spacing: 0) {
+            bottomChrome
+            HStack {
+                Spacer(minLength: 16)
+                skipButton
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 4)
         }
     }
 

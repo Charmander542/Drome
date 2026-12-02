@@ -120,16 +120,14 @@ struct DownloadsView: View {
         .listSectionSpacing(0)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // The shared clearance is the default 76pt bar. At accessibility
-            // sizes the bar is taller, so the last rows need the difference.
-            if dynamicTypeSize.isAccessibilitySize, miniPlayerClearance > 0 {
-                Color.clear
-                    .frame(height: MiniPlayerMetrics.accessibilityClearanceHeight
-                        - MiniPlayerMetrics.clearanceHeight)
-                    .accessibilityHidden(true)
-            }
-        }
+        // iOS 17+. The margin is the mini player's measured height, so the
+        // last AX5 row (~250pt) can scroll fully above the bar. Default
+        // size already clears through the navigation inset; repeating the
+        // margin there would open a second gap under the last row.
+        .contentMargins(
+            .bottom,
+            dynamicTypeSize.isAccessibilitySize ? miniPlayerClearance : 0,
+            for: .scrollContent)
         .background(DromeTheme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)

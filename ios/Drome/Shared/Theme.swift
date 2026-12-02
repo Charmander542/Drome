@@ -148,11 +148,16 @@ extension EnvironmentValues {
 
 enum MiniPlayerMetrics {
     /// Art (48) + vertical padding (16) + outer gaps (~8) + slack.
+    /// Used until the live mini player reports its height.
     static let clearanceHeight: CGFloat = 76
-    /// Accessibility sizes cap the bar at AX2 and add an AirPlay row.
-    /// AX2 art is 48 × (33/17) ≈ 93, plus that row and the same padding (~168).
-    /// The navigation stack already reserves `clearanceHeight`.
-    static let accessibilityClearanceHeight: CGFloat = 168
+}
+
+/// Live height of the floating mini player, including its outer padding.
+struct MiniPlayerHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
 
 extension View {
@@ -180,9 +185,8 @@ private struct MiniPlayerClearanceModifier: ViewModifier {
         #if os(iOS)
         let amount = max(0, overrideHeight ?? clearance)
         content
-            // Push UIKit additionalSafeAreaInsets onto the hosting navigation
-            // controller so every page (root + NavigationLink pushes) clears
-            // the floating mini player.
+            // `amount` is the mini player's measured height. Every page on
+            // this stack, including pushes, reserves that much.
             .background {
                 MiniPlayerSafeAreaSync(bottomInset: amount)
                     .frame(width: 0, height: 0)
