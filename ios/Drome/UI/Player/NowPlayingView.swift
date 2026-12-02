@@ -76,7 +76,13 @@ struct NowPlayingView: View {
     var body: some View {
         // NavigationStack must move with dismissY. If offset is only on the
         // root content, UIKit nav chrome stays put and reads as a black sheet.
-        SongNavigationStack {
+        SongNavigationStack(
+            // Never consume tab-stack library routes — this modal only redirects out.
+            isSelected: false,
+            externalLibraryHandler: { destination in
+                LibraryRouteBridge.open(destination)
+            }
+        ) {
             GeometryReader { geo in
                 let width = Self.finiteSize(geo.size.width)
                 let height = Self.finiteSize(geo.size.height)
@@ -261,6 +267,26 @@ struct NowPlayingView: View {
     private func presentMoreSheet() {
         moreDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
         showMoreSheet = true
+    }
+
+    /// Collapse the full player and push the album on the active tab stack so
+    /// the mini player + tab bar stay (same as opening an album from Home).
+    private func openAlbumFromPlayer(song: Song, title: String) {
+        guard let route = SongNavigation.albumRoute(for: song) else {
+            // albumId was non-empty at the call site; rebuild if needed.
+            let album = Album(
+                id: song.albumId ?? "",
+                name: song.album ?? title,
+                artist: song.artist,
+                artistId: song.artistId,
+                coverArt: song.coverArt,
+                songCount: nil, duration: nil, playCount: nil,
+                created: nil, year: nil, genre: nil, userRating: nil)
+            guard !album.id.isEmpty else { return }
+            LibraryRouteBridge.open(.album(SongNavigation.AlbumRoute(album: album)))
+            return
+        }
+        LibraryRouteBridge.open(.album(route))
     }
 
     /// Medium opens half-height; after the user expands to large, only large
@@ -925,19 +951,8 @@ struct NowPlayingView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Group {
                 if let song, let albumId = song.albumId, !albumId.isEmpty {
-                    NavigationLink {
-                        AlbumDetailView(
-                            albumID: albumId,
-                            placeholder: Album(
-                                id: albumId,
-                                name: song.album ?? title,
-                                artist: song.artist,
-                                artistId: song.artistId,
-                                coverArt: song.coverArt,
-                                songCount: nil, duration: nil, playCount: nil,
-                                created: nil, year: nil, genre: nil, userRating: nil
-                            )
-                        )
+                    Button {
+                        openAlbumFromPlayer(song: song, title: title)
                     } label: {
                         Text(title)
                             .font(.title3.weight(.bold))
@@ -1028,23 +1043,12 @@ struct NowPlayingView: View {
 
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                // Tap title → album (when we know the album id).
+                // Tap title → album on the tab stack (mini player stays).
                 HStack(alignment: .center, spacing: 6) {
                     Group {
                         if let song, let albumId = song.albumId, !albumId.isEmpty {
-                            NavigationLink {
-                                AlbumDetailView(
-                                    albumID: albumId,
-                                    placeholder: Album(
-                                        id: albumId,
-                                        name: song.album ?? title,
-                                        artist: song.artist,
-                                        artistId: song.artistId,
-                                        coverArt: song.coverArt,
-                                        songCount: nil, duration: nil, playCount: nil,
-                                        created: nil, year: nil, genre: nil, userRating: nil
-                                    )
-                                )
+                            Button {
+                                openAlbumFromPlayer(song: song, title: title)
                             } label: {
                                 MarqueeText(
                                     text: title,
@@ -2014,20 +2018,10 @@ struct NowPlayingMoreSheet: View {
                 }
 
                 Section {
-                    if let albumId = song.albumId, !albumId.isEmpty {
-                        NavigationLink {
-                            AlbumDetailView(
-                                albumID: albumId,
-                                placeholder: Album(
-                                    id: albumId,
-                                    name: song.album ?? song.title,
-                                    artist: song.artist,
-                                    artistId: song.artistId,
-                                    coverArt: song.coverArt,
-                                    songCount: nil, duration: nil, playCount: nil,
-                                    created: nil, year: nil, genre: nil, userRating: nil
-                                )
-                            )
+                    if let route = SongNavigation.albumRoute(for: song) {
+                        Button {
+                            isPresented = false
+                            LibraryRouteBridge.open(.album(route))
                         } label: {
                             Label("View Album", systemImage: "square.stack")
                         }
@@ -2037,18 +2031,18 @@ struct NowPlayingMoreSheet: View {
                     let artistRoutes = SongNavigation.artistRoutes(for: song)
                     if artistRoutes.count > 1 {
                         ForEach(artistRoutes) { route in
-                            NavigationLink {
-                                ArtistDetailView(artistID: route.artistId,
-                                                 placeholderName: route.name)
+                            Button {
+                                isPresented = false
+                                LibraryRouteBridge.open(.artist(route))
                             } label: {
                                 Label(route.name, systemImage: "person.wave.2")
                             }
                             .listRowBackground(DromeTheme.elevated)
                         }
                     } else if let route = artistRoutes.first ?? SongNavigation.artistRoute(for: song) {
-                        NavigationLink {
-                            ArtistDetailView(artistID: route.artistId,
-                                             placeholderName: route.name)
+                        Button {
+                            isPresented = false
+                            LibraryRouteBridge.open(.artist(route))
                         } label: {
                             Label("View Artist", systemImage: "person.wave.2")
                         }
