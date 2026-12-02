@@ -63,6 +63,9 @@ struct DailyMixCard: View {
     let mix: DailyMix
     var isPlaying: Bool = false
     var coverSize: CGFloat = 150
+    /// Continue rail shows artist/daypart caption under the cover. Made for you
+    /// keeps cover-only (title already lives on the editorial art).
+    var showsSubtitle: Bool = false
 
     @EnvironmentObject private var session: AppSession
 
@@ -83,7 +86,14 @@ struct DailyMixCard: View {
                 RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
                     .stroke(Color.white.opacity(0.12), lineWidth: 1)
             }
-            // Title lives on the editorial art (Aura-style); subtitle kept for VoiceOver only.
+            if showsSubtitle, !mix.subtitle.isEmpty {
+                Text(mix.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .frame(width: coverSize, alignment: .leading)
+            }
         }
         .hoverEffectDisabled()
         .accessibilityLabel(Text("\(mix.title), \(mix.subtitle)"))
