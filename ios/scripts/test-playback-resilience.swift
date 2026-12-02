@@ -97,6 +97,30 @@ enum PlaybackResilienceTests {
             !PlaybackResilience.shouldCyclePausePlayAfterForce(
                 forcePlayAttempt: 0, reason: "paused-wanting"),
             "first health nudge can try playImmediately alone")
+        expect(
+            PlaybackResilience.pausedWantingNeedsBufferRecovery(
+                bufferEmpty: true, playhead: 121, loadedRanges: [(0, 91)]),
+            "empty buffer needs underrun recovery")
+        expect(
+            PlaybackResilience.pausedWantingNeedsBufferRecovery(
+                bufferEmpty: false, playhead: 121, loadedRanges: [(0, 91)]),
+            "playhead past loadedRanges needs underrun recovery")
+        expect(
+            !PlaybackResilience.pausedWantingNeedsBufferRecovery(
+                bufferEmpty: false, playhead: 40, loadedRanges: [(0, 91)]),
+            "healthy buffer inside ranges stays force-play")
+        expect(
+            !PlaybackResilience.shouldForcePlayImmediately(
+                reason: "paused-wanting-underrun", itemReady: true, bufferEmpty: false),
+            "underrun never force-plays even if bufEmpty flag cleared")
+        expect(
+            PlaybackResilience.shouldInvalidateCache(
+                rebuildAttempt: 1, reason: "paused-wanting-underrun"),
+            "underrun rebuild may invalidate dead stream cache")
+        expect(
+            !PlaybackResilience.shouldInvalidateCache(
+                rebuildAttempt: 1, reason: "paused-wanting"),
+            "healthy paused-wanting still keeps warm cache")
 
         print("=== soft seek policy ===")
         expect(

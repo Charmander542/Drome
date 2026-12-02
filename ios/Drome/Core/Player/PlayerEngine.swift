@@ -95,6 +95,10 @@ final class PlayerEngine: ObservableObject {
     /// Captured across AVAudioSession interruptions so only the engine that
     /// was actually playing resumes after Bluetooth connect/disconnect.
     private var resumeAfterInterruption = false
+    /// True between interruption `.began` and `.ended` / route restore.
+    /// Blocks stall recovery kicks during phone calls; AirPods flaps often
+    /// never deliver `.ended`, so route/foreground clears this too.
+    private var audioSessionInterrupted = false
     /// Main queue player. Swapped during overlap crossfade so the outgoing
     /// track can keep playing on `fadingPlayer` (Aura dual-player handoff).
     private var player = AVQueuePlayer()
@@ -540,9 +544,16 @@ final class PlayerEngine: ObservableObject {
         }
 
         // Soft re-seat after a handoff that didn't need a new URL.
-        if wantsToPlay, !isRebuilding, reassertPlay || btFlip || airFlip {
-            activateAudioSession()
-            playCurrentWhenReady()
+        // AirPods reconnect often arrives as a route flip without
+        // interruption.ended — clear that gate first, otherwise just kick play.
+        if btFlip || airFlip || reassertPlay {
+            if audioSessionInterrupted || resumeAfterInterruption {
+                clearInterruptedAndResumeIfNeeded(
+                    reason: btFlip ? "bt-route" : (airFlip ? "airplay-route" : "route-reassert"))
+            } else if wantsToPlay, !isRebuilding {
+                activateAudioSession()
+                playCurrentWhenReady()
+            }
         }
         #endif
     }
@@ -3267,11 +3278,26 @@ final class PlayerEngine: ObservableObject {
     /// but transport is parked, force-engage (same path as pause→play).
     private func reseatPlaybackAfterForeground(reason: String) {
         configureAudioSession(force: true)
+        if audioSessionInterrupted || resumeAfterInterruption {
+            clearInterruptedAndResumeIfNeeded(reason: reason)
+            return
+        }
         guard wantsToPlay, current != nil, !isRebuilding else { return }
         let parked = player.timeControlStatus == .paused || player.rate < 0.01
         guard parked else { return }
         DromeDiagnostics.logPlayer("reseat after \(reason) \(diagnosticStateLine())")
-        forceEngagePlayback(reason: "paused-wanting-\(reason)")
+        let item = player.currentItem
+        let empty = item?.isPlaybackBufferEmpty == true
+        let ranges = loadedRangePairs(for: item)
+        if PlaybackResilience.pausedWantingNeedsBufferRecovery(
+            bufferEmpty: empty,
+            playhead: recoveryElapsed(),
+            loadedRanges: ranges)
+        {
+            scheduleStallRecovery(reason: "paused-wanting-underrun", force: true)
+        } else {
+            forceEngagePlayback(reason: "paused-wanting-\(reason)")
+        }
     }
     #endif
 
@@ -4410,16 +4436,19 @@ final class PlayerEngine: ObservableObject {
         switch type {
         case .began:
             if sharePlayActive { return }
-            // Capture intent before pause() clears wantsToPlay.
+            // Keep sticky wantsToPlay. Clearing it on began left Saturn paused
+            // forever after AirPods route flaps that never delivered .ended /
+            // .shouldResume (live report 2026-12-02).
             resumeAfterInterruption = wantsToPlay || isPlaying
+            audioSessionInterrupted = true
             DromeDiagnostics.logPlayer(
                 "interruption began resumeAfter=\(resumeAfterInterruption) \(diagnosticStateLine())")
             if resumeAfterInterruption {
-                setPlaybackIntent(false)
                 #if os(tvOS)
                 tvAudio.pause()
                 #endif
                 player.pause()
+                if isPlaying { isPlaying = false }
                 persistSessionNow()
             }
         case .ended:
@@ -4429,11 +4458,15 @@ final class PlayerEngine: ObservableObject {
                 }
                 return false
             }()
-            let canResume = resumeAfterInterruption
-                && shouldResume
+            // Prefer system shouldResume, but also resume sticky intent when the
+            // option is missing — BT handoffs often omit it.
+            let wantsResume = resumeAfterInterruption || wantsToPlay
+            let canResume = wantsResume
+                && (shouldResume || resumeAfterInterruption)
                 && AudioFocus.shared.isOwner(.music)
                 && current != nil
             resumeAfterInterruption = false
+            audioSessionInterrupted = false
             DromeDiagnostics.logPlayer(
                 "interruption ended shouldResume=\(shouldResume) canResume=\(canResume)")
             if canResume {
@@ -4441,6 +4474,51 @@ final class PlayerEngine: ObservableObject {
             }
         @unknown default:
             break
+        }
+    }
+
+    /// AirPods / route flaps often skip interruption `.ended`. Clear the
+    /// interrupted gate and re-engage when sticky intent still says play.
+    private func clearInterruptedAndResumeIfNeeded(reason: String) {
+        #if os(tvOS)
+        return
+        #else
+        let wasInterrupted = audioSessionInterrupted
+        let shouldResume = resumeAfterInterruption || wantsToPlay
+        guard wasInterrupted || resumeAfterInterruption else { return }
+        audioSessionInterrupted = false
+        resumeAfterInterruption = false
+        guard shouldResume, current != nil, AudioFocus.shared.isOwner(.music) else { return }
+        DromeDiagnostics.logPlayer("interruption cleared (\(reason)) → resume")
+        if !wantsToPlay { setPlaybackIntent(true) }
+        activateAudioSession()
+        let item = player.currentItem
+        let empty = item?.isPlaybackBufferEmpty == true
+        let ranges = loadedRangePairs(for: item)
+        let position = recoveryElapsed()
+        if PlaybackResilience.pausedWantingNeedsBufferRecovery(
+            bufferEmpty: empty,
+            playhead: position,
+            loadedRanges: ranges)
+        {
+            scheduleStallRecovery(reason: "paused-wanting-underrun", force: true)
+        } else {
+            forceEngagePlayback(reason: "paused-wanting-\(reason)")
+        }
+        #endif
+    }
+
+    private func loadedRangePairs(
+        for item: AVPlayerItem?
+    ) -> [(start: TimeInterval, end: TimeInterval)] {
+        guard let item else { return [] }
+        return item.loadedTimeRanges.compactMap { value -> (TimeInterval, TimeInterval)? in
+            let range = value.timeRangeValue
+            guard range.start.isNumeric, range.duration.isNumeric else { return nil }
+            let start = CMTimeGetSeconds(range.start)
+            let end = start + CMTimeGetSeconds(range.duration)
+            guard start.isFinite, end.isFinite, end > start else { return nil }
+            return (start, end)
         }
     }
 
@@ -4499,6 +4577,9 @@ final class PlayerEngine: ObservableObject {
 
     private func scheduleStallRecovery(reason: String, force: Bool = false) {
         guard wantsToPlay, current != nil, !isRebuilding else { return }
+        // Don't fight a real phone-call interruption; route/foreground clears
+        // audioSessionInterrupted when AirPods omit interruption.ended.
+        if audioSessionInterrupted, !reason.contains("underrun") { return }
         let hard = isHardFailureReason(reason)
         let piercesQuiet = PlaybackResilience.piercesRecoveryQuiet(reason)
         // Quiet period protects healthy buffering — never swallow hard failures
@@ -4571,24 +4652,40 @@ final class PlayerEngine: ObservableObject {
             return
         }
 
-        // Sticky play intent + paused transport: force-play first. Soft seeking
-        // or rebuilding a fully buffered ready item just thrashes the queue and
-        // leaves rate=0 with loadedRanges covering the whole track.
+        // Sticky play intent + paused transport with a healthy buffer: force-play
+        // first. Soft seeking / rebuilding a full buffer just thrashes the queue.
+        // Empty buffer or playhead past loadedRanges is an underrun — fall through
+        // to soft-seek / rebuild (Saturn: 121s playhead, ranges ending at 91s).
+        var recoveryReason = reason
         if reason.contains("paused-wanting"),
-           player.currentItem?.status == .readyToPlay {
-            pausedWantingForcePlayCount += 1
-            // Short quiet only — paused-wanting pierces quiet, but keep a beat
-            // so we don't thrash forceEngage on every tcs callback.
-            beginRecoveryQuietPeriod(0.6)
-            forceEngagePlayback(reason: reason)
-            // Only escalate to a rebuild after repeated force-plays fail —
-            // the buffer was already healthy, so silence+clear makes it worse.
-            if pausedWantingForcePlayCount >= PlaybackResilience.maxPausedWantingForcePlays {
-                armStallRebuildEscalation(position: position, reason: reason)
+           let item = player.currentItem,
+           item.status == .readyToPlay {
+            let ranges = loadedRangePairs(for: item)
+            let needsBuffer = PlaybackResilience.pausedWantingNeedsBufferRecovery(
+                bufferEmpty: item.isPlaybackBufferEmpty,
+                playhead: position,
+                loadedRanges: ranges)
+            if needsBuffer {
+                recoveryReason = reason.contains("underrun")
+                    ? reason
+                    : "paused-wanting-underrun"
+                DromeDiagnostics.logPlayer(
+                    "\(recoveryReason) bufEmpty=\(item.isPlaybackBufferEmpty) → buffer recovery")
             } else {
-                armPausedWantingRetry(position: position)
+                pausedWantingForcePlayCount += 1
+                // Short quiet only — paused-wanting pierces quiet, but keep a beat
+                // so we don't thrash forceEngage on every tcs callback.
+                beginRecoveryQuietPeriod(0.6)
+                forceEngagePlayback(reason: reason)
+                // Only escalate to a rebuild after repeated force-plays fail —
+                // the buffer was already healthy, so silence+clear makes it worse.
+                if pausedWantingForcePlayCount >= PlaybackResilience.maxPausedWantingForcePlays {
+                    armStallRebuildEscalation(position: position, reason: reason)
+                } else {
+                    armPausedWantingRetry(position: position)
+                }
+                return
             }
-            return
         }
 
         // Soft seek at most once per stall episode. Further stalls / failed
@@ -4602,20 +4699,20 @@ final class PlayerEngine: ObservableObject {
             && PlaybackResilience.canSoftSeek(
                 softSeekCount: stallSoftSeekCount,
                 rebuildCount: stallRebuildCountForTrack,
-                reason: reason,
+                reason: recoveryReason,
                 hasCachedFile: hasCachedFile)
 
         if canSoftSeek {
             stallSoftSeekCount += 1
             beginRecoveryQuietPeriod(2.5)
-            try? AVAudioSession.sharedInstance().setActive(true, options: [])
+            configureAudioSession(force: true)
             seek(to: position, clampToPartialSeekable: false)
             playCurrentWhenReady()
-            armStallRebuildEscalation(position: position, reason: reason)
+            armStallRebuildEscalation(position: position, reason: recoveryReason)
             return
         }
 
-        rebuildFromCacheOrStream(position: position, reason: reason)
+        rebuildFromCacheOrStream(position: position, reason: recoveryReason)
     }
 
     /// Follow-up rebuild if a soft seek didn't unstick playback.
@@ -4767,6 +4864,10 @@ final class PlayerEngine: ObservableObject {
             silentBufferTicks = 0
             return
         }
+        if audioSessionInterrupted {
+            silentBufferTicks = 0
+            return
+        }
         let failed = item.status == .failed
         // Hard failures pierce the quiet period — otherwise a bad cache file
         // that dies during the post-rebuild quiet sits dead until the user skips.
@@ -4792,9 +4893,19 @@ final class PlayerEngine: ObservableObject {
             silentBufferTicks += 1
             if silentBufferTicks >= needed {
                 silentBufferTicks = 0
-                DromeDiagnostics.logIncident("health-paused-while-wanting", player: self)
-                forceEngagePlayback(reason: "paused-wanting")
-                scheduleStallRecovery(reason: "paused-wanting", force: true)
+                let ranges = loadedRangePairs(for: item)
+                let underrun = PlaybackResilience.pausedWantingNeedsBufferRecovery(
+                    bufferEmpty: item.isPlaybackBufferEmpty,
+                    playhead: recoveryElapsed(),
+                    loadedRanges: ranges)
+                let reason = underrun ? "paused-wanting-underrun" : "paused-wanting"
+                DromeDiagnostics.logIncident("health-\(reason)", player: self)
+                if underrun {
+                    scheduleStallRecovery(reason: reason, force: true)
+                } else {
+                    forceEngagePlayback(reason: reason)
+                    scheduleStallRecovery(reason: reason, force: true)
+                }
             }
             return
         }

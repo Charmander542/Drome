@@ -78,10 +78,12 @@ enum PlaybackResilience {
     /// Whether the Nth rebuild should invalidate the on-disk stream cache.
     /// Invalidate from attempt 1 — mid-size truncated files passed the byte
     /// floor and got reused once, wasting a rebuild before the old >=2 rule.
-    /// `paused-wanting` is transport-stuck with a healthy buffer — nuking a
-    /// warm cache forces a fresh HTTP transcode and makes silence worse.
+    /// Healthy-buffer `paused-wanting` keeps warm cache. Underrun variants must
+    /// still be allowed to invalidate — the HTTP pipe already died mid-track.
     static func shouldInvalidateCache(rebuildAttempt: Int, reason: String = "") -> Bool {
-        if reason.contains("paused-wanting") { return false }
+        if reason.contains("paused-wanting"), !reason.contains("underrun") {
+            return false
+        }
         return rebuildAttempt >= 1
     }
 
@@ -92,11 +94,27 @@ enum PlaybackResilience {
         itemReady: Bool,
         bufferEmpty: Bool
     ) -> Bool {
-        reason.contains("paused-wanting") && itemReady && !bufferEmpty
+        reason.contains("paused-wanting")
+            && !reason.contains("underrun")
+            && itemReady
+            && !bufferEmpty
     }
 
     /// How many force-play attempts before a paused-wanting episode may rebuild.
     static let maxPausedWantingForcePlays = 2
+
+    /// Empty buffer / playhead past loaded ranges is an HTTP underrun — force
+    /// playImmediately cannot refill a dead pipe (Saturn report: playhead 121s
+    /// with loadedRanges ending at 91s and bufEmpty=true).
+    static func pausedWantingNeedsBufferRecovery(
+        bufferEmpty: Bool,
+        playhead: TimeInterval,
+        loadedRanges: [(start: TimeInterval, end: TimeInterval)]
+    ) -> Bool {
+        if bufferEmpty { return true }
+        if loadedRanges.isEmpty { return playhead > 1.0 }
+        return !loadedRangesContain(target: playhead, ranges: loadedRanges, slack: 1.0)
+    }
 
     /// Soft-seek allowed only on the first stall of a fresh track.
     static func canSoftSeek(
