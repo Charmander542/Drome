@@ -333,21 +333,27 @@ struct LibraryView: View {
                                         }
                                     }
                                 }
+                                // Size the chip to the word. A flexible width
+                                // inside the scroll view was squeezing "Albums" to "Al".
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 10)
                                 .padding(.top, 10)
                                 .padding(.bottom, 6)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .fixedSize(horizontal: true, vertical: false)
                             .accessibilityLabel(item.rawValue)
                             .accessibilityIdentifier(item.accessibilityIdentifier)
                             .accessibilityAddTraits(filter == item ? .isSelected : [])
                         }
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                 }
                 .dromeIgnoreMiniPlayerScrollMargin()
-                .frame(height: max(filterBarHeightScaled, 52))
+                // minHeight, not a fixed height — a short frame was clipping the line.
+                .frame(minHeight: max(filterBarHeightScaled, 52))
             } else {
                 // Match main at default / XXXL (equal-width, fixed 44pt).
                 HStack(spacing: 0) {

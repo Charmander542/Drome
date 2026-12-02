@@ -441,9 +441,11 @@ struct SearchView: View {
                         .foregroundStyle(selected ? Color.black : Color.white.opacity(0.92))
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func clampSourceToCompanion() {
@@ -478,6 +480,7 @@ struct SearchView: View {
                         }
                         // ScrollView + `.plain` often drops the first tap on chips.
                         .buttonStyle(.borderless)
+                        .fixedSize(horizontal: true, vertical: false)
                         .id(filter)
                         .accessibilityLabel(filter.title)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -489,6 +492,7 @@ struct SearchView: View {
                         .accessibilityIdentifier(filter.accessibilityIdentifier)
                     }
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .dromeIgnoreMiniPlayerScrollMargin()
             .onAppear {

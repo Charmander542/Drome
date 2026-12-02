@@ -154,36 +154,63 @@ struct DownloadsView: View {
     }
 
     private var downloadsHero: some View {
-        VStack(spacing: DromeTheme.Space.rail) {
-            ZStack {
-                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.18, green: 0.55, blue: 0.92),
-                                Color(red: 0.08, green: 0.22, blue: 0.48),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing))
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 64, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
-                    .accessibilityLabel(isOfflineMode ? "Offline Library" : "Downloaded")
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // AX5 on an 874pt phone: the player top is near y=594, so a
+                // 180pt plate pushes Play under the bar and Shuffle off screen.
+                // Cap the art and the title so both buttons are on screen.
+                VStack(spacing: 8) {
+                    downloadsHeroArt
+                        .frame(width: 96, height: 96)
+                    Text(isOfflineMode ? "Offline Library" : "Downloaded")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .multilineTextAlignment(.center)
+                    Text(headerSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                }
+                .padding(.top, 4)
+            } else {
+                VStack(spacing: DromeTheme.Space.rail) {
+                    downloadsHeroArt
+                        .frame(width: 180, height: 180)
+                        .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+                    Text(isOfflineMode ? "Offline Library" : "Downloaded")
+                        .font(.title2.bold())
+                        .foregroundStyle(.white)
+                    Text(headerSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.top, 12)
             }
-            .frame(width: 180, height: 180)
-            .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
-
-            Text(isOfflineMode ? "Offline Library" : "Downloaded")
-                .font(.title2.bold())
-                .foregroundStyle(.white)
-            Text(headerSubtitle)
-                .font(.subheadline)
-                .foregroundStyle(DromeTheme.muted)
-                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 12)
+    }
+
+    private var downloadsHeroArt: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.18, green: 0.55, blue: 0.92),
+                            Color(red: 0.08, green: 0.22, blue: 0.48),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing))
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: dynamicTypeSize.isAccessibilitySize ? 36 : 64, weight: .bold))
+                .foregroundStyle(.white.opacity(0.95))
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+                .accessibilityLabel(isOfflineMode ? "Offline Library" : "Downloaded")
+        }
     }
 
     private var headerSubtitle: String {
