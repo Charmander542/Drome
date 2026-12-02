@@ -133,6 +133,8 @@ struct MixCoverSpec {
     /// Most-played first; the first with a photo leads the cover.
     let artists: [ArtistRef]
     let seed: String
+    /// Song / cover fingerprint so regenerated packs reload art.
+    let contentSignature: String
     /// Album covers to try when no free artist photo is available (unique, lead-first).
     let fallbackCoverArts: [(id: String, url: URL?)]
     /// Nonstop's infinity in place of the play mark.
@@ -145,8 +147,8 @@ struct MixCoverSpec {
     init(_ mix: DailyMix, artworkURL: ((String) -> URL?)? = nil) {
         let ranked = CoverArtists.ranked(mix.songs)
         seed = mix.id
+        contentSignature = mix.contentSignature
         artists = ranked
-
         var covers: [(id: String, url: URL?)] = []
         var seenCovers = Set<String>()
         // Prefer covers from ranked artists, then remaining songs.
@@ -211,8 +213,10 @@ struct MixCoverSpec {
         return false
     }
 
-    /// Changes whenever the cover would: another template or another lead artist.
-    var taskKey: String { "\(seed)|\(candidates.map(\.id).joined(separator: ","))" }
+    /// Changes whenever the cover would: template, lead artists, or pack songs.
+    var taskKey: String {
+        "\(seed)|\(candidates.map(\.id).joined(separator: ","))|\(contentSignature)"
+    }
 
     private static func kind(for mix: DailyMix) -> Kind {
         let id = mix.id
@@ -343,7 +347,10 @@ struct EditorialMixCover: View {
         let spec = MixCoverSpec(mix, artworkURL: artworkURL)
         let art = loaded?.key == spec.taskKey ? loaded?.art : MixCoverArt.cached(spec)
         let nonstop = mix.id == "mfy.nonstop"
-        let last = !nonstop && art == nil && tried != spec.taskKey ? MixCoverSnapshots.image(mix.id) : nil
+        // Only flash last launch's JPEG when it still matches this pack's songs.
+        let last = !nonstop && art == nil && tried != spec.taskKey
+            ? MixCoverSnapshots.image(mix.id, contentKey: spec.taskKey)
+            : nil
         let waiting = last != nil
         return ZStack {
             if nonstop {
@@ -368,7 +375,11 @@ struct EditorialMixCover: View {
                     if let result = await MixCoverArt.load(spec), !Task.isCancelled {
                         loaded = (spec.taskKey, result)
                         if !nonstop {
-                            MixCoverSnapshots.save(Self.template(spec, result, size: size), size: size, id: mix.id)
+                            MixCoverSnapshots.save(
+                                Self.template(spec, result, size: size),
+                                size: size,
+                                id: mix.id,
+                                contentKey: spec.taskKey)
                         }
                         return
                     }
@@ -449,29 +460,51 @@ struct NonstopCover: View {
 enum MixCoverSnapshots {
     private static let folder = URL.cachesDirectory.appendingPathComponent("MixCovers", isDirectory: true)
     private static let memory = NSCache<NSString, UIImage>()
-    private static var saved: Set<String> = []
+    /// mix id → taskKey last written this launch (or loaded from sidecar).
+    private static var contentKeys: [String: String] = [:]
 
-    private static func url(_ id: String) -> URL {
-        folder.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_") + ".jpg")
+    private static func fileBase(_ id: String) -> String {
+        id.replacingOccurrences(of: "/", with: "_")
     }
 
-    static func image(_ id: String) -> UIImage? {
+    private static func url(_ id: String) -> URL {
+        folder.appendingPathComponent(fileBase(id) + ".jpg")
+    }
+
+    private static func keyURL(_ id: String) -> URL {
+        folder.appendingPathComponent(fileBase(id) + ".key")
+    }
+
+    private static func storedKey(_ id: String) -> String? {
+        if let hit = contentKeys[id] { return hit }
+        guard let data = try? Data(contentsOf: keyURL(id)),
+              let key = String(data: data, encoding: .utf8),
+              !key.isEmpty else { return nil }
+        contentKeys[id] = key
+        return key
+    }
+
+    /// Returns the snapshot only when it still matches this pack's `contentKey`.
+    static func image(_ id: String, contentKey: String) -> UIImage? {
+        guard storedKey(id) == contentKey else { return nil }
         if let hit = memory.object(forKey: id as NSString) { return hit }
         guard let image = UIImage(contentsOfFile: url(id).path) else { return nil }
         memory.setObject(image, forKey: id as NSString)
         return image
     }
 
-    /// Once per mix per launch: the cover changes at most when the mixes are made again.
-    static func save(_ cover: some View, size: CGFloat, id: String) {
-        guard saved.insert(id).inserted else { return }
+    /// Write (or replace) when the pack contents / cover key changed.
+    static func save(_ cover: some View, size: CGFloat, id: String, contentKey: String) {
+        if contentKeys[id] == contentKey { return }
         let renderer = ImageRenderer(content: cover.frame(width: size, height: size))
         renderer.scale = 2
         renderer.isOpaque = true
         guard let image = renderer.uiImage, let data = image.jpegData(compressionQuality: 0.85) else { return }
         memory.setObject(image, forKey: id as NSString)
+        contentKeys[id] = contentKey
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: url(id), options: .atomic)
+        try? Data(contentKey.utf8).write(to: keyURL(id), options: .atomic)
     }
 }
 

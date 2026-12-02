@@ -56,6 +56,10 @@ struct DailyMixRail: View {
         .onChange(of: mixes.map(\.id)) { _, ids in
             MixCoverTags.beginShelf(mixIds: ids)
         }
+        // Pack songs can change under a stable mix id — refresh exclusive art claims.
+        .onChange(of: mixes.map(\.contentSignature)) { _, _ in
+            MixCoverTags.beginShelf(mixIds: mixes.map(\.id))
+        }
     }
 }
 
