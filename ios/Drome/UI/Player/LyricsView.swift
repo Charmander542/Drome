@@ -920,6 +920,7 @@ private struct LyricsSyncChromeScroller: ViewModifier {
                 content
                     .fixedSize(horizontal: true, vertical: false)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         } else {
             content
         }

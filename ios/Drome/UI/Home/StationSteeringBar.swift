@@ -35,5 +35,6 @@ struct StationSteeringBar: View {
             }
             .padding(.horizontal, 16)
         }
+        .dromeIgnoreMiniPlayerScrollMargin()
     }
 }

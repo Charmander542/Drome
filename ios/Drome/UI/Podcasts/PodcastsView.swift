@@ -114,6 +114,7 @@ struct PodcastsView: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 
@@ -182,6 +183,7 @@ struct PodcastsView: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 

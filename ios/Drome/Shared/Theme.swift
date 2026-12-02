@@ -170,23 +170,39 @@ extension View {
 
     /// Keeps scrollable content clear of the floating mini player. No-op when clearance is 0.
     /// Prefer applying once per navigation stack; also safe on individual lists.
+    ///
+    /// At accessibility sizes this also sets a bottom `contentMargins` (iOS 17+;
+    /// this app deploys on iOS 18) so lists can scroll the last row above the
+    /// bar. The navigation safe-area inset alone does not. Default size leaves
+    /// that margin at 0 so it does not stack on the 76pt inset.
     func dromeMiniPlayerClearance(_ height: CGFloat? = nil) -> some View {
         modifier(MiniPlayerClearanceModifier(overrideHeight: height))
+    }
+
+    /// Horizontal rails size to their content. A bottom scroll margin inherited
+    /// from the tab stack would make each rail as tall as the mini player.
+    func dromeIgnoreMiniPlayerScrollMargin() -> some View {
+        contentMargins(.bottom, 0, for: .scrollContent)
     }
 }
 
 private struct MiniPlayerClearanceModifier: ViewModifier {
     var overrideHeight: CGFloat?
     @Environment(\.miniPlayerClearance) private var clearance
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func body(content: Content) -> some View {
+        let amount = max(0, overrideHeight ?? clearance)
+        // Same placement overrides an ancestor; a later edge does not clear
+        // the others. Accessibility sizes only — at the default size `amount`
+        // matches the navigation inset, and a second margin would open a gap.
+        let scrollMargin = dynamicTypeSize.isAccessibilitySize ? amount : CGFloat(0)
         // MiniPlayerSafeAreaSync is a UIViewControllerRepresentable and only
         // exists on iOS. tvOS compiles this file and must not reference it.
+        // contentMargins is iOS 17+ / tvOS 17+; both targets deploy on 18.
         #if os(iOS)
-        let amount = max(0, overrideHeight ?? clearance)
         content
-            // `amount` is the mini player's measured height. Every page on
-            // this stack, including pushes, reserves that much.
+            .contentMargins(.bottom, scrollMargin, for: .scrollContent)
             .background {
                 MiniPlayerSafeAreaSync(bottomInset: amount)
                     .frame(width: 0, height: 0)
@@ -194,6 +210,7 @@ private struct MiniPlayerClearanceModifier: ViewModifier {
             }
         #else
         content
+            .contentMargins(.bottom, scrollMargin, for: .scrollContent)
         #endif
     }
 }

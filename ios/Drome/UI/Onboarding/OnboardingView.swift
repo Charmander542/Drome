@@ -625,12 +625,17 @@ struct OnboardingView: View {
                                 ? .easeInOut(duration: 0.15)
                                 : .spring(response: 0.3, dampingFraction: 0.7),
                             value: page)
-                        // Expand hit target to 44pt without pushing neighbors apart.
+                        // Expand the hit target to 44pt without pushing neighbors
+                        // apart. At accessibility sizes the vertical padding
+                        // stays in the bar, so the capsules are laid out below
+                        // the text scroll instead of drawing over it. Default
+                        // size still cancels that padding and keeps an 8pt row.
                         .padding(18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(-18)
+                .padding(.horizontal, -18)
+                .padding(.vertical, accessibilityLayout ? 0 : -18)
                 .accessibilityHidden(true)
             }
         }

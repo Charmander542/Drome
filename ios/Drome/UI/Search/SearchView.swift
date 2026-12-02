@@ -416,6 +416,7 @@ struct SearchView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 sourceSegmentRow(sources)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Source")
@@ -489,6 +490,7 @@ struct SearchView: View {
                     }
                 }
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
             .onAppear {
                 scrollFilterChip(proxy, to: resultFilter)
             }

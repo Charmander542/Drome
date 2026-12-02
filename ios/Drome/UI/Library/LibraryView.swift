@@ -346,6 +346,7 @@ struct LibraryView: View {
                     }
                     .padding(.horizontal, 8)
                 }
+                .dromeIgnoreMiniPlayerScrollMargin()
                 .frame(height: max(filterBarHeightScaled, 52))
             } else {
                 // Match main at default / XXXL (equal-width, fixed 44pt).

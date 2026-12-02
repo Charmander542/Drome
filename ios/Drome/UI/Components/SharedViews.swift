@@ -197,6 +197,7 @@ struct HorizontalAlbumRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 }
@@ -282,6 +283,7 @@ struct HorizontalArtistRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 }
@@ -463,6 +465,7 @@ struct HorizontalPlaylistRail: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
     }
 }

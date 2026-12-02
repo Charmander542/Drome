@@ -478,6 +478,7 @@ struct HomeRailPlaceholder: View {
                 }
                 .padding(.horizontal, DromeTheme.Space.screen)
             }
+            .dromeIgnoreMiniPlayerScrollMargin()
         }
         .accessibilityHidden(true)
     }

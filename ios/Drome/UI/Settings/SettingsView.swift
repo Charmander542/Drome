@@ -476,5 +476,7 @@ extension View {
             .scrollIndicators(.hidden)
             .scrollContentBackground(.hidden)
             .background(Color.black)
+            // The sheet may not inherit the tab stack's scroll margin.
+            .dromeMiniPlayerClearance()
     }
 }
