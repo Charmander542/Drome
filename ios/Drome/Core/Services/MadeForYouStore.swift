@@ -138,8 +138,8 @@ enum MadeForYouStore {
             if !mixes.contains(where: { $0.id == daypartID }) {
                 let next = await replaceDaypartCard(in: mixes, session: session, daypart: daypart)
                 if next.map(\.id) != mixes.map(\.id)
-                    || next.first(where: { $0.id.hasPrefix("mfy.daypart.") })?.coverArtIds
-                    != mixes.first(where: { $0.id.hasPrefix("mfy.daypart.") })?.coverArtIds {
+                    || next.first(where: { $0.id.hasPrefix("mfy.daypart.") })?.contentSignature
+                    != mixes.first(where: { $0.id.hasPrefix("mfy.daypart.") })?.contentSignature {
                     mixes = next
                     changed = true
                 }

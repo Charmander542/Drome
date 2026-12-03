@@ -363,11 +363,12 @@ struct HomeView: View {
                 merged.removeAll { $0.id.hasPrefix("mfy.daypart.") }
                 merged.insert(daypart, at: 0)
             }
-            if let picks = next.first(where: { $0.id == "mfy.newpicks" }),
-               !merged.contains(where: { $0.id == "mfy.newpicks" }) {
+            if let picks = next.first(where: { $0.id == "mfy.newpicks" }) {
+                merged.removeAll { $0.id == "mfy.newpicks" }
                 merged.append(picks)
             }
-            if merged.map(\.id) != dailyMixes.map(\.id) {
+            if merged.map(\.id) != dailyMixes.map(\.id)
+                || merged.map(\.contentSignature) != dailyMixes.map(\.contentSignature) {
                 dailyMixes = merged
                 dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
                 warmMixCovers(merged)
@@ -377,7 +378,7 @@ struct HomeView: View {
         }
 
         if next.map(\.id) == dailyMixes.map(\.id),
-           next.map(\.coverArtIds) == dailyMixes.map(\.coverArtIds) {
+           next.map(\.contentSignature) == dailyMixes.map(\.contentSignature) {
             mixesError = nil
             return
         }
