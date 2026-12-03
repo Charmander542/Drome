@@ -14,7 +14,7 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
     /// Encoded entity so we can reopen / replay without another network hop.
     var payloadJSON: String?
     /// When this item was last accessed.
-    var lastAccessedAt: Date
+    var lastAccessedAt: Date? = nil
 
     var id: String { "\(kind.rawValue):\(entityId)" }
 
