@@ -163,25 +163,8 @@ enum SongShare {
 
     @MainActor
     private static func withTimeout(seconds: TimeInterval, _ work: @escaping () async -> URL?) async -> URL? {
-        await withTaskGroup(of: (Bool, URL?).self) { group in
-            group.addTask { (true, await work()) }
-            group.addTask {
-                let ns = UInt64(max(seconds, 0.2) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: ns)
-                return (false, nil)
-            }
-            var result: URL?
-            while let (finished, url) = await group.next() {
-                if finished {
-                    result = url
-                    group.cancelAll()
-                    break
-                }
-                group.cancelAll()
-                break
-            }
-            return result
-        }
+        // Not a task group: that waits on the upload even after the deadline.
+        await PlaybackResilience.withDeadline(seconds: max(seconds, 0.2), work) ?? nil
     }
 
     private static func accentHex(from image: UIImage) -> String {

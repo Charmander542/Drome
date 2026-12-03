@@ -604,27 +604,17 @@ final class EqualizerProcessor {
 
     /// Race `makeMix` against a deadline. On timeout, cancel the mix task so a
     /// late `loadTracks` completion cannot attach to a playing item.
+    /// (A task group can't do this: it waits for `loadTracks` even after
+    /// cancelAll, which hung rebuilds on a dead network.)
     private func raceMix(
         for asset: AVAsset,
         timeout: TimeInterval
     ) async -> (finished: Bool, mix: AVAudioMix?) {
-        await withTaskGroup(of: (Bool, AVAudioMix?).self) { group in
-            group.addTask { (true, await self.makeMix(for: asset)) }
-            group.addTask {
-                let ns = UInt64(max(timeout, 0.2) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: ns)
-                return (false, nil)
-            }
-            while let (didFinish, value) = await group.next() {
-                if didFinish {
-                    group.cancelAll()
-                    return (true, value)
-                }
-                group.cancelAll()
-                return (false, nil)
-            }
-            return (false, nil)
+        let result = await PlaybackResilience.withDeadline(seconds: max(timeout, 0.2)) {
+            await self.makeMix(for: asset)
         }
+        guard let mix = result else { return (false, nil) }
+        return (true, mix)
     }
 
     private func makeMix(for asset: AVAsset) async -> AVAudioMix? {

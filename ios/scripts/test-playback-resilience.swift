@@ -16,6 +16,63 @@ enum PlaybackResilienceTests {
         }
     }
 
+    /// Runs async checks on a background thread and waits, so `main` stays sync.
+    static func blocking(_ body: @escaping () async -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await body()
+            done.signal()
+        }
+        done.wait()
+    }
+
+    static func runDeadlineChecks() {
+        // Work that never finishes and ignores cancellation — like loadTracks
+        // over a dead network. The old task-group race never returned here.
+        var hungResult: Int?? = .some(.some(1))
+        var hungElapsed: TimeInterval = 99
+        blocking {
+            let start = Date()
+            hungResult = .some(await PlaybackResilience.withDeadline(seconds: 0.3) { () -> Int in
+                // Deaf to cancellation; only finishes long after the deadline.
+                await withCheckedContinuation { (c: CheckedContinuation<Int, Never>) in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { c.resume(returning: 1) }
+                }
+            })
+            hungElapsed = Date().timeIntervalSince(start)
+        }
+        expect(hungResult == .some(nil), "hung work returns nil")
+        expect(hungElapsed < 0.6, "hung work gives up within 2× the deadline (\(String(format: "%.2f", hungElapsed))s)")
+
+        var fast: Int?
+        blocking {
+            fast = await PlaybackResilience.withDeadline(seconds: 2) { () -> Int in 7 }
+        }
+        expect(fast == 7, "fast work returns its value")
+
+        // A finished-but-empty result (no audio track → dry) must not look like a timeout.
+        var emptyFinished: String??
+        blocking {
+            emptyFinished = await PlaybackResilience.withDeadline(seconds: 2) { () -> String? in nil }
+        }
+        expect(emptyFinished == .some(nil), "work that returns nil is not a timeout")
+
+        var cancelled = false
+        blocking {
+            let worker = Task { () -> Void in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                cancelled = Task.isCancelled
+            }
+            _ = await PlaybackResilience.withDeadline(seconds: 0.1) { () -> Int in
+                await worker.value
+                return 0
+            }
+            worker.cancel()
+            await worker.value
+        }
+        expect(cancelled, "timed-out work sees cancellation")
+    }
+
     static func main() {
         print("=== keepUp flicker must NOT look like hard failure ===")
         expect(!PlaybackResilience.isHardFailure("silent-buffer"), "silent-buffer is soft")
@@ -280,6 +337,9 @@ enum PlaybackResilienceTests {
             PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: true)
                 > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false),
             "local EQ attach gets more headroom than remote")
+
+        print("=== deadline helper (EQ attach hang, 2026-12-03) ===")
+        runDeadlineChecks()
 
         print("")
         if failures == 0 {

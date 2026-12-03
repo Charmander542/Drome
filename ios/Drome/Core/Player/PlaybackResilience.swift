@@ -429,4 +429,78 @@ enum PlaybackResilience {
     static func equalizerAttachTimeoutSeconds(isFileURL: Bool) -> TimeInterval {
         isFileURL ? 2.0 : 1.2
     }
+
+    // MARK: - Deadlines
+
+    /// Run `work`, giving up after `seconds`. Returns `nil` on timeout (or if
+    /// the caller is cancelled) and cancels `work`.
+    ///
+    /// Don't race a sleep inside `withTaskGroup` for this: a group can't
+    /// return until every child finishes, so a child that ignores
+    /// cancellation (AVAsset `loadTracks` on a dead network) blocks it
+    /// forever. That left a rebuild stuck with item=nil on 2026-12-03.
+    static func withDeadline<T>(
+        seconds: TimeInterval,
+        _ work: @escaping () async -> T
+    ) async -> T? {
+        let gate = DeadlineGate<T>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+                gate.install(continuation)
+                let worker = Task { gate.finish(await work()) }
+                gate.setWorker(worker)
+                Task {
+                    let ns = UInt64(max(seconds, 0.05) * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: ns)
+                    gate.finish(nil)
+                }
+            }
+        } onCancel: {
+            gate.finish(nil)
+        }
+    }
+}
+
+/// Resumes a continuation exactly once: with the work's value, or `nil` on
+/// timeout / cancellation (which also cancels the work).
+private final class DeadlineGate<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T?, Never>?
+    private var worker: Task<Void, Never>?
+    private var done = false
+    /// Result that arrived before the continuation was installed.
+    private var early: T??
+
+    func install(_ continuation: CheckedContinuation<T?, Never>) {
+        lock.lock()
+        if let value = early {
+            lock.unlock()
+            continuation.resume(returning: value)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func setWorker(_ task: Task<Void, Never>) {
+        lock.lock()
+        let cancelNow = done
+        if !done { worker = task }
+        lock.unlock()
+        if cancelNow { task.cancel() }
+    }
+
+    func finish(_ value: T?) {
+        lock.lock()
+        guard !done else { lock.unlock(); return }
+        done = true
+        let continuation = self.continuation
+        self.continuation = nil
+        let worker = self.worker
+        self.worker = nil
+        if continuation == nil { early = .some(value) }
+        lock.unlock()
+        if value == nil { worker?.cancel() }
+        continuation?.resume(returning: value)
+    }
 }
