@@ -3109,18 +3109,21 @@ final class PlayerEngine: ObservableObject {
                 suspension?.end()
                 // Only the latest rebuild may clear the flag — an older Task
                 // finishing late must not touch depth owned by a newer one.
-                guard self.rebuildWindowGeneration == windowGeneration else { return }
-                self.rebuildDepth = 0
-                self.isRebuilding = false
-                self.pushNowPlayingInfo()
-                DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
-                let dispatched = self.finishRebuildSideEffects()
-                // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
-                // Live wantsToPlay covers tap/pause during the EQ wait.
-                if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
-                    self.kickPlaybackIfNeeded()
+                // (`return` can't transfer control out of a defer, so gate
+                // the rest of the cleanup on the generation check instead.)
+                if self.rebuildWindowGeneration == windowGeneration {
+                    self.rebuildDepth = 0
+                    self.isRebuilding = false
+                    self.pushNowPlayingInfo()
+                    DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
+                    let dispatched = self.finishRebuildSideEffects()
+                    // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
+                    // Live wantsToPlay covers tap/pause during the EQ wait.
+                    if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
+                        self.kickPlaybackIfNeeded()
+                    }
+                    self.flushPendingSharePlaySnapshotIfNeeded()
                 }
-                self.flushPendingSharePlaySnapshotIfNeeded()
             }
             guard self.rebuildWindowGeneration == windowGeneration,
                   self.playbackGeneration == rebuildGen,
@@ -4704,8 +4707,16 @@ final class PlayerEngine: ObservableObject {
             player: self)
 
         // Near the end, advance — soft-seek/rebuild here restarts or clamps oddly.
-        if PlaybackResilience.shouldAdvanceNearEnd(position: position, duration: duration) {
-            DromeDiagnostics.logPlayer("stall near end → advance")
+        let ranges = player.currentItem.map { loadedRangePairs(for: $0) } ?? []
+        let ahead = PlaybackResilience.bufferAhead(playhead: position, loadedRanges: ranges)
+        if PlaybackResilience.shouldAdvanceNearEnd(
+            position: position,
+            duration: duration,
+            reason: reason,
+            bufferAhead: ahead)
+        {
+            DromeDiagnostics.logPlayer(
+                "stall near end → advance (pos=\(Int(position))/\(Int(duration)) ahead=\(String(format: "%.1f", ahead))s)")
             clearStallRecoveryState(resetForcedResilient: false)
             advanceAfterCurrentEnds(playImmediately: wantsToPlay)
             return
@@ -4799,12 +4810,15 @@ final class PlayerEngine: ObservableObject {
                     }
                     return
                 }
-                // Require a stuck playhead — never escalate on keepUp flicker.
-                guard !self.playheadRecentlyAdvanced(within: 2.0) else { return }
+                // Soft seek jumps the playhead and used to look like "healthy
+                // progress", aborting this rebuild while AV stayed paused with
+                // an empty buffer (background stall sat silent for minutes).
                 let item = self.player.currentItem
-                let stillStuck = self.player.timeControlStatus != .playing
-                    || item?.isPlaybackBufferEmpty == true
-                    || item?.status == .failed
+                let stillStuck = PlaybackResilience.stallEscalationStillNeeded(
+                    timeControlPlaying: self.player.timeControlStatus == .playing,
+                    rate: Double(self.player.rate),
+                    bufferEmpty: item?.isPlaybackBufferEmpty == true,
+                    itemFailed: item?.status == .failed)
                 guard stillStuck else { return }
                 // One last force-play before tearing the queue down.
                 if reason.contains("paused-wanting"),

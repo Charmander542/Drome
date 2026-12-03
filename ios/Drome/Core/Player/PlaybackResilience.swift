@@ -221,12 +221,58 @@ enum PlaybackResilience {
     }
 
     /// Late-track stalls should advance, not soft-seek/rebuild back into the song.
+    ///
+    /// Underruns with almost no buffer ahead get a wider window — soft-seeking
+    /// ~10s from the end into a dead HTTP pipe (I'm On Fire 148/159) just sat
+    /// paused-wanting until the user reopened the app.
     static func shouldAdvanceNearEnd(
         position: TimeInterval,
         duration: TimeInterval,
-        threshold: TimeInterval = 2.5
+        threshold: TimeInterval = 2.5,
+        reason: String = "",
+        bufferAhead: TimeInterval? = nil
     ) -> Bool {
-        duration > 8 && position >= max(0, duration - threshold)
+        guard duration > 8 else { return false }
+        var effective = threshold
+        let underrun = reason.contains("underrun")
+            || reason.contains("playbackStalled")
+            || reason.contains("stalled")
+        if underrun {
+            effective = max(effective, 12.0)
+        }
+        if let ahead = bufferAhead, ahead.isFinite, ahead < 1.0, underrun {
+            effective = max(effective, 15.0)
+        }
+        return position >= max(0, duration - effective)
+    }
+
+    /// Seconds of loaded media still ahead of the playhead (0 if unknown/empty).
+    static func bufferAhead(
+        playhead: TimeInterval,
+        loadedRanges: [(start: TimeInterval, end: TimeInterval)]
+    ) -> TimeInterval {
+        var best: TimeInterval = 0
+        for r in loadedRanges {
+            guard r.start.isFinite, r.end.isFinite, r.end > r.start else { continue }
+            if playhead + 0.25 >= r.start, playhead <= r.end + 0.25 {
+                best = max(best, r.end - playhead)
+            }
+        }
+        return max(0, best)
+    }
+
+    /// Soft-seek escalation must not treat the seek's own playhead jump as
+    /// healthy progress. Only a live playing transport cancels the rebuild.
+    static func stallEscalationStillNeeded(
+        timeControlPlaying: Bool,
+        rate: Double,
+        bufferEmpty: Bool,
+        itemFailed: Bool
+    ) -> Bool {
+        if itemFailed { return true }
+        if bufferEmpty { return true }
+        if !timeControlPlaying { return true }
+        return rate < 0.01
     }
 
     /// Whether a seekable window is far enough along to honor a recovery seek
