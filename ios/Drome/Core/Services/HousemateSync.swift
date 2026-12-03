@@ -22,7 +22,8 @@ final class HousemateSync {
         UserDefaults.standard.bool(forKey: Self.key("sharing", session))
     }
 
-    private func setLocalSharing(_ on: Bool, _ session: AppSession) {
+    /// Keep the upload gate in step with the companion (another device may have changed it).
+    func setLocalSharing(_ on: Bool, _ session: AppSession) {
         UserDefaults.standard.set(on, forKey: Self.key("sharing", session))
         if !on { saveOutbox([], session) }
     }
@@ -119,8 +120,9 @@ final class HousematesShelf: ObservableObject {
             housemates = Self.cached(key)
             loadedFor = key
         }
-        await HousemateSync.shared.flush(session)
         guard let page = try? await client.housemates() else { return }
+        HousemateSync.shared.setLocalSharing(page.sharing, session)
+        await HousemateSync.shared.flush(session)
         housemates = page.sharing ? page.housemates.filter { !$0.plays.isEmpty } : []
         Self.store(housemates, key)
     }
