@@ -3109,18 +3109,21 @@ final class PlayerEngine: ObservableObject {
                 suspension?.end()
                 // Only the latest rebuild may clear the flag — an older Task
                 // finishing late must not touch depth owned by a newer one.
-                guard self.rebuildWindowGeneration == windowGeneration else { return }
-                self.rebuildDepth = 0
-                self.isRebuilding = false
-                self.pushNowPlayingInfo()
-                DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
-                let dispatched = self.finishRebuildSideEffects()
-                // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
-                // Live wantsToPlay covers tap/pause during the EQ wait.
-                if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
-                    self.kickPlaybackIfNeeded()
+                // (`return` can't transfer control out of a defer, so gate
+                // the rest of the cleanup on the generation check instead.)
+                if self.rebuildWindowGeneration == windowGeneration {
+                    self.rebuildDepth = 0
+                    self.isRebuilding = false
+                    self.pushNowPlayingInfo()
+                    DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
+                    let dispatched = self.finishRebuildSideEffects()
+                    // Format rebuilds resume via seekWhenSeekable — never kick at 0:00.
+                    // Live wantsToPlay covers tap/pause during the EQ wait.
+                    if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
+                        self.kickPlaybackIfNeeded()
+                    }
+                    self.flushPendingSharePlaySnapshotIfNeeded()
                 }
-                self.flushPendingSharePlaySnapshotIfNeeded()
             }
             guard self.rebuildWindowGeneration == windowGeneration,
                   self.playbackGeneration == rebuildGen,
