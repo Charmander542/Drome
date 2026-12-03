@@ -47,6 +47,16 @@ type downloadConfig struct {
 	Timeout        time.Duration
 	MaxAttempts    int
 	RetryBase      time.Duration
+	// MaxTransientRetries caps verification/timeout/network auto-retries,
+	// which do not burn MaxAttempts. Escalation fires well before this.
+	MaxTransientRetries int
+	// IncidentDir receives JSON incidents for terminal / repeated failures.
+	// A host watcher (scripts/download_incident_agent.py) turns those into a
+	// Cursor agent run. Empty disables incident files.
+	IncidentDir string
+	// EscalationWebhook optionally receives the same incident JSON by POST
+	// (e.g. a Cursor Automation webhook trigger).
+	EscalationWebhook string
 	// SingleAlternates: when a Spotify Singles exclusive fails every provider,
 	// search Spotify for the nearest non-exclusive recording and download that.
 	SingleAlternates bool
@@ -62,10 +72,13 @@ func downloadConfigFromEnv() downloadConfig {
 		SpotiflacBin:     envOr("DROME_SPOTIFLAC_BIN", "mornye"),
 		RetagBin:         envOr("DROME_RETAG_BIN", "drome-retag"),
 		GenreBin:         envOr("DROME_GENRE_BIN", "drome-genre-tag"),
-		Timeout:          envDuration("DROME_DOWNLOAD_TIMEOUT", 45*time.Minute),
-		MaxAttempts:      envInt("DROME_DOWNLOAD_MAX_ATTEMPTS", 5),
-		RetryBase:        envDuration("DROME_DOWNLOAD_RETRY_BASE", 2*time.Minute),
-		SingleAlternates: alts == "1" || alts == "true" || alts == "yes",
+		Timeout:             envDuration("DROME_DOWNLOAD_TIMEOUT", 45*time.Minute),
+		MaxAttempts:         envInt("DROME_DOWNLOAD_MAX_ATTEMPTS", 5),
+		RetryBase:           envDuration("DROME_DOWNLOAD_RETRY_BASE", 2*time.Minute),
+		MaxTransientRetries: envInt("DROME_DOWNLOAD_MAX_TRANSIENT_RETRIES", 10),
+		IncidentDir:         envOr("DROME_DOWNLOAD_INCIDENT_DIR", "/data/download-incidents"),
+		EscalationWebhook:   strings.TrimSpace(os.Getenv("DROME_DOWNLOAD_ESCALATION_WEBHOOK")),
+		SingleAlternates:    alts == "1" || alts == "true" || alts == "yes",
 	}
 	// Default omits youtube: with --quality LOSSLESS --no-fallback, YouTube
 	// cannot satisfy the tier and only burns Turnstile time / risk of junk.
@@ -534,24 +547,84 @@ func (w *downloadWorker) expandGroupedEntry(ctx context.Context, e *entry) (int,
 	return added, nil
 }
 
+// escalationTransientThreshold is how many infrastructure failures in a row
+// before we also file an agent incident (auto-retry keeps going regardless).
+const escalationTransientThreshold = 3
+
 func (w *downloadWorker) fail(e *entry, attempt int, err error) {
 	msg := truncate(err.Error(), 500)
-	backoff := w.retryBackoff(attempt, err.Error())
-	// Turnstile / signed-session pauses are infrastructure, not a bad track —
-	// park the job without burning attempt budget so the queue recovers after
-	// cooldown instead of permanently failing after 5 short pauses.
-	if isProviderVerificationError(msg) {
-		logf("download defer id=%d attempt=%d/%d verification — %s (retry in %s)",
-			e.ID, e.Attempts, w.cfg.MaxAttempts, truncate(msg, 120), backoff.Round(time.Second))
-		if markErr := w.store.scheduleRetry(e.ID, msg, e.Attempts, backoff); markErr != nil {
-			logf("schedule verification retry id=%d: %v", e.ID, markErr)
+	class := classifyDownloadError(msg)
+
+	// Infrastructure failures (Turnstile pauses, timeouts, Mornye "Critical
+	// error", network/5xx) are not a bad track: auto-retry with escalating
+	// backoff WITHOUT burning the real attempt budget, so a flaky hour can
+	// never permanently fail a good track. The stored message is friendly —
+	// the raw "Critical error" text stays in the server log / incident file.
+	if class == errClassVerification || class == errClassTransient {
+		count := e.TransientAttempts + 1
+		maxTransient := w.cfg.MaxTransientRetries
+		if maxTransient < 1 {
+			maxTransient = 10
+		}
+		if count >= maxTransient {
+			logf("download failed id=%d transient budget exhausted (%d): %v", e.ID, count, err)
+			if markErr := w.store.markFailed(e.ID, msg, w.cfg.MaxAttempts, w.cfg.MaxAttempts, 0); markErr != nil {
+				logf("mark failed id=%d: %v", e.ID, markErr)
+			}
+			w.escalateDownload(e, msg, class, count, true)
+			return
+		}
+		backoff := w.transientBackoff(count, msg)
+		friendly := fmt.Sprintf("Auto-retrying — temporary provider error (%s), try %d/%d in %s. No action needed.",
+			class, count, maxTransient, backoff.Round(time.Second))
+		logf("download defer id=%d attempt=%d/%d %s #%d — %s (retry in %s)",
+			e.ID, e.Attempts, w.cfg.MaxAttempts, class, count, truncate(msg, 120), backoff.Round(time.Second))
+		if markErr := w.store.scheduleTransientRetry(e.ID, friendly, e.Attempts, count, backoff); markErr != nil {
+			logf("schedule transient retry id=%d: %v", e.ID, markErr)
+		}
+		if count >= escalationTransientThreshold {
+			w.escalateDownload(e, msg, class, count, false)
 		}
 		return
 	}
+
+	backoff := w.retryBackoff(attempt, err.Error())
+	terminal := attempt >= w.cfg.MaxAttempts
 	logf("download failed id=%d attempt=%d: %v (retry in %s)", e.ID, attempt, err, backoff.Round(time.Second))
 	if markErr := w.store.markFailed(e.ID, msg, attempt, w.cfg.MaxAttempts, backoff); markErr != nil {
 		logf("mark failed id=%d: %v", e.ID, markErr)
 	}
+	// Terminal failures, and repeat local code/config bugs (retag CLI etc.),
+	// are what a Cursor agent can actually fix — file an incident.
+	if terminal || (class == errClassConfig && attempt >= 2) {
+		w.escalateDownload(e, msg, class, e.TransientAttempts, terminal)
+	}
+}
+
+// transientBackoff escalates by consecutive transient count (2m, 4m, 8m…,
+// capped 2h), honoring any longer provider verification hint.
+func (w *downloadWorker) transientBackoff(count int, msg string) time.Duration {
+	exp := w.cfg.RetryBase
+	if exp <= 0 {
+		exp = 2 * time.Minute
+	}
+	shift := count - 1
+	if shift > 5 {
+		shift = 5
+	}
+	if shift > 0 {
+		exp *= time.Duration(1 << shift)
+	}
+	if provider := maxDuration(parseProviderRetryAfter(msg), w.providerCooldownRemaining()); provider > 0 {
+		provider += 30 * time.Second
+		if provider > exp {
+			exp = provider
+		}
+	}
+	if exp > 2*time.Hour {
+		exp = 2 * time.Hour
+	}
+	return exp
 }
 
 // trySpotifySingleAlternate returns a nearest non-exclusive Spotify recording

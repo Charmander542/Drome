@@ -28,6 +28,9 @@ type entry struct {
 	StatusMsg      string    `json:"statusMessage,omitempty"`
 	Attempts       int       `json:"attempts,omitempty"`
 	NextRetry      time.Time `json:"nextRetryAt,omitempty"`
+	// TransientAttempts counts verification/timeout/network failures, which
+	// auto-retry without burning Attempts. Reset on manual retry.
+	TransientAttempts int `json:"transientAttempts,omitempty"`
 	CreatedAt      time.Time `json:"createdAt"`
 	// SourcePlaylistID/Name tag tracks imported from a Spotify playlist.
 	SourcePlaylistID   string `json:"sourcePlaylistId,omitempty"`
@@ -97,6 +100,7 @@ CREATE INDEX IF NOT EXISTS entries_status_idx ON entries(status, id);`
 		`ALTER TABLE entries ADD COLUMN upc TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE entries ADD COLUMN isrc TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE entries ADD COLUMN spotify_album_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE entries ADD COLUMN transient_attempts INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			db.Close()
@@ -164,7 +168,7 @@ func (s *wishlistStore) findActiveByTitleArtistAlbum(owner, kind, title, artist,
 		SELECT id, owner, kind, spotify_id, spotify_url, title, artist, album, cover_url,
 		       acquired, status, status_msg, attempts, next_retry_at,
 		       source_playlist_id, source_playlist_name, created_at,
-		       album_artist, upc, isrc, spotify_album_id
+		       album_artist, upc, isrc, spotify_album_id, transient_attempts
 		FROM entries
 		WHERE owner = ? AND kind = ?
 		  AND lower(trim(title)) = lower(trim(?))
@@ -184,7 +188,7 @@ func (s *wishlistStore) findActiveByTitleArtistAlbum(owner, kind, title, artist,
 	if err := row.Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
 		&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
 		&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt,
-		&e.AlbumArtist, &e.UPC, &e.ISRC, &e.SpotifyAlbumID); err != nil {
+		&e.AlbumArtist, &e.UPC, &e.ISRC, &e.SpotifyAlbumID, &e.TransientAttempts); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -252,7 +256,7 @@ func (s *wishlistStore) listFor(user string) ([]entry, error) {
 		SELECT DISTINCT e.id, e.owner, e.kind, e.spotify_id, e.spotify_url,
 		       e.title, e.artist, e.album, e.cover_url, e.acquired, e.status, e.status_msg,
 		       e.attempts, e.next_retry_at,
-		       e.source_playlist_id, e.source_playlist_name, e.created_at
+		       e.source_playlist_id, e.source_playlist_name, e.created_at, e.transient_attempts
 		FROM entries e
 		LEFT JOIN entry_shares es ON es.entry_id = e.id
 		LEFT JOIN list_shares ls ON ls.owner = e.owner
@@ -273,7 +277,7 @@ func (s *wishlistStore) listFor(user string) ([]entry, error) {
 		var createdAt, nextRetry string
 		if err := rows.Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
 			&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
-			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt); err != nil {
+			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt, &e.TransientAttempts); err != nil {
 			return nil, err
 		}
 		e.Acquired = acquired != 0
@@ -326,12 +330,12 @@ func (s *wishlistStore) get(id int64) (*entry, error) {
 	err := s.db.QueryRow(`
 		SELECT id, owner, kind, spotify_id, spotify_url, title, artist, album, cover_url, acquired, status, status_msg,
 		       attempts, next_retry_at, source_playlist_id, source_playlist_name, created_at,
-		       album_artist, upc, isrc, spotify_album_id
+		       album_artist, upc, isrc, spotify_album_id, transient_attempts
 		FROM entries WHERE id = ?`, id).
 		Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
 			&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
 			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt,
-			&e.AlbumArtist, &e.UPC, &e.ISRC, &e.SpotifyAlbumID)
+			&e.AlbumArtist, &e.UPC, &e.ISRC, &e.SpotifyAlbumID, &e.TransientAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +418,7 @@ func (s *wishlistStore) setStatus(id int64, status, msg string) error {
 // resetForRetry clears failure state and attempt budget for a manual re-queue.
 func (s *wishlistStore) resetForRetry(id int64) error {
 	_, err := s.db.Exec(`
-		UPDATE entries SET status = ?, status_msg = '', attempts = 0, next_retry_at = ''
+		UPDATE entries SET status = ?, status_msg = '', attempts = 0, transient_attempts = 0, next_retry_at = ''
 		WHERE id = ?`, statusQueued, id)
 	return err
 }
@@ -428,6 +432,21 @@ func (s *wishlistStore) markFailed(id int64, msg string, attempts, maxAttempts i
 	_, err := s.db.Exec(`
 		UPDATE entries SET status = ?, status_msg = ?, attempts = ?, next_retry_at = ''
 		WHERE id = ?`, statusFailed, msg, attempts, id)
+	return err
+}
+
+// scheduleTransientRetry parks a job for an infrastructure failure
+// (verification pause, timeout, Mornye critical error) without burning the
+// real attempt budget. transientAttempts is tracked separately so repeated
+// blips escalate backoff and eventually escalate to an agent incident.
+func (s *wishlistStore) scheduleTransientRetry(id int64, msg string, attempts, transientAttempts int, retryAfter time.Duration) error {
+	if retryAfter < time.Second {
+		retryAfter = time.Second
+	}
+	next := time.Now().UTC().Add(retryAfter).Format(time.RFC3339)
+	_, err := s.db.Exec(`
+		UPDATE entries SET status = ?, status_msg = ?, attempts = ?, transient_attempts = ?, next_retry_at = ?
+		WHERE id = ?`, statusFailed, msg, attempts, transientAttempts, next, id)
 	return err
 }
 
@@ -658,7 +677,7 @@ func (s *wishlistStore) listDownloadQueue(owner string) ([]entry, error) {
 	rows, err := s.db.Query(`
 		SELECT id, owner, kind, spotify_id, spotify_url, title, artist, album, cover_url,
 		       acquired, status, status_msg, attempts, next_retry_at,
-		       source_playlist_id, source_playlist_name, created_at
+		       source_playlist_id, source_playlist_name, created_at, transient_attempts
 		FROM entries
 		WHERE owner = ? AND acquired = 0 AND status IN (?, ?, ?)
 		ORDER BY
@@ -681,7 +700,7 @@ func (s *wishlistStore) listDownloadQueue(owner string) ([]entry, error) {
 		var createdAt, nextRetry string
 		if err := rows.Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
 			&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
-			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt); err != nil {
+			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt, &e.TransientAttempts); err != nil {
 			return nil, err
 		}
 		e.Acquired = acquired != 0

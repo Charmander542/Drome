@@ -31,6 +31,13 @@ services:
       MORNYE_REGISTRIES: ${MORNYE_REGISTRIES:-https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json,https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry-python.json}
       DROME_SPOTIFLAC_EXTENSIONS: ${DROME_SPOTIFLAC_EXTENSIONS:-utilities,tidal-web,qobuz-web,amazon,deezer,ytmusic-spotiflac}
       DROME_SPOTIFY_SINGLE_ALTERNATES: ${DROME_SPOTIFY_SINGLE_ALTERNATES:-true}
+      # Download auto-retry / escalation: transient errors retry without
+      # burning attempts; terminal or repeated failures write an incident
+      # JSON for scripts/download_incident_agent.py (Cursor agent) and can
+      # also POST to an optional webhook (e.g. a Cursor Automation trigger).
+      DROME_DOWNLOAD_MAX_TRANSIENT_RETRIES: ${DROME_DOWNLOAD_MAX_TRANSIENT_RETRIES:-10}
+      DROME_DOWNLOAD_INCIDENT_DIR: ${DROME_DOWNLOAD_INCIDENT_DIR:-/data/download-incidents}
+      DROME_DOWNLOAD_ESCALATION_WEBHOOK: ${DROME_DOWNLOAD_ESCALATION_WEBHOOK:-}
       DROME_PUBLIC_URL: ${DROME_PUBLIC_URL:-}
       # Optional: admin (or any user allowed to scan) so downloads appear immediately.
       DROME_NAVIDROME_SCAN_USER: ${DROME_NAVIDROME_SCAN_USER:-}
