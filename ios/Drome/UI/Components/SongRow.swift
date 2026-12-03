@@ -107,9 +107,10 @@ struct SongRow: View {
             .presentationDetents(
                 dynamicTypeSize.isAccessibilitySize
                     ? [.large]
-                    : [.fraction(SongActionSheet.detentFraction(
+                    : [.height(SongActionSheet.idealHeight(
+                        for: song, session: session,
                         canRemove: onRemoveFromPlaylist != nil,
-                        canHandOff: SongActionSheet.canHandOff(song, session: session))), .large])
+                        omitRotationToggle: omitRotationToggle)), .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAddToPlaylist) {

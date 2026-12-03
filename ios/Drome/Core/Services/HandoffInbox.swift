@@ -19,13 +19,34 @@ final class HandoffInbox: ObservableObject {
             return
         }
         if loadedFor != sessionKey {
-            items = []
-            unseen = 0
+            // Paint last launch's inbox first so the card doesn't pop in at the
+            // front of Made for you (and shift every card under a tap).
+            let cached = Self.cached(for: sessionKey)
+            items = cached?.handoffs ?? []
+            unseen = cached?.unseen ?? 0
+            loadedFor = sessionKey
         }
         guard let page = try? await client.handoffInbox() else { return }
         items = page.handoffs
         unseen = page.unseen
-        loadedFor = sessionKey
+        Self.store(page, for: sessionKey)
+    }
+
+    private static func cacheKey(_ sessionKey: String) -> String { "drome.handoffs.\(sessionKey)" }
+
+    private static func cached(for sessionKey: String) -> HandoffInboxPage? {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey(sessionKey)) else { return nil }
+        return try? JSONDecoder().decode(HandoffInboxPage.self, from: data)
+    }
+
+    private static func store(_ page: HandoffInboxPage, for sessionKey: String) {
+        guard let data = try? JSONEncoder().encode(page) else { return }
+        UserDefaults.standard.set(data, forKey: cacheKey(sessionKey))
+    }
+
+    private func persist() {
+        guard let loadedFor else { return }
+        Self.store(HandoffInboxPage(handoffs: items, unseen: unseen), for: loadedFor)
     }
 
     func markAllSeen(_ client: DromeWishlistClient?) async {
@@ -34,6 +55,7 @@ final class HandoffInbox: ObservableObject {
         // The card's badge clears now; per-row "new" dots stay for this visit
         // and go on the next refresh.
         unseen = 0
+        persist()
         try? await client.markHandoffsSeen(ids: ids)
     }
 
@@ -44,6 +66,7 @@ final class HandoffInbox: ObservableObject {
         if !handoff.seen { unseen = max(0, unseen - 1) }
         do {
             try await client.dismissHandoff(id: handoff.id)
+            persist()
         } catch {
             items = before
             unseen = before.filter { !$0.seen }.count

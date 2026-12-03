@@ -20,6 +20,9 @@ struct SendHandoffView: View {
 
     static let noteLimit = 280
 
+    /// Matches the companion's limit, which counts Unicode scalars (Go runes).
+    static func length(_ text: String) -> Int { text.unicodeScalars.count }
+
     var body: some View {
         List {
             Section {
@@ -92,14 +95,16 @@ struct SendHandoffView: View {
                     .lineLimit(2...5)
                     .focused($noteFocused)
                     .onChange(of: note) { _, value in
-                        if value.count > Self.noteLimit {
-                            note = String(value.prefix(Self.noteLimit))
+                        if Self.length(value) > Self.noteLimit {
+                            var scalars = String.UnicodeScalarView()
+                            scalars.append(contentsOf: value.unicodeScalars.prefix(Self.noteLimit))
+                            note = String(scalars)
                         }
                     }
                     .listRowBackground(DromeTheme.elevated)
             } footer: {
-                if note.count > Self.noteLimit - 40 {
-                    Text("\(Self.noteLimit - note.count) characters left")
+                if Self.length(note) > Self.noteLimit - 40 {
+                    Text("\(Self.noteLimit - Self.length(note)) characters left")
                 }
             }
 

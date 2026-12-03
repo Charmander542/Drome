@@ -449,9 +449,14 @@ struct DromeWishlistClient {
     /// Send `song` (with an optional note) to `username`'s Home inbox.
     func sendHandoff(song: Song, to username: String, note: String) async throws {
         struct Body: Encodable { var to: String; var note: String; var song: Song }
+        // Rating, like and play count are the sender's — not the recipient's.
+        var shared = song
+        shared.userRating = nil
+        shared.starred = nil
+        shared.playCount = nil
         _ = try await sendRaw(
             path: "/handoffs", method: "POST",
-            body: Body(to: username, note: note, song: song))
+            body: Body(to: username, note: note, song: shared))
     }
 
     func handoffInbox() async throws -> HandoffInboxPage {

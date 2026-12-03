@@ -233,3 +233,20 @@ func jsonInt(v int64) string {
 	raw, _ := json.Marshal(v)
 	return string(raw)
 }
+
+func TestHandoffDropsSendersPersonalFields(t *testing.T) {
+	srv := newHandoffTestServer(t, "charlie", "sam")
+	song := json.RawMessage(`{"id":"s1","title":"One","userRating":5,"starred":"2026-01-01T00:00:00Z","playCount":40,"played":"2026-01-02T00:00:00Z"}`)
+	if rr := postHandoff(t, srv, "charlie", map[string]any{"to": "sam", "song": song}); rr.Code != http.StatusCreated {
+		t.Fatalf("send status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	got := string(getInbox(t, srv, "sam").Handoffs[0].Song)
+	for _, k := range personalSongFields {
+		if strings.Contains(got, `"`+k+`"`) {
+			t.Errorf("recipient sees sender's %s: %s", k, got)
+		}
+	}
+	if !strings.Contains(got, `"title":"One"`) {
+		t.Fatalf("song lost its metadata: %s", got)
+	}
+}

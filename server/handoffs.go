@@ -81,6 +81,9 @@ func (s *wishlistStore) sendHandoff(from, to, note string, song json.RawMessage,
 	if err != nil {
 		return 0, err
 	}
+	if song, err = stripPersonalSongFields(song); err != nil {
+		return 0, err
+	}
 	if ok, err := s.profileExists(to); err != nil {
 		return 0, err
 	} else if !ok {
@@ -132,6 +135,21 @@ func handoffSongID(song json.RawMessage) (string, error) {
 		return "", errHandoffBadSong
 	}
 	return strings.TrimSpace(probe.ID), nil
+}
+
+// Subsonic song fields that describe the *requesting* user's relationship to
+// the song. The recipient must never see the sender's rating, like or plays.
+var personalSongFields = []string{"userRating", "starred", "playCount", "played", "bookmarkPosition"}
+
+func stripPersonalSongFields(song json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(song, &fields); err != nil {
+		return nil, errHandoffBadSong
+	}
+	for _, k := range personalSongFields {
+		delete(fields, k)
+	}
+	return json.Marshal(fields)
 }
 
 // handoffInbox returns the recipient's live hand-offs, newest first, and how

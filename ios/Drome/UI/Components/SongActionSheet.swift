@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Spotify-style bottom sheet for a song row (long-press or "…").
 /// Anything that presents or navigates is handed back to the row and runs
@@ -110,9 +111,37 @@ struct SongActionSheet: View {
         session?.wishlist != nil && !song.isPreview
     }
 
-    /// Sheet height that shows every row without scrolling on a 6.3" phone.
-    static func detentFraction(canRemove: Bool, canHandOff: Bool) -> CGFloat {
-        0.75 + (canRemove ? 0.07 : 0) + (canHandOff ? 0.065 : 0)
+    /// Sheet height (points) that fits every row without scrolling. Counted
+    /// from the rows the sheet will show, so it holds on any phone size.
+    /// Measured on device: ~50pt per row, ~12pt between sections, ~155pt
+    /// for the grabber, header and Rating row.
+    static func idealHeight(
+        for song: Song,
+        session: AppSession?,
+        canRemove: Bool,
+        omitRotationToggle: Bool
+    ) -> CGFloat {
+        var rows = 3 // Play Next, Add to Queue, Add to Playlist
+        var sections = 2 // header + Rating, queue
+        var nav = SongNavigation.albumRoute(for: song) != nil ? 1 : 0
+        let artists = SongNavigation.artistRoutes(for: song)
+        if artists.count > 1 {
+            nav += artists.count
+        } else if !artists.isEmpty || SongNavigation.artistRoute(for: song) != nil {
+            nav += 1
+        }
+        if nav > 0 { sections += 1 }
+        rows += nav
+        rows += 2 // Download, Share
+        if canHandOff(song, session: session) { rows += 1 }
+        if !omitRotationToggle { rows += 1 }
+        if canRemove { rows += 1 }
+        sections += 1
+        let metrics = UIFontMetrics(forTextStyle: .body)
+        return metrics.scaledValue(for: 155)
+            + CGFloat(rows) * metrics.scaledValue(for: 50)
+            + CGFloat(sections - 1) * 12
+            + 20
     }
 
     private var header: some View {
