@@ -115,6 +115,11 @@ final class PlayerEngine: ObservableObject {
     /// leave `isRebuilding=true` forever when an older Task never finished
     /// (cold-start base-URL flip + tap-play: ready item, rate=0, depth=1).
     private var rebuildWindowGeneration = 0
+    /// Abandons a rebuild whose Task never finishes. Every recovery path bails
+    /// while `isRebuilding` is set, so a hung await means silence forever.
+    private var rebuildWatchdogTask: Task<Void, Never>?
+    /// Consecutive watchdog fires; a paused player only retries once.
+    private var rebuildWatchdogFires = 0
     /// Prevents didPlayToEndTime + currentItem KVO from both advancing the queue.
     private var isHandlingTrackEnd = false
     #if !os(tvOS)
@@ -3065,6 +3070,7 @@ final class PlayerEngine: ObservableObject {
         let windowGeneration = rebuildWindowGeneration
         rebuildDepth = 1
         isRebuilding = true
+        armRebuildWatchdog(generation: windowGeneration)
         let engagePlayback = shouldEngagePlayback(startPlaying: startPlaying)
         // Promote engage into sticky intent up front so completion can honor a
         // mid-wait tap/pause via live wantsToPlay (and never wipe a tap with
@@ -3119,6 +3125,9 @@ final class PlayerEngine: ObservableObject {
                 if self.rebuildWindowGeneration == windowGeneration {
                     self.rebuildDepth = 0
                     self.isRebuilding = false
+                    self.rebuildWatchdogTask?.cancel()
+                    self.rebuildWatchdogTask = nil
+                    self.rebuildWatchdogFires = 0
                     self.pushNowPlayingInfo()
                     DromeDiagnostics.logPlayer("rebuildWindow done \(self.diagnosticStateLine())")
                     let dispatched = self.finishRebuildSideEffects()
@@ -3199,6 +3208,35 @@ final class PlayerEngine: ObservableObject {
                 }
             }
             self.scheduleLosslessAhead()
+        }
+    }
+
+    /// If this rebuild generation hasn't finished in time, abandon it so
+    /// recovery can run. A normal rebuild takes <0.3s; EQ attach caps at 2s.
+    private func armRebuildWatchdog(generation: Int) {
+        rebuildWatchdogTask?.cancel()
+        rebuildWatchdogTask = Task { @MainActor [weak self] in
+            let ns = UInt64(PlaybackResilience.rebuildWatchdogSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: ns)
+            guard !Task.isCancelled, let self else { return }
+            guard self.rebuildWindowGeneration == generation, self.isRebuilding else { return }
+            self.rebuildWatchdogTask = nil
+            self.rebuildWatchdogFires += 1
+            DromeDiagnostics.logIncident(
+                "rebuild-stuck \(Int(PlaybackResilience.rebuildWatchdogSeconds))s fire=\(self.rebuildWatchdogFires)",
+                player: self)
+            // Supersede the stuck Task: its guards and cleanup check the generation.
+            self.rebuildWindowGeneration += 1
+            self.rebuildDepth = 0
+            self.isRebuilding = false
+            if self.wantsToPlay {
+                // Counts against maxRebuildsPerTrack, so a dead host can't loop.
+                self.rebuildFromCacheOrStream(
+                    position: self.recoveryElapsed(), reason: "rebuild-stuck")
+            } else if self.rebuildWatchdogFires <= 1 {
+                // Paused with no item: Play would do nothing, so rebuild once.
+                self.rebuildWindow(startPlaying: false)
+            }
         }
     }
 

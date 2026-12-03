@@ -338,6 +338,15 @@ enum PlaybackResilienceTests {
                 > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false),
             "local EQ attach gets more headroom than remote")
 
+        print("=== rebuild watchdog ===")
+        expect(
+            PlaybackResilience.rebuildWatchdogSeconds
+                > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: true) + 2,
+            "watchdog leaves room for a slow-but-healthy EQ attach")
+        expect(
+            PlaybackResilience.rebuildWatchdogSeconds < PlaybackResilience.firstByteTimeoutSeconds,
+            "watchdog fires before the first-byte timeout (which bails while rebuilding)")
+
         print("=== deadline helper (EQ attach hang, 2026-12-03) ===")
         runDeadlineChecks()
 

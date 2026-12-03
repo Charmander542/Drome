@@ -430,6 +430,10 @@ enum PlaybackResilience {
         isFileURL ? 2.0 : 1.2
     }
 
+    /// Seconds before an unfinished rebuild is abandoned. Normal rebuilds take
+    /// <0.3s and EQ attach is capped at 2s, so this only fires on a real hang.
+    static let rebuildWatchdogSeconds: TimeInterval = 6
+
     // MARK: - Deadlines
 
     /// Run `work`, giving up after `seconds`. Returns `nil` on timeout (or if
