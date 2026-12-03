@@ -314,17 +314,26 @@ struct PlaylistDetailView: View {
                 }
 
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
-                    SongRow(song: song, showAlbum: true) {
+                    SongRow(
+                        song: song,
+                        showAlbum: true,
+                        onPlay: {
                             guard !isEditing else { return }
                             player.play(allSongs, startAt: index,
                                         context: PlaybackContext(label: playlist.name, kind: contextKind))
-                        }
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(DromeTheme.DetailInsets.songRow)
-                        .dromeHideListSeparators()
+                        },
+                        onRemoveFromPlaylist: { removeSong(at: index) },
+                        removeFromPlaylistTitle: isSystem
+                            ? "Remove from Out of Rotation"
+                            : "Remove from Playlist",
+                        omitRotationToggle: isSystem
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(DromeTheme.DetailInsets.songRow)
+                    .dromeHideListSeparators()
                 }
                 .onMove(perform: isEditing && !isSystem ? move : nil)
-                .onDelete(perform: isSystem ? nil : deleteSongs)
+                .onDelete(perform: deleteSongs)
 
                 if songsReady, visibleSongCount < allSongs.count {
                     HStack {
@@ -665,14 +674,47 @@ struct PlaylistDetailView: View {
         }
     }
 
+    private func removeSong(at index: Int) {
+        deleteSongs(at: IndexSet(integer: index))
+    }
+
     private func deleteSongs(at offsets: IndexSet) {
-        guard var playlist, !isSystem else { return }
+        guard var playlist, !offsets.isEmpty else { return }
         let indices = Array(offsets).sorted()
-        playlist.entry?.remove(atOffsets: offsets)
+        let removedSongs = indices.compactMap { idx -> Song? in
+            guard playlist.songs.indices.contains(idx) else { return nil }
+            return playlist.songs[idx]
+        }
+        guard !removedSongs.isEmpty else { return }
+
+        playlist.entry?.remove(atOffsets: IndexSet(indices))
         self.playlist = playlist
+        let count = removedSongs.count
+
         Task {
-            try? await session.client.updatePlaylist(id: playlist.id, removeIndices: indices)
-            await load()
+            do {
+                if isSystem {
+                    for song in removedSongs {
+                        await rotation.remove(song, manual: true)
+                    }
+                } else {
+                    try await session.client.updatePlaylist(
+                        id: playlist.id, removeIndices: indices)
+                }
+                if isSystem {
+                    flash(count == 1
+                          ? "Removed from Out of Rotation"
+                          : "Removed \(count) songs")
+                } else {
+                    flash(count == 1
+                          ? "Removed from playlist"
+                          : "Removed \(count) songs")
+                }
+                await load()
+            } catch {
+                flash(error.localizedDescription)
+                await load()
+            }
         }
     }
 
@@ -1240,7 +1282,7 @@ struct PlaylistMoreSheet: View {
                         Button {
                             dismissThen(onToggleEdit)
                         } label: {
-                            Label(isEditing ? "Done Reordering" : "Edit & Reorder",
+                            Label(isEditing ? "Done Editing" : "Edit Songs",
                                   systemImage: "arrow.up.arrow.down")
                         }
                         .listRowBackground(DromeTheme.elevated)
