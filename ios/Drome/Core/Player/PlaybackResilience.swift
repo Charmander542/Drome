@@ -131,7 +131,18 @@ enum PlaybackResilience {
 
     /// Prefer the accurate transport clock captured at failure. Only fall back
     /// to the throttled UI playhead when AV still reports ~0 mid-track.
-    static func recoveryElapsed(accurate: TimeInterval, published: TimeInterval) -> TimeInterval {
+    /// `pendingResume` wins over a post-rebuild AV/UI zero while a deferred
+    /// recovery seek is still in flight (stall rebuild used to lose 119s → 0).
+    static func recoveryElapsed(
+        accurate: TimeInterval,
+        published: TimeInterval,
+        pendingResume: TimeInterval? = nil
+    ) -> TimeInterval {
+        if let pending = pendingResume, pending > 0.5 {
+            // Trust AV only once it has actually left the post-rebuild zero.
+            if accurate >= max(2.0, pending - 1.5) { return accurate }
+            return pending
+        }
         if accurate >= 0.5 { return accurate }
         if published > 2.0 { return published }
         return max(0, max(accurate, published))
