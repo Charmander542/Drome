@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Playlist-style detail for an on-device Made for you mix —
-/// browse tracks, Play / Shuffle, and optionally save as a server playlist.
+/// browse tracks, then Play / Shuffle.
 struct DailyMixDetailView: View {
     var mix: DailyMix?
     var title: String?
@@ -13,9 +13,6 @@ struct DailyMixDetailView: View {
     @State private var isLoading = false
     @State private var error: String?
     @State private var visibleSongCount = ProgressiveSongReveal.initial
-    @State private var isSaving = false
-    @State private var saved = false
-    @State private var statusMessage: String?
     @State private var wishlistAdded: Set<String> = []
     @State private var wishlistFailed: Set<String> = []
     @State private var wishlistBusy: Set<String> = []
@@ -75,44 +72,6 @@ struct DailyMixDetailView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(DromeTheme.DetailInsets.actions)
                 .dromeHideListSeparators()
-
-                // Save lives on Daily Mix / MFY pages (not genre) — centered capsule.
-                if !isNonstop {
-                    Button {
-                        Task { await saveAsPlaylist(mix) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isSaving {
-                                ProgressView()
-                            } else if saved {
-                                Image(systemName: "checkmark")
-                            } else {
-                                Image(systemName: "plus")
-                            }
-                            Text(saved ? "Saved to Playlists" : "Save as Playlist")
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(saved ? DromeTheme.muted : .white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(
-                            saved ? Color.white.opacity(0.08) : DromeTheme.accent.opacity(0.85),
-                            in: Capsule(style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(allSongs.isEmpty || isSaving || saved)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(DromeTheme.DetailInsets.actions)
-                    .dromeHideListSeparators()
-                }
-
-                if let statusMessage {
-                    Text(statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(DromeTheme.muted)
-                        .listRowBackground(Color.clear)
-                        .dromeHideListSeparators()
-                }
 
                 if !mix.subtitle.isEmpty {
                     Text(mix.subtitle)
@@ -366,27 +325,6 @@ struct DailyMixDetailView: View {
     private func withLibraryMatches(_ songs: [Song]) -> [Song] {
         guard isNewPicks, !wishlistPlayable.isEmpty else { return songs }
         return songs.map { wishlistPlayable[$0.id] ?? $0 }
-    }
-
-    private func saveAsPlaylist(_ mix: DailyMix) async {
-        guard !isSaving else { return }
-        isSaving = true
-        defer { isSaving = false }
-        let ids = mix.songs.map(\.id)
-        guard !ids.isEmpty else { return }
-        let name = mix.title
-        do {
-            let existing = try await session.client.playlists()
-            if let match = existing.first(where: { $0.name == name }) {
-                try await session.client.replacePlaylist(id: match.id, name: name, songIds: ids)
-            } else {
-                _ = try await session.client.createPlaylist(name: name, songIds: ids)
-            }
-            saved = true
-            statusMessage = "Saved “\(name)” to your playlists"
-        } catch {
-            statusMessage = error.localizedDescription
-        }
     }
 
     private func loadIfNeeded() async {
