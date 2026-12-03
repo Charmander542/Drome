@@ -30,6 +30,7 @@ struct SettingsView: View {
         case tvPairing
         case connect
         case equalizer
+        case housemates
     }
 
     private var appVersionLabel: String {
@@ -323,6 +324,9 @@ struct SettingsView: View {
                 .settingsNavChrome()
         case .connections:
             SettingsConnectionsView(path: $path)
+                .settingsNavChrome()
+        case .housemates:
+            HousemateSettingsView()
                 .settingsNavChrome()
         case .homeNetwork:
             SettingsHomeNetworkView()

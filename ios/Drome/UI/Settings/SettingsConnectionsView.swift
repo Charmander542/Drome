@@ -70,6 +70,15 @@ struct SettingsConnectionsView: View {
                         .font(.caption)
                         .foregroundStyle(DromeTheme.accent)
                 }
+                if session.wishlist != nil {
+                    Button {
+                        path.append(SettingsView.Route.housemates)
+                    } label: {
+                        row("Housemates", systemImage: "person.2")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("drome.settings.housemates")
+                }
             } header: {
                 Text("Wishlist companion")
             } footer: {

@@ -225,6 +225,30 @@ struct HandoffInboxPage: Codable, Hashable {
     var unseen: Int
 }
 
+/// One play shared with housemates.
+struct SharedPlay: Codable, Hashable {
+    var song: Song
+    var playedAt: String
+}
+
+/// Someone else who shares what they play (companion `/housemates`).
+struct Housemate: Codable, Identifiable, Hashable {
+    var username: String
+    var displayName: String
+    var plays: [SharedPlay]
+    var id: String { username }
+}
+
+struct HousematesPage: Codable, Hashable {
+    var sharing: Bool
+    var housemates: [Housemate]
+}
+
+struct HousemateSettings: Codable, Hashable {
+    var sharing: Bool
+    var hidden: Int
+}
+
 struct DromeWishlistClient {
     enum WishlistError: LocalizedError {
         case notConfigured
@@ -470,6 +494,43 @@ struct DromeWishlistClient {
 
     func dismissHandoff(id: Int64) async throws {
         _ = try await sendRaw(path: "/handoffs/\(id)", method: "DELETE")
+    }
+
+    // MARK: - Housemates
+
+    func housemates() async throws -> HousematesPage {
+        try await send(HousematesPage.self, path: "/housemates", method: "GET")
+    }
+
+    func housemateSettings() async throws -> HousemateSettings {
+        try await send(HousemateSettings.self, path: "/housemates/settings", method: "GET")
+    }
+
+    func setHousemateSharing(_ on: Bool) async throws -> HousemateSettings {
+        struct Body: Encodable { var sharing: Bool }
+        return try await send(
+            HousemateSettings.self, path: "/housemates/settings", method: "PUT",
+            body: Body(sharing: on))
+    }
+
+    /// Upload plays; the companion ignores them unless sharing is on.
+    func uploadPlays(_ plays: [SharedPlay]) async throws {
+        struct Body: Encodable { var plays: [SharedPlay] }
+        _ = try await sendRaw(path: "/plays", method: "POST", body: Body(plays: plays))
+    }
+
+    func mySharedPlays() async throws -> [SharedPlay] {
+        struct Response: Decodable { var plays: [SharedPlay] }
+        return try await send(Response.self, path: "/plays/mine", method: "GET").plays
+    }
+
+    func hideSharedSong(id: String) async throws {
+        struct Body: Encodable { var songId: String }
+        _ = try await sendRaw(path: "/plays/hidden", method: "POST", body: Body(songId: id))
+    }
+
+    func unhideAllSharedSongs() async throws {
+        _ = try await sendRaw(path: "/plays/hidden", method: "DELETE")
     }
 
     /// Track-focused search used by missing-track recommend UIs.

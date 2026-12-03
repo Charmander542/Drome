@@ -24,6 +24,7 @@ struct HomeView: View {
     @State private var showSettings = false
     @State private var scrollToTopToken = 0
     @StateObject private var handoffs = HandoffInbox()
+    @StateObject private var housemates = HousematesShelf()
     @Environment(\.scenePhase) private var scenePhase
 
     private var hasCompanion: Bool { session.wishlist != nil }
@@ -63,6 +64,13 @@ struct HomeView: View {
                             dailyMixes: dailyMixes)
                     } else if isLoading {
                         HomeRailPlaceholder(title: "Continue")
+                    }
+
+                    // Opt-in housemates: what other people on the server have been playing.
+                    ForEach(housemates.housemates) { person in
+                        HorizontalSongRail(
+                            title: "What \(person.displayName)'s been playing",
+                            songs: person.plays.map(\.song))
                     }
 
                     if !homePlaylists.isEmpty {
@@ -130,6 +138,7 @@ struct HomeView: View {
             // Pick up songs sent while the app was in the background.
             guard phase == .active else { return }
             Task { await handoffs.refresh(session.wishlist, sessionKey: session.account.userKey) }
+            Task { await housemates.refresh(session) }
         }
         .onChange(of: tabPopToRootTrigger) { _, trigger in
             guard trigger > 0 else { return }
@@ -143,7 +152,10 @@ struct HomeView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            // Sharing may have just been turned on or off.
+            Task { await housemates.refresh(session) }
+        }) {
             SettingsView()
                 .dromeSession(session)
                 .environmentObject(env)
@@ -222,9 +234,11 @@ struct HomeView: View {
         async let home: Void = loadHome(force: force)
         async let mixes: Void = loadMixes(force: force)
         async let inbox: Void = handoffs.refresh(session.wishlist, sessionKey: session.account.userKey)
+        async let shelf: Void = housemates.refresh(session)
         await home
         await mixes
         await inbox
+        await shelf
     }
 
     private func loadHome(force: Bool) async {

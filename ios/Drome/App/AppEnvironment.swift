@@ -728,6 +728,7 @@ final class AppSession: ObservableObject, Identifiable {
                 await MainActor.run {
                     self.ratings.notePlay(song)
                     WidgetRecentSync.refresh(session: self, database: database)
+                    HousemateSync.shared.noteStarted(song, session: self)
                 }
                 #endif
             }
