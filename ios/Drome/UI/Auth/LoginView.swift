@@ -436,7 +436,6 @@ struct LoginView: View {
             SecureField("", text: text, prompt: Text(placeholder).foregroundStyle(.white.opacity(0.35)))
                 .font(.body)
                 .textContentType(.password)
-                .submitLabel(.go)
                 .foregroundStyle(.white)
                 .tint(.white)
                 .focused($focusedField, equals: .password)
