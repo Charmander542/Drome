@@ -344,12 +344,19 @@ func (s *server) handleClearHiddenPlays(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// GET /housemates → {"sharing": bool, "housemates": [...]}
+// GET /housemates?day=YYYY-MM-DD → {"sharing": bool, "housemates": [...], "mixtapes": [...]}
+// `day` is the caller's local date, so the daily mixtape turns over at their midnight.
 func (s *server) handleHousemates(w http.ResponseWriter, r *http.Request) {
-	sharing, people, err := s.store.housematesFor(requestUser(r), time.Now())
+	user, now := requestUser(r), time.Now()
+	sharing, people, err := s.store.housematesFor(user, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sharing": sharing, "housemates": people})
+	tapes, err := s.store.mixtapesFor(user, people, mixtapeDay(r.URL.Query().Get("day"), now), now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sharing": sharing, "housemates": people, "mixtapes": tapes})
 }
