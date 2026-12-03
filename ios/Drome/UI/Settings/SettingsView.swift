@@ -83,33 +83,12 @@ struct SettingsView: View {
             versionFooter
         }
         .settingsListPage()
-        .navigationTitle("")
+        .navigationTitle("Settings")
         .settingsNavChrome()
-        .toolbar {
-            // iOS 26 liquid glass already supplies one capsule for confirm —
-            // a second Capsule background stacked another “Done” on top.
-            ToolbarItem(placement: .confirmationAction) {
-                if #available(iOS 26.0, *) {
-                    Button(role: .confirm) {
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("drome.settings.close")
-                } else {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("Done")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(DromeTheme.accent)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(DromeTheme.elevated2, in: Capsule(style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("drome.settings.close")
-                }
-            }
-        }
+        // No bar on the hub: it only held a Done check, and the sheet already
+        // closes with a swipe down — so the "Settings" title starts at the top.
+        // Pushed pages keep their bar for Back.
+        .toolbar(.hidden, for: .navigationBar)
         .accessibilityIdentifier("drome.settings.screen")
     }
 
@@ -264,7 +243,7 @@ struct SettingsView: View {
                 OnboardingPresenter.replay()
                 dismiss()
             } label: {
-                settingsIconLabel(title: "Replay feature tour", systemImage: "sparkles")
+                settingsIconLabel(title: "Replay feature tour", systemImage: nil)
             }
             .buttonStyle(.borderless)
             .accessibilityIdentifier("drome.settings.replay-onboarding")
@@ -429,13 +408,15 @@ struct SettingsView: View {
         .accessibilityIdentifier(accessibilityId ?? "drome.settings.link.\(title.lowercased())")
     }
 
-    private func settingsIconLabel(title: String, systemImage: String) -> some View {
+    private func settingsIconLabel(title: String, systemImage: String?) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: systemImage)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(DromeTheme.accent)
-                .frame(minWidth: 28, alignment: .center)
-                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(DromeTheme.accent)
+                    .frame(minWidth: 28, alignment: .center)
+                    .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
+            }
             Text(title)
                 .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                 .foregroundStyle(.white)
