@@ -153,6 +153,27 @@ enum PlaybackResilienceTests {
             PlaybackResilience.shouldAdvanceNearEnd(position: 208, duration: 210),
             "stall in last 2.5s advances")
         expect(
+            !PlaybackResilience.shouldAdvanceNearEnd(position: 148, duration: 159),
+            "healthy mid/late track does not advance at 11s remaining")
+        expect(
+            PlaybackResilience.shouldAdvanceNearEnd(
+                position: 148, duration: 159,
+                reason: "paused-wanting-underrun", bufferAhead: 0.1),
+            "underrun with empty ahead near end advances (I'm On Fire case)")
+        expect(
+            PlaybackResilience.bufferAhead(
+                playhead: 148,
+                loadedRanges: [(start: 0, end: 148.1)]) < 0.2,
+            "buffer ahead is ~0 when playhead is at loaded end")
+        expect(
+            PlaybackResilience.stallEscalationStillNeeded(
+                timeControlPlaying: false, rate: 0, bufferEmpty: true, itemFailed: false),
+            "paused empty buffer still needs rebuild after soft seek")
+        expect(
+            !PlaybackResilience.stallEscalationStillNeeded(
+                timeControlPlaying: true, rate: 1.0, bufferEmpty: false, itemFailed: false),
+            "live playing transport cancels rebuild escalation")
+        expect(
             !PlaybackResilience.seekableCovers(target: 180, seekableEnd: 5),
             "5s seekable window must NOT cover 180s resume")
 
