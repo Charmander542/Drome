@@ -34,6 +34,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /wishlist", s.requireAuth(s.handleList))
 	mux.HandleFunc("GET /wishlist/downloads", s.requireAuth(s.handleDownloadProgress))
 	mux.HandleFunc("DELETE /wishlist/source/{playlistId}", s.requireAuth(s.handleDeleteSourcePlaylist))
+	mux.HandleFunc("DELETE /playlists/library-file", s.requireAuth(s.handlePurgeLibraryPlaylistFile))
 	mux.HandleFunc("DELETE /wishlist/{id}", s.requireAuth(s.handleDelete))
 	mux.HandleFunc("PATCH /wishlist/{id}", s.requireAuth(s.handleUpdate))
 	mux.HandleFunc("POST /wishlist/{id}/retry", s.requireAuth(s.handleRetry))
@@ -751,6 +752,29 @@ func (s *server) handleDeleteSourcePlaylist(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": n})
+}
+
+// DELETE /playlists/library-file?name=Foo&force=1
+// Removes Playlists/<name>.m3u(8) so Navidrome cannot resurrect a playlist
+// after the user deleted it in Drome. force=1 deletes even non-managed files.
+func (s *server) handlePurgeLibraryPlaylistFile(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "query parameter \"name\" is required")
+		return
+	}
+	musicDir := ""
+	if s.downloads != nil {
+		musicDir = s.downloads.cfg.MusicDir
+	}
+	if strings.TrimSpace(musicDir) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"removed": []string{}, "skipped": "no music dir"})
+		return
+	}
+	force := r.URL.Query().Get("force") == "1" ||
+		strings.EqualFold(r.URL.Query().Get("force"), "true")
+	removed := purgeLibraryPlaylistFile(musicDir, name, force)
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "name": name, "force": force})
 }
 
 // GET /wishlist

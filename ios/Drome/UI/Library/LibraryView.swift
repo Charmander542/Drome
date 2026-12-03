@@ -211,9 +211,8 @@ struct LibraryView: View {
             Task { await openPlaylist(id: id) }
         }
         .navigationDestination(item: $openedPlaylist) { playlist in
-            PlaylistDetailView(playlistID: playlist.id, placeholder: playlist) {
-                playlists.removeAll { $0.id == playlist.id }
-                persistPlaylistOrder()
+            PlaylistDetailView(playlistID: playlist.id, placeholder: playlist) { kind in
+                handlePlaylistRemoval(playlist, kind: kind)
                 openedPlaylist = nil
             }
         }
@@ -271,7 +270,7 @@ struct LibraryView: View {
             playlist, username: session.account.username) {
             return "Hides “\(playlist.name)” from your library only. Other people on the server keep it — songs stay put."
         }
-        return "This removes the playlist from Navidrome. Songs stay in your library."
+        return "This removes the playlist from Navidrome and deletes its Playlists file when the companion can reach your music library. Songs stay in your library."
     }
 
     private struct LibrarySearchTarget {
@@ -587,8 +586,8 @@ struct LibraryView: View {
                             playlistRow(playlist)
                         } else {
                             NavigationLink {
-                                PlaylistDetailView(playlistID: playlist.id, placeholder: playlist) {
-                                    hidePlaylistLocally(playlist)
+                                PlaylistDetailView(playlistID: playlist.id, placeholder: playlist) { kind in
+                                    handlePlaylistRemoval(playlist, kind: kind)
                                 }
                             } label: {
                                 playlistRow(playlist)
@@ -1279,9 +1278,20 @@ struct LibraryView: View {
         persistPlaylistOrder()
     }
 
+    private func handlePlaylistRemoval(_ playlist: Playlist, kind: PlaylistRemovalKind) {
+        switch kind {
+        case .hidden:
+            hidePlaylistLocally(playlist)
+        case .deleted:
+            forgetDeletedPlaylist(playlist)
+        }
+    }
+
     private func hidePlaylistLocally(_ playlist: Playlist) {
         guard !rotation.isSystemPlaylist(playlist) else { return }
-        PlaylistOrderStore.hide(playlist.id, userKey: session.account.userKey)
+        let userKey = session.account.userKey
+        PlaylistOrderStore.hide(playlist.id, userKey: userKey)
+        PlaylistOrderStore.hideName(playlist.name, userKey: userKey)
         playlists.removeAll { $0.id == playlist.id }
         if !hiddenPlaylists.contains(where: { $0.id == playlist.id }) {
             hiddenPlaylists.append(playlist)
@@ -1293,8 +1303,30 @@ struct LibraryView: View {
         if openedPlaylist?.id == playlist.id { openedPlaylist = nil }
     }
 
+    private func forgetDeletedPlaylist(_ playlist: Playlist) {
+        let userKey = session.account.userKey
+        PlaylistOrderStore.unhide(playlist.id, userKey: userKey)
+        PlaylistOrderStore.hideName(playlist.name, userKey: userKey)
+        PlaylistOrderStore.clearBulkOOR(playlist.id, userKey: userKey)
+        playlists.removeAll { $0.id == playlist.id }
+        hiddenPlaylists.removeAll { $0.id == playlist.id }
+        try? AppEnvironment.shared.database.deletePlaylistHistory(
+            userKey: userKey, playlistID: playlist.id)
+        persistPlaylistOrder()
+        if openedPlaylist?.id == playlist.id { openedPlaylist = nil }
+        Task { await purgeLibraryPlaylistFile(named: playlist.name) }
+    }
+
+    private func purgeLibraryPlaylistFile(named name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let wishlist = session.wishlist else { return }
+        try? await wishlist.purgeLibraryPlaylistFile(name: trimmed)
+    }
+
     private func unhidePlaylist(_ playlist: Playlist) {
-        PlaylistOrderStore.unhide(playlist.id, userKey: session.account.userKey)
+        let userKey = session.account.userKey
+        PlaylistOrderStore.unhide(playlist.id, userKey: userKey)
+        PlaylistOrderStore.unhideName(playlist.name, userKey: userKey)
         hiddenPlaylists.removeAll { $0.id == playlist.id }
         if !playlists.contains(where: { $0.id == playlist.id }) {
             playlists.append(playlist)
@@ -2284,6 +2316,8 @@ struct LibraryView: View {
         guard !name.isEmpty else { return }
         do {
             let created = try await session.client.createPlaylist(name: name)
+            // Recreating a previously deleted name should show it again.
+            PlaylistOrderStore.unhideName(name, userKey: session.account.userKey)
             filter = .playlists
             await load(forceNetwork: true)
             let playlist = created.asPlaylist
@@ -2339,10 +2373,7 @@ struct LibraryView: View {
         }
         do {
             try await session.client.deletePlaylist(id: playlist.id)
-            playlists.removeAll { $0.id == playlist.id }
-            hiddenPlaylists.removeAll { $0.id == playlist.id }
-            PlaylistOrderStore.unhide(playlist.id, userKey: session.account.userKey)
-            persistPlaylistOrder()
+            forgetDeletedPlaylist(playlist)
         } catch {
             self.error = error.localizedDescription
         }

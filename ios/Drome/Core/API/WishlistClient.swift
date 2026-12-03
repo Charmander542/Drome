@@ -480,6 +480,19 @@ struct DromeWishlistClient {
         _ = try await send(EmptyWishlistResponse.self, path: "/wishlist/source/\(id)", method: "DELETE")
     }
 
+    /// Deletes Playlists/<name>.m3u(8) on the music library host so Navidrome
+    /// cannot recreate a playlist the user just removed in Drome.
+    func purgeLibraryPlaylistFile(name: String) async throws {
+        _ = try await send(
+            EmptyWishlistResponse.self,
+            path: "/playlists/library-file",
+            method: "DELETE",
+            extraQuery: [
+                URLQueryItem(name: "name", value: name),
+                URLQueryItem(name: "force", value: "1"),
+            ])
+    }
+
     func setAcquired(id: Int64, acquired: Bool) async throws {
         struct Body: Encodable { var acquired: Bool }
         _ = try await send(EmptyWishlistResponse.self, path: "/wishlist/\(id)", method: "PATCH",

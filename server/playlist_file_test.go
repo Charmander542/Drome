@@ -256,3 +256,40 @@ func TestBuildPlaylistFileTracksPreservesOrder(t *testing.T) {
 		t.Fatalf("order: %+v", tracks)
 	}
 }
+
+func TestPurgeLibraryPlaylistFileForce(t *testing.T) {
+	dir := t.TempDir()
+	plDir := filepath.Join(dir, "Playlists")
+	if err := os.MkdirAll(plDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	managed := filepath.Join(plDir, "Managed Mix.m3u8")
+	hand := filepath.Join(plDir, "Hand Mix.m3u")
+	if err := os.WriteFile(managed, []byte("#EXTM3U\n#DROME-MANAGED\n../a.flac\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hand, []byte("#EXTM3U\n../b.flac\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := purgeLibraryPlaylistFile(dir, "Hand Mix", false); len(got) != 0 {
+		t.Fatalf("non-force should leave hand-curated file: %v", got)
+	}
+	if _, err := os.Stat(hand); err != nil {
+		t.Fatal("hand file should still exist")
+	}
+
+	if got := purgeLibraryPlaylistFile(dir, "Managed Mix", false); len(got) != 1 {
+		t.Fatalf("managed remove: %v", got)
+	}
+	if _, err := os.Stat(managed); !os.IsNotExist(err) {
+		t.Fatal("managed file should be gone")
+	}
+
+	if got := purgeLibraryPlaylistFile(dir, "Hand Mix", true); len(got) != 1 {
+		t.Fatalf("force remove hand: %v", got)
+	}
+	if _, err := os.Stat(hand); !os.IsNotExist(err) {
+		t.Fatal("force should delete hand-curated file")
+	}
+}

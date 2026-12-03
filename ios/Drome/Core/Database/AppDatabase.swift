@@ -741,6 +741,19 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Drop Continue / history cards for a playlist the user deleted.
+    func deletePlaylistHistory(userKey: String, playlistID: String) throws {
+        guard !playlistID.isEmpty else { return }
+        try pool.write { db in
+            try db.execute(sql: """
+                DELETE FROM play_history
+                WHERE user_key = ?
+                  AND context_kind = 'playlist'
+                  AND context_id = ?
+                """, arguments: [userKey, playlistID])
+        }
+    }
+
     /// Song IDs played within the given lookback window (default 72 hours).
     func recentPlayIDs(userKey: String, withinHours: Double = 72) throws -> Set<String> {
         Set(try recentPlayIDsOrdered(userKey: userKey, withinHours: withinHours))
