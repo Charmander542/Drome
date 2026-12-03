@@ -89,6 +89,7 @@ struct RatedCollectionDetailView: View {
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var ratings: RatingsStore
+    @EnvironmentObject private var downloads: DownloadManager
 
     @State private var activeCollection: RatedCollection
     @State private var songs: [Song] = []
@@ -96,6 +97,9 @@ struct RatedCollectionDetailView: View {
     @State private var isLoading = true
     @State private var error: String?
     @State private var isRefreshing = false
+    /// Spinner straight away on tap; songs are looked up before their
+    /// download records appear.
+    @State private var downloadRequested = false
 
     init(collection: RatedCollection, allowsModeSwitch: Bool = false) {
         self.collection = collection
@@ -117,6 +121,11 @@ struct RatedCollectionDetailView: View {
         }
         .navigationTitle(allowsModeSwitch ? "Top Rated" : activeCollection.rawValue)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if activeCollection != .topAlbums, !songs.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { downloadButton }
+            }
+        }
         .task {
             await load(forceDiscover: false)
         }
@@ -234,6 +243,51 @@ struct RatedCollectionDetailView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
+    }
+
+    /// Save every song in this list for offline. Filled once they all are.
+    @ViewBuilder
+    private var downloadButton: some View {
+        let ids = songs.map(\.id)
+        let wanted = Set(ids)
+        // `records` is published on DownloadManager (live progress lives in a
+        // separate store this page doesn't observe).
+        let busy = downloadRequested || downloads.records.contains {
+            wanted.contains($0.songId) && ($0.state == "queued" || $0.state == "downloading")
+        }
+        if downloads.isPlaylistFullyDownloaded(songIds: ids) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(DromeTheme.accent)
+                .accessibilityLabel("Downloaded")
+                .accessibilityIdentifier("drome.rated.downloaded")
+        } else if busy {
+            // Tap to stop: cancels what's left of this list; finished songs stay.
+            Button {
+                downloadRequested = false
+                downloads.cancel(songIds: ids)
+            } label: {
+                ZStack {
+                    ProgressView()
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 7, weight: .bold))
+                }
+            }
+            .accessibilityLabel("Downloading. Stop")
+            .accessibilityIdentifier("drome.rated.download.stop")
+        } else {
+            Button {
+                downloads.download(songs)
+                downloadRequested = true
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    downloadRequested = false
+                }
+            } label: {
+                Image(systemName: "arrow.down.circle")
+            }
+            .accessibilityLabel("Download \(songs.count) songs")
+            .accessibilityIdentifier("drome.rated.download")
+        }
     }
 
     private var modeSwitcher: some View {

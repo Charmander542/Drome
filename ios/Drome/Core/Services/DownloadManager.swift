@@ -285,6 +285,8 @@ final class DownloadManager: ObservableObject {
 
     func download(_ songs: [Song], albumId: String? = nil, albumName: String? = nil,
                   artist: String? = nil, playlistId: String? = nil, playlistName: String? = nil) {
+        // A fresh request wins over an earlier bulk cancel of the same songs.
+        cancelledBeforeEnqueue.subtract(songs.map(\.id))
         Task { await enqueueDownloads(songs, albumId: albumId, albumName: albumName,
                                       artist: artist, playlistId: playlistId, playlistName: playlistName) }
     }
@@ -294,6 +296,8 @@ final class DownloadManager: ObservableObject {
     private func enqueueDownloads(_ songs: [Song], albumId: String?, albumName: String?,
                                   artist: String?, playlistId: String?, playlistName: String?) async {
         for song in songs {
+            // Bulk-cancelled while this (sequential) enqueue was still running.
+            if cancelledBeforeEnqueue.contains(song.id) { continue }
             // Already offline: attach playlist membership without re-fetching bytes.
             if downloadedIDs.contains(song.id) {
                 attachPlaylistMembership(songId: song.id, playlistId: playlistId, playlistName: playlistName)
@@ -337,6 +341,23 @@ final class DownloadManager: ObservableObject {
             serverKey: serverKey, songId: songId,
             playlistId: playlistId, playlistName: playlistName ?? "")
         try? database.upsertDownloadPlaylistMembership(membership)
+    }
+
+    /// Song ids cancelled with `cancel(songIds:)` — skipped by an enqueue
+    /// that's still working through a big list.
+    private var cancelledBeforeEnqueue: Set<String> = []
+
+    /// Cancel every in-flight or not-yet-started download in `songIds`
+    /// (e.g. stopping a whole-list download). Finished downloads stay.
+    func cancel(songIds: [String]) {
+        for id in songIds where !downloadedIDs.contains(id) {
+            cancelledBeforeEnqueue.insert(id)
+            tasksBySongID[id]?.cancel()
+            tasksBySongID[id] = nil
+            liveProgress.remove(id)
+            try? database.deleteDownload(serverKey: serverKey, songId: id)
+        }
+        reload()
     }
 
     func cancel(songId: String) {
