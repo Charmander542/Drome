@@ -127,6 +127,7 @@
 			membershipExceptions = (
 				App/AppDelegate.swift,
 				App/DromeApp.swift,
+				App/LaunchSplash.swift,
 				Assets.xcassets,
 				CarPlay/CarPlayArtwork.swift,
 				CarPlay/CarPlayHomeCache.swift,
