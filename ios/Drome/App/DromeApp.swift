@@ -42,6 +42,7 @@ struct DromeApp: App {
                     }
                 if showSplash {
                     LaunchSplash { showSplash = false }
+                        .ignoresSafeArea()
                         .zIndex(1)
                 }
             }
