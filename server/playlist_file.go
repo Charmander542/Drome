@@ -76,22 +76,44 @@ func playlistM3URelPath(rel string) string {
 // the Subsonic API playlist for the same Spotify import. Hand-curated .m3u
 // files without the tag are left alone.
 func removeManagedLibraryPlaylist(musicDir, name string) {
+	purgeLibraryPlaylistFile(musicDir, name, false)
+}
+
+// purgeLibraryPlaylistFile removes Playlists/<name>.m3u and .m3u8.
+// When force is false, only #DROME-MANAGED files are deleted. When force is
+// true (user deleted the playlist in Drome), both extensions are removed so
+// Navidrome cannot recreate the list on the next scan.
+func purgeLibraryPlaylistFile(musicDir, name string, force bool) (removed []string) {
 	if strings.TrimSpace(musicDir) == "" || strings.TrimSpace(name) == "" {
-		return
+		return nil
 	}
-	path := libraryPlaylistPath(musicDir, name)
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return
+	base := filepath.Join(musicDir, "Playlists", sanitizePlaylistFilename(name))
+	candidates := []string{base + ".m3u8", base + ".m3u"}
+	// Prefer the path libraryPlaylistPath would use first, then the sibling.
+	if primary := libraryPlaylistPath(musicDir, name); primary != candidates[0] && primary != candidates[1] {
+		candidates = append([]string{primary}, candidates...)
 	}
-	if !strings.Contains(string(body), "#DROME-MANAGED") {
-		return
+	seen := map[string]struct{}{}
+	for _, path := range candidates {
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if !force && !strings.Contains(string(body), "#DROME-MANAGED") {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			logf("remove playlist file %s: %v", path, err)
+			continue
+		}
+		removed = append(removed, path)
+		logf("removed playlist file %s (force=%v)", path, force)
 	}
-	if err := os.Remove(path); err != nil {
-		logf("remove managed playlist file %s: %v", path, err)
-		return
-	}
-	logf("removed managed playlist file %s (API playlist is source of truth)", path)
+	return removed
 }
 
 // writeLibraryPlaylist writes (or rewrites) a library .m3u/.m3u8 so Navidrome

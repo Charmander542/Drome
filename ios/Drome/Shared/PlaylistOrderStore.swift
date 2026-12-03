@@ -91,6 +91,10 @@ enum PlaylistOrderStore {
         "drome.playlistHidden.\(userKey)"
     }
 
+    private static func hiddenNamesKey(userKey: String) -> String {
+        "drome.playlistHiddenNames.\(userKey)"
+    }
+
     // MARK: - Order
 
     static func ordered(_ playlists: [Playlist], userKey: String, serverKey: String) -> [Playlist] {
@@ -135,6 +139,48 @@ enum PlaylistOrderStore {
         UserDefaults.standard.set(Array(ids).sorted(), forKey: hiddenKey(userKey: userKey))
     }
 
+    // MARK: - Hidden names
+    //
+    // Navidrome can recreate a deleted playlist from Playlists/*.m3u(8) with a
+    // new id. Remembering the name keeps it out of Home / Library for this
+    // account even after that resurrection.
+
+    static func hiddenNames(userKey: String) -> Set<String> {
+        Set((UserDefaults.standard.stringArray(forKey: hiddenNamesKey(userKey: userKey)) ?? [])
+            .map { normalizeName($0) }
+            .filter { !$0.isEmpty })
+    }
+
+    static func isHiddenName(_ name: String, userKey: String) -> Bool {
+        let key = normalizeName(name)
+        guard !key.isEmpty else { return false }
+        return hiddenNames(userKey: userKey).contains(key)
+    }
+
+    static func hideName(_ name: String, userKey: String) {
+        let key = normalizeName(name)
+        guard !key.isEmpty else { return }
+        var names = hiddenNames(userKey: userKey)
+        guard names.insert(key).inserted else { return }
+        UserDefaults.standard.set(Array(names).sorted(), forKey: hiddenNamesKey(userKey: userKey))
+    }
+
+    static func unhideName(_ name: String, userKey: String) {
+        let key = normalizeName(name)
+        guard !key.isEmpty else { return }
+        var names = hiddenNames(userKey: userKey)
+        guard names.remove(key) != nil else { return }
+        UserDefaults.standard.set(Array(names).sorted(), forKey: hiddenNamesKey(userKey: userKey))
+    }
+
+    static func isHidden(_ playlist: Playlist, userKey: String) -> Bool {
+        isHidden(playlist.id, userKey: userKey) || isHiddenName(playlist.name, userKey: userKey)
+    }
+
+    private static func normalizeName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     // MARK: - Bulk Out of Rotation (playlist-level)
 
     /// Playlists the user has run “Mark All Out of Rotation” on. A song that
@@ -166,8 +212,7 @@ enum PlaylistOrderStore {
         userKey: String,
         serverKey: String
     ) -> [Playlist] {
-        let hidden = hiddenIDs(userKey: userKey)
-        let visible = playlists.filter { !hidden.contains($0.id) }
+        let visible = playlists.filter { !isHidden($0, userKey: userKey) }
         return ordered(visible, userKey: userKey, serverKey: serverKey)
     }
 

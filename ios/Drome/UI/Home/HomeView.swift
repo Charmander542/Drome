@@ -225,12 +225,18 @@ struct HomeView: View {
         let recent = await Task.detached(priority: .utility) {
             (try? db.recentPlayEntries(userKey: userKey, limit: 40)) ?? []
         }.value
-        recentEntries = recent
+        recentEntries = recent.filter { entry in
+            if case .playlist(let id, let name, _) = entry {
+                return !PlaylistOrderStore.isHidden(id, userKey: userKey)
+                    && !PlaylistOrderStore.isHiddenName(name, userKey: userKey)
+            }
+            return true
+        }
 
         if let cachedLists = LibraryListCatalog.playlists(serverKey: serverKey),
            !cachedLists.isEmpty {
             let visible = cachedLists.filter {
-                !PlaylistOrderStore.isHidden($0.id, userKey: userKey)
+                !PlaylistOrderStore.isHidden($0, userKey: userKey)
             }
             homePlaylists = Self.rankedHomePlaylists(visible, recent: recent)
         }
@@ -266,7 +272,7 @@ struct HomeView: View {
             HomeRailCache.storeNewest(neu, serverKey: serverKey)
             LibraryListCatalog.storePlaylists(lists, serverKey: serverKey)
             let visible = lists.filter {
-                !PlaylistOrderStore.isHidden($0.id, userKey: userKey)
+                !PlaylistOrderStore.isHidden($0, userKey: userKey)
             }
             homePlaylists = Self.rankedHomePlaylists(visible, recent: recent)
             warmHomeCovers(recent: recent, albums: neu, playlists: homePlaylists)

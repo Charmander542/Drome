@@ -2,10 +2,18 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
+/// How a playlist left the visible library from detail.
+enum PlaylistRemovalKind {
+    /// Local hide — still on the server; can Unhide later.
+    case hidden
+    /// Removed from Navidrome (and ideally its Playlists/*.m3u file).
+    case deleted
+}
+
 struct PlaylistDetailView: View {
     let playlistID: String
     var placeholder: Playlist?
-    var onDeleted: (() -> Void)? = nil
+    var onRemoved: ((PlaylistRemovalKind) -> Void)? = nil
     /// When embedded as a Library tab (e.g. Out of Rotation), match the
     /// library's inline title chrome instead of a large playlist title.
     var prefersInlineTitle: Bool = false
@@ -745,15 +753,17 @@ struct PlaylistDetailView: View {
         if removesViaHide {
             return "Hides this playlist from your library only. Other people on the server keep it."
         }
-        return "This removes the playlist from Navidrome. Songs stay in your library."
+        return "This removes the playlist from Navidrome and deletes its Playlists file when the companion can reach your music library. Songs stay in your library."
     }
 
     private func hidePlaylistLocally() {
         guard !isSystem else { return }
         let userKey = session.account.userKey
+        let name = playlist?.name ?? placeholder?.name
         PlaylistOrderStore.hide(playlistID, userKey: userKey)
+        if let name { PlaylistOrderStore.hideName(name, userKey: userKey) }
         PlaylistOrderStore.clearBulkOOR(playlistID, userKey: userKey)
-        onDeleted?()
+        onRemoved?(.hidden)
         dismiss()
     }
 
@@ -763,12 +773,21 @@ struct PlaylistDetailView: View {
             hidePlaylistLocally()
             return
         }
+        let name = playlist?.name ?? placeholder?.name ?? ""
         do {
             try await session.client.deletePlaylist(id: playlistID)
             let userKey = session.account.userKey
             PlaylistOrderStore.unhide(playlistID, userKey: userKey)
+            // Keep the name suppressed so a Playlists/*.m3u rescan cannot
+            // put this list back on Home under a new id.
+            if !name.isEmpty { PlaylistOrderStore.hideName(name, userKey: userKey) }
             PlaylistOrderStore.clearBulkOOR(playlistID, userKey: userKey)
-            onDeleted?()
+            try? AppEnvironment.shared.database.deletePlaylistHistory(
+                userKey: userKey, playlistID: playlistID)
+            if let wishlist = session.wishlist, !name.isEmpty {
+                try? await wishlist.purgeLibraryPlaylistFile(name: name)
+            }
+            onRemoved?(.deleted)
             dismiss()
         } catch {
             flash(error.localizedDescription)
