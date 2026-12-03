@@ -120,6 +120,8 @@ func (s *server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			s.downloads.rememberOperatorCreds(subsonicCreds{user: user, token: token, salt: salt})
 		}
 
+		s.noteProfile(user)
+
 		next(w, r.WithContext(context.WithValue(r.Context(), userContextKey, user)))
 	}
 }

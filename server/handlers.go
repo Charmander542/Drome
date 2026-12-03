@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,9 @@ type server struct {
 	connect    *connectHub
 	lyrics     *lyricsIndex
 	lyricsSync *lyricsSyncer
+
+	// Last profiles write per lowercased username (see noteProfile).
+	profileTouched sync.Map
 }
 
 func (s *server) routes() http.Handler {
@@ -48,6 +52,7 @@ func (s *server) routes() http.Handler {
 	s.registerConnectRoutes(mux)
 	s.registerMixRoutes(mux)
 	s.registerLyricsRoutes(mux)
+	s.registerHandoffRoutes(mux)
 	return logRequests(mux)
 }
 

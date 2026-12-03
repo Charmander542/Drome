@@ -149,6 +149,14 @@ CREATE TABLE IF NOT EXISTS playlist_mirrors (
 		db.Close()
 		return nil, err
 	}
+	if err := store.migrateProfiles(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := store.migrateHandoffs(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return store, nil
 }
 
