@@ -29,6 +29,8 @@ struct SongRow: View {
 
     @State private var showAddToPlaylist = false
     @State private var showReplaceQueueConfirm = false
+    @State private var showActions = false
+    @State private var afterActions: SongActionSheet.Deferred?
 
     @Environment(\.songNavigator) private var songNavigator
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -39,7 +41,9 @@ struct SongRow: View {
         // visible state is unchanged.
         //
         // List (Search, albums, playlists) swallows nested Buttons — tap the
-        // row itself so play always fires.
+        // row itself so play always fires. "…" sits outside the tap area so it
+        // can't also start playback.
+        HStack(spacing: 2) {
         EquatableSongRowContent(
             song: song,
             index: index,
@@ -61,17 +65,65 @@ struct SongRow: View {
         .simultaneousGesture(TapGesture().onEnded {
             playTapped()
         })
+        .onLongPressGesture(minimumDuration: 0.4) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showActions = true
+        }
         .accessibilityAddTraits(playsOnTap ? .isButton : [])
         .accessibilityHint(playsOnTap ? "Plays this song" : "")
-        // Keep long-press (View Artist / View Album / queue) even on lightweight
-        // Search/Library rows — layout stays cheap, menu still works.
-        .modifier(ConditionalSongContext(
-            enabled: true,
-            menu: { contextMenu },
-            showAddToPlaylist: $showAddToPlaylist,
-            song: song,
-            session: session
-        ))
+        .accessibilityAction(named: "More actions") { showActions = true }
+
+        if trailing == nil {
+            Button {
+                showActions = true
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(DromeTheme.muted)
+                    .frame(width: 32, height: 44)
+                    .contentShape(Rectangle())
+            }
+            // Borderless so the List doesn't route the whole row's tap here.
+            .buttonStyle(.borderless)
+            .accessibilityLabel("More actions")
+        }
+        }
+        .sheet(isPresented: $showActions, onDismiss: runAfterActions) {
+            Group {
+                if let session {
+                    SongActionSheet(
+                        song: song,
+                        canRemoveFromPlaylist: onRemoveFromPlaylist != nil,
+                        removeFromPlaylistTitle: removeFromPlaylistTitle,
+                        omitRotationToggle: omitRotationToggle
+                    ) { then in
+                        afterActions = then
+                        showActions = false
+                    }
+                    .dromeSession(session)
+                }
+            }
+            .presentationDetents(
+                dynamicTypeSize.isAccessibilitySize
+                    ? [.large]
+                    // Tall enough that every action shows without scrolling on a 6.3" phone.
+                    : [.fraction(onRemoveFromPlaylist == nil ? 0.75 : 0.82), .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showAddToPlaylist) {
+            if let session {
+                NavigationStack {
+                    AddToPlaylistView(song: song)
+                        .dromeSession(session)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { showAddToPlaylist = false }
+                            }
+                        }
+                }
+                .preferredColorScheme(.dark)
+            }
+        }
         // Swipes stay available on lightweight Search/Library rows.
         .modifier(ConditionalSongSwipe(
             enabled: enablesSwipeActions,
@@ -108,111 +160,20 @@ struct SongRow: View {
         }
     }
 
-    @ViewBuilder
-    private var contextMenu: some View {
-        Button {
-            player.playNext(song)
-        } label: {
-            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
-        }
-        Button {
-            player.addToQueue(song)
-        } label: {
-            Label("Add to Queue", systemImage: "text.append")
-        }
-        Button {
+    private func runAfterActions() {
+        guard let action = afterActions else { return }
+        afterActions = nil
+        switch action {
+        case .addToPlaylist:
             showAddToPlaylist = true
-        } label: {
-            Label("Add to Playlist", systemImage: "text.badge.plus")
-        }
-        if let onRemoveFromPlaylist {
-            Button(role: .destructive) {
-                onRemoveFromPlaylist()
-            } label: {
-                Label(removeFromPlaylistTitle, systemImage: "trash")
-            }
-        }
-        if SongNavigation.albumRoute(for: song) != nil {
-            Button {
-                songNavigator?.viewAlbum(for: song)
-            } label: {
-                Label("View Album", systemImage: "square.stack")
-            }
-        }
-        let artistRoutes = SongNavigation.artistRoutes(for: song)
-        if artistRoutes.count > 1 {
-            Menu {
-                ForEach(artistRoutes) { route in
-                    Button(route.name) {
-                        songNavigator?.viewArtist(id: route.artistId, name: route.name)
-                    }
-                }
-            } label: {
-                Label("View Artist", systemImage: "person.wave.2")
-            }
-        } else if let route = artistRoutes.first ?? SongNavigation.artistRoute(for: song) {
-            Button {
-                songNavigator?.viewArtist(id: route.artistId, name: route.name)
-            } label: {
-                Label("View Artist", systemImage: "person.wave.2")
-            }
-        }
-        Button {
+        case .share:
             SongShare.present(song: song)
-        } label: {
-            Label("Share", systemImage: "square.and.arrow.up")
-        }
-        Menu("Rate") {
-            ForEach(0...5, id: \.self) { value in
-                Button {
-                    ratings.setRating(value, for: song)
-                } label: {
-                    if value == 0 {
-                        Text("Clear rating")
-                    } else {
-                        Label {
-                            Text("\(value) star\(value == 1 ? "" : "s")")
-                        } icon: {
-                            Image(systemName: "star.fill")
-                                .foregroundStyle(RatingStyle.color(for: value))
-                        }
-                    }
-                }
-            }
-        }
-        if !omitRotationToggle {
-            if rotation.contains(song.id) {
-                Button {
-                    Task { await rotation.remove(song, manual: true) }
-                } label: {
-                    Label("Remove from Out of Rotation", systemImage: "lock.open")
-                }
-            } else {
-                Button {
-                    Task { await rotation.add(song, manual: true) }
-                } label: {
-                    Label("Add to Out of Rotation", systemImage: "lock")
-                }
-            }
-        }
-        if downloads.isDownloaded(song.id) {
-            Button(role: .destructive) {
-                downloads.remove(songId: song.id)
-            } label: {
-                Label("Remove Download", systemImage: "trash")
-            }
-        } else if downloads.isBusy(song.id) {
-            Button(role: .destructive) {
-                downloads.cancel(songId: song.id)
-            } label: {
-                Label("Cancel Download", systemImage: "xmark.circle")
-            }
-        } else {
-            Button {
-                downloads.download([song])
-            } label: {
-                Label("Download", systemImage: "arrow.down.circle")
-            }
+        case .album:
+            songNavigator?.viewAlbum(for: song)
+        case .artist(let route):
+            songNavigator?.viewArtist(id: route.artistId, name: route.name)
+        case .removeFromPlaylist:
+            onRemoveFromPlaylist?()
         }
     }
 }
@@ -324,37 +285,6 @@ private struct ConditionalSongSwipe: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.songSwipeActions(for: song, onRemoveFromPlaylist: onRemoveFromPlaylist)
-        } else {
-            content
-        }
-    }
-}
-
-private struct ConditionalSongContext<Menu: View>: ViewModifier {
-    let enabled: Bool
-    @ViewBuilder var menu: () -> Menu
-    @Binding var showAddToPlaylist: Bool
-    let song: Song
-    let session: AppSession?
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .contextMenu { menu() }
-                .sheet(isPresented: $showAddToPlaylist) {
-                    if let session {
-                        NavigationStack {
-                            AddToPlaylistView(song: song)
-                                .dromeSession(session)
-                                .toolbar {
-                                    ToolbarItem(placement: .cancellationAction) {
-                                        Button("Close") { showAddToPlaylist = false }
-                                    }
-                                }
-                        }
-                        .preferredColorScheme(.dark)
-                    }
-                }
         } else {
             content
         }
