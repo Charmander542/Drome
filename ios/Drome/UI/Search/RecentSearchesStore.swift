@@ -76,13 +76,15 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
     private static var albumCache: [String: Album] = [:]
     private static var artistCache: [String: Artist] = [:]
     private static var playlistCache: [String: Playlist] = [:]
+    /// Shared decoder to avoid allocation per decode call.
+    private static let decoder = JSONDecoder()
 
     func decodedSong() -> Song? {
         guard kind == .song else { return nil }
         if let cached = Self.songCache[entityId] { return cached }
         guard let payloadJSON,
               let data = payloadJSON.data(using: .utf8),
-              let song = try? JSONDecoder().decode(Song.self, from: data)
+              let song = try? Self.decoder.decode(Song.self, from: data)
         else { return nil }
         Self.songCache[entityId] = song
         return song
@@ -93,7 +95,7 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
         if let cached = Self.albumCache[entityId] { return cached }
         guard let payloadJSON,
               let data = payloadJSON.data(using: .utf8),
-              let album = try? JSONDecoder().decode(Album.self, from: data)
+              let album = try? Self.decoder.decode(Album.self, from: data)
         else { return nil }
         Self.albumCache[entityId] = album
         return album
@@ -104,7 +106,7 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
         if let cached = Self.artistCache[entityId] { return cached }
         guard let payloadJSON,
               let data = payloadJSON.data(using: .utf8),
-              let artist = try? JSONDecoder().decode(Artist.self, from: data)
+              let artist = try? Self.decoder.decode(Artist.self, from: data)
         else { return nil }
         Self.artistCache[entityId] = artist
         return artist
@@ -115,7 +117,7 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
         if let cached = Self.playlistCache[entityId] { return cached }
         guard let payloadJSON,
               let data = payloadJSON.data(using: .utf8),
-              let playlist = try? JSONDecoder().decode(Playlist.self, from: data)
+              let playlist = try? Self.decoder.decode(Playlist.self, from: data)
         else { return nil }
         Self.playlistCache[entityId] = playlist
         return playlist
@@ -131,6 +133,8 @@ enum RecentSearchesStore {
     private static let key = "drome.recentSearchItems"
     private static let legacyKey = "drome.recentSearches"
     private static let limit = 20
+    /// Shared decoder to avoid allocation per load() call.
+    private static let decoder = JSONDecoder()
 
     static func load() -> [RecentSearchItem] {
         // Drop legacy query-string history once.
@@ -138,7 +142,7 @@ enum RecentSearchesStore {
             UserDefaults.standard.removeObject(forKey: legacyKey)
         }
         guard let data = UserDefaults.standard.data(forKey: key),
-              let items = try? JSONDecoder().decode([RecentSearchItem].self, from: data)
+              let items = try? Self.decoder.decode([RecentSearchItem].self, from: data)
         else { return [] }
         return items
     }

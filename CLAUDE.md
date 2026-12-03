@@ -1,0 +1,211 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+Drome is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS (Drome), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+
+The iOS app uses SwiftUI with a modular architecture separating Core (business logic), UI (views), and Shared (utilities). The Go backend handles Spotify link resolution, music downloads, and device pairing.
+
+## Build System & Commands
+
+**iOS App** — Uses Xcode with multiple build targets.
+
+```bash
+# Build iOS app (Debug scheme)
+xcodebuild -scheme Drome -configuration Debug
+
+# Build for tvOS
+xcodebuild -scheme DromeTV -configuration Debug
+
+# Build for watchOS (Simulator)
+xcodebuild -scheme "Drome (Watch Sim)" -configuration Debug
+
+# List all available schemes
+xcodebuild -list -project ios/Drome.xcodeproj
+```
+
+**Running the iOS app:**
+
+```bash
+# Launch on simulator
+xcodebuild -scheme Drome -configuration Debug -destination generic/platform=iOS
+
+# Install on connected device (signing must be configured)
+xcodebuild -scheme Drome -configuration Debug -destination generic/platform=iOS install
+```
+
+**Go Backend** — Companion server for wishlist/downloads.
+
+```bash
+# Build Go server
+cd server && go build -o drome-server
+
+# Run tests in server
+cd server && go test ./... -v
+
+# Run specific test
+cd server && go test -run TestNamePattern -v
+
+# Docker compose for full stack
+docker compose up -d --build
+```
+
+## Testing
+
+**Unit Tests** — Compiled with `swiftc` (not XCTest framework).
+
+```bash
+# Library identity tests
+ios/scripts/run-library-identity-tests.sh
+
+# Playback resilience tests  
+ios/scripts/run-playback-resilience-tests.sh
+
+# New picks policy tests
+ios/scripts/run-new-picks-policy-tests.sh
+
+# Lyrics timing tests
+ios/scripts/test-lyrics-timing.sh
+```
+
+**UI Tests** — Use XCTest with the DecisionTree approach for complex user flows.
+
+```bash
+# Run UI tests
+xcodebuild -scheme Drome -configuration Debug test
+
+# Run specific UI test
+xcodebuild -scheme Drome -configuration Debug test -testNamePattern "OnboardingWalk"
+```
+
+**Go Tests** — Standard Go testing.
+
+```bash
+cd server && go test ./... -v
+```
+
+## Code Architecture
+
+### iOS App Structure
+
+```
+ios/Drome/
+├── App/                    # AppDelegate, DromeApp, AppEnvironment (DI container)
+├── Core/                   # Business logic layer
+│   ├── API/                # Network clients (SubsonicClient, WishlistClient, LRCLIBClient)
+│   ├── Auth/               # Authentication & LibraryIdentity
+│   ├── Database/           # GRDB-based local database (AppDatabase)
+│   ├── Models/             # Subsonic & Podcast data models
+│   ├── Player/             # PlayerEngine, AudioFX, PlaybackResilience, StreamCache
+│   ├── Services/           # Business logic (DownloadManager, ImageLoader, etc.)
+│   └── Connect/            # Multi-device pairing protocol
+├── Shared/                 # Shared utilities across app
+│   ├── LibraryIndex.swift  # Searchable index of library
+│   ├── PlaylistOrderStore  # User playlist ordering
+│   ├── ImageLoader.swift   # Image caching & async loading
+│   └── PlaybackPreferences # Playback state persistence
+└── UI/                     # Feature-organized UI layer
+    ├── Player/             # Now playing, mini player, full player
+    ├── Library/            # Albums, artists, playlists, search
+    ├── Home/               # Home rail, made-for-you mixes
+    ├── Search/             # Search with recent searches store
+    ├── Components/         # Reusable UI components
+    └── Settings/           # Configuration & onboarding
+```
+
+### Data Flow
+
+**Music Playback:**
+PlayerEngine (Core/Player) → AVFoundation audio session → StreamCache buffers URL streams from SubsonicClient → PlaybackResilience handles network failures and recovery.
+
+**Local Data:**
+AppDatabase (GRDB) stores:
+- User preferences (PlaybackPreferences, etc.)
+- Playlist ordering (PlaylistOrderStore)
+- Downloaded tracks metadata
+- Recent search history (RecentSearchesStore)
+
+**Remote Data:**
+SubsonicClient communicates with Navidrome using Subsonic protocol (u/t/s auth params).
+WishlistClient communicates with companion Go backend for wishlist/download operations.
+
+**Image Loading:**
+ImageLoader with StreamCache-backed HTTP caching for album art and covers.
+New CachedAsyncImage component wraps AsyncImage with disk cache support.
+
+### Architecture Patterns
+
+**Reactive State:** Most views use @StateObject, @EnvironmentObject, @ObservedRealmResults, or manual @State with onReceive.
+
+**Networking:** URLSession-based with custom ServerTrustDelegate for self-signed certificates.
+
+**Audio:** AVPlayer for playback with custom session management (AudioFocus) and effects (AudioFX).
+
+**Database:** GRDB with type-safe queries. Single AppDatabase instance per app lifetime.
+
+**Caching:** Three-tier approach:
+  1. In-memory StreamCache for recent HTTP requests
+  2. ImageCache (new) for image files
+  3. GRDB for structured data
+
+## Important Files & Their Purpose
+
+| File | Purpose |
+|------|---------|
+| `ios/Drome/Core/Player/PlayerEngine.swift` | Core audio playback state machine (~250KB) |
+| `ios/Drome/Core/Database/AppDatabase.swift` | GRDB database setup and queries |
+| `ios/Drome/Shared/ImageLoader.swift` | Async image loading with caching |
+| `ios/Drome/Core/API/SubsonicClient.swift` | Navidrome/Subsonic protocol implementation |
+| `ios/Drome/App/AppEnvironment.swift` | Dependency injection container |
+| `server/download.go` | Spotify → Mornye download orchestration |
+| `server/handlers.go` | HTTP endpoint handlers for wishes/downloads |
+
+## Development Notes
+
+**Local Testing:** Most Swift code can be tested standalone with `swiftc`. Complex Player or database logic benefits from unit tests in `ios/scripts/test-*.swift`.
+
+**UI Changes:** SwiftUI views are live-previewed. Test in simulator for real behavior (network calls, database state, audio playback).
+
+**Network Issues:** Subsonic protocol requires auth (u=user, t=token, s=salt). Self-signed certificates are accepted via ServerTrustDelegate.
+
+**Audio Background Modes:** App has entitlements for audio playback and CarPlay. PlayerEngine handles remote command center integration.
+
+**Multi-Target:** Code shared across iOS/tvOS/Watch must be platform-agnostic. Use conditional compilation (#if os(iOS)) sparingly.
+
+**Companion Backend:** Requires Docker environment for full testing (Navidrome + Mornye + Go server). See `docker-compose.yml` and `.env.example`.
+
+## File Conventions
+
+- Swift files use 4-space indentation
+- Class/struct names are PascalCase
+- Function/property names are camelCase
+- Computed properties and simple methods prefer multi-line expressions
+- Tests are stored in `ios/scripts/` and compiled with `swiftc -parse-as-library`
+
+## Common Tasks
+
+| Task | Command |
+|------|---------|
+| Add new Subsonic endpoint | Edit `Core/API/SubsonicClient.swift` → add method following enum-based routing pattern |
+| Add local setting | Add property to `Shared/PlaybackPreferences.swift` → persist via AppDatabase @AppStorage |
+| Add image caching | Use new `CachedAsyncImage` component in `Components/CachedAsyncImage.swift` |
+| Fix playback bug | Check `Core/Player/PlayerEngine.swift` state machine + `PlaybackResilience.swift` for recovery logic |
+| Add download feature | Extend `Core/Services/DownloadManager.swift` → communicate via WishlistClient |
+| Debug database issue | Check `Core/Database/AppDatabase.swift` for query and use GRDB's `.debugPrint()` |
+
+## Git Workflow
+
+- Recent work is on main; feature branches use `cursor/` prefix (e.g., `cursor/near-end-stall-advance-97c2`)
+- Commits are squashed into main via PRs
+- Each PR is reviewed before merge; no direct pushes to main
+
+## External Dependencies
+
+- **GRDB.swift** (local in `ios/Vendor/GRDB.swift`)
+- **Subsonic protocol** (implemented in Core/API)
+- **Navidrome** (music server, requires network)
+- **Mornye** (audio downloader, run via companion server)
+- **LyricSync** (LRCLIB API for synced lyrics)
+- **Spotify OAuth** (wishlist link resolution via oEmbed)

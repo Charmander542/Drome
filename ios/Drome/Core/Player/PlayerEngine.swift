@@ -223,12 +223,6 @@ final class PlayerEngine: ObservableObject {
     private var stallRecoveryTask: Task<Void, Never>?
     /// Escalation to rebuild — kept separate so soft seeks can't cancel it.
     private var stallRebuildTask: Task<Void, Never>?
-    /// Waits for seekable ranges before honoring a mid-track recovery seek.
-    private var deferredRecoverySeekTask: Task<Void, Never>?
-    /// Sticky resume target while a mid-track stall/format rebuild seeks.
-    /// Keeps health / time-observer from treating the post-rebuild AV 0:00 as
-    /// the real playhead (live report: Not Just On Christmas 119s → 0s).
-    private var pendingRecoveryResumeAt: TimeInterval?
     private var lastStallRecoveryAt: Date = .distantPast
     private var stallStartedAt: Date?
     /// Soft seeks attempted for the current stall episode.
@@ -254,6 +248,17 @@ final class PlayerEngine: ObservableObject {
     /// Lives outside the iOS-only stall block: tvOS reads it (always false)
     /// from lossless-upgrade checks that are compiled for every platform.
     private var stallForcedResilient = false
+    /// Waits for seekable ranges before honoring a mid-track recovery seek.
+    /// Outside the iOS-only stall block for the same reason: the shared
+    /// recovery-seek helpers below (commitRecoverySeek / recoveryElapsed /
+    /// isAwaitingRecoverySeek) compile on tvOS too. Always nil there.
+    private var deferredRecoverySeekTask: Task<Void, Never>?
+    /// Sticky resume target while a mid-track stall/format rebuild seeks.
+    /// Keeps health / time-observer from treating the post-rebuild AV 0:00 as
+    /// the real playhead (live report: Not Just On Christmas 119s → 0s).
+    /// Also read by the shared recovery helpers, so it lives here, not in
+    /// the iOS-only block. Always nil on tvOS.
+    private var pendingRecoveryResumeAt: TimeInterval?
     private let sharePlayBridge = SharePlayCoordinatorBridge()
     private let groupStateObserver = GroupStateObserver()
     private var sharePlaySession: GroupSession<DromeListenTogether>?

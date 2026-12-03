@@ -1201,7 +1201,7 @@ struct SearchView: View {
             // Row tap lives only on the leading chrome so trailing + / Play / Open
             // aren’t fighting a simultaneousGesture for the same hit.
             HStack(spacing: 12) {
-                AsyncImage(url: URL(string: hit.coverUrl)) { phase in
+                CachedAsyncImage(url: URL(string: hit.coverUrl)) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: .fill)

@@ -11,6 +11,7 @@ struct DownloadsView: View {
     @State private var isEditing = false
     @State private var downloadedSongs: [Song] = []
     @State private var active: [DownloadRecord] = []
+    @State private var showDeleteConfirmation = false
 
     private var playbackContext: PlaybackContext {
         PlaybackContext(label: isOfflineMode ? "Offline Library" : "Downloaded", kind: .mix)
@@ -44,8 +45,7 @@ struct DownloadsView: View {
 
                 if isEditing, canEdit {
                     Button(role: .destructive) {
-                        downloads.removeAll()
-                        isEditing = false
+                        showDeleteConfirmation = true
                     } label: {
                         Label("Delete All Downloads", systemImage: "trash")
                             .font(.subheadline.weight(.semibold))
@@ -149,6 +149,15 @@ struct DownloadsView: View {
         .onChange(of: downloads.records.count) { _, _ in refreshLists() }
         .onChange(of: downloadedSongs.isEmpty) { _, empty in
             if empty { isEditing = false }
+        }
+        .alert("Delete all downloads?", isPresented: $showDeleteConfirmation) {
+            Button("Delete", role: .destructive) {
+                downloads.removeAll()
+                isEditing = false
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("This action cannot be undone. All downloaded songs will be deleted.")
         }
         .accessibilityIdentifier("drome.downloads.screen")
     }
@@ -261,6 +270,9 @@ private struct ActiveDownloadRow: View {
     @ObservedObject var progress: DownloadProgressStore
     let onCancel: () -> Void
 
+    /// Cached decoder to avoid allocation during render.
+    private static let decoder = JSONDecoder()
+
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
@@ -279,11 +291,12 @@ private struct ActiveDownloadRow: View {
                     .foregroundStyle(DromeTheme.muted)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Cancel download")
         }
     }
 
     private var title: String {
-        (try? JSONDecoder().decode(Song.self, from: Data(record.songJSON.utf8)))?.title
+        (try? Self.decoder.decode(Song.self, from: Data(record.songJSON.utf8)))?.title
             ?? record.songId
     }
 }

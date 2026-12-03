@@ -26,26 +26,14 @@ struct WishlistView: View {
     var body: some View {
         Group {
             if session.wishlist == nil {
-                if dynamicTypeSize.isAccessibilitySize {
-                    ScrollableEmptyState {
-                        EmptyStateView(
-                            title: "Wishlist not configured",
-                            systemImage: "heart",
-                            message: "Set your companion server URL when signing in (or in Settings) to keep a shared “songs to go get” list.")
-                    }
-                } else {
-                    EmptyStateView(
-                        title: "Wishlist not configured",
-                        systemImage: "heart",
-                        message: "Set your companion server URL when signing in (or in Settings) to keep a shared “songs to go get” list.")
-                }
+                notConfiguredState
             } else if isLoading && entries.isEmpty {
                 LoadingStateView()
             } else {
                 list
             }
         }
-        .navigationTitle("Wishlist")
+        .navigationTitle(“Wishlist”)
         .task { await load() }
         .task(id: session.wishlist?.baseURL.absoluteString) {
             await pollDownloadStatus()
@@ -69,6 +57,23 @@ struct WishlistView: View {
         }
     }
 
+    @ViewBuilder
+    private var notConfiguredState: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            ScrollableEmptyState {
+                EmptyStateView(
+                    title: "Wishlist not configured",
+                    systemImage: "heart",
+                    message: "Set your companion server URL when signing in (or in Settings) to keep a shared \"songs to go get\" list.")
+            }
+        } else {
+            EmptyStateView(
+                title: "Wishlist not configured",
+                systemImage: "heart",
+                message: "Set your companion server URL when signing in (or in Settings) to keep a shared \"songs to go get\" list.")
+        }
+    }
+
     private var list: some View {
         List {
             Section {
@@ -81,12 +86,9 @@ struct WishlistView: View {
                     if isSearching {
                         ProgressView()
                     } else if !searchQuery.isEmpty {
-                        Button {
+                        ClearSearchButton {
                             searchQuery = ""
                             searchResults = []
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(DromeTheme.muted)
                         }
                     }
                 }
@@ -106,8 +108,8 @@ struct WishlistView: View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        TextField("Spotify link", text: $pasteURL, axis: .vertical)
-                            .lineLimit(2...5)
+                        TextField("Spotify link", text: $pasteURL)
+                            .lineLimit(1)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
@@ -418,7 +420,7 @@ struct WishlistView: View {
     @ViewBuilder
     private func searchRow(_ hit: SpotifySearchHit) -> some View {
         HStack(spacing: 12) {
-            AsyncImage(url: URL(string: hit.coverUrl)) { phase in
+            CachedAsyncImage(url: URL(string: hit.coverUrl)) { phase in
                 switch phase {
                 case .success(let image):
                     image.resizable().aspectRatio(contentMode: .fill)
@@ -475,7 +477,7 @@ struct WishlistView: View {
     @ViewBuilder
     private func entryRow(_ entry: WishlistEntry) -> some View {
         HStack(spacing: 12) {
-            AsyncImage(url: URL(string: entry.coverUrl)) { phase in
+            CachedAsyncImage(url: URL(string: entry.coverUrl)) { phase in
                 switch phase {
                 case .success(let image):
                     image.resizable().aspectRatio(contentMode: .fill)

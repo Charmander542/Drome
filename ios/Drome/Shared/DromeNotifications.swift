@@ -16,8 +16,11 @@ extension Notification.Name {
     static let dromeLibraryIndexUpdated = Notification.Name("drome.libraryIndexUpdated")
 }
 
+#if !os(tvOS)
 /// Album / artist destinations opened from the full player (or anywhere that
 /// should land on a tab stack with the mini player still visible).
+/// iOS only: `SongNavigation` is iPhone UI and isn't in the tvOS target,
+/// and every consumer of this bridge is iOS UI too.
 enum LibraryDestination: Equatable {
     case album(SongNavigation.AlbumRoute)
     case artist(SongNavigation.ArtistRoute)
@@ -37,6 +40,7 @@ enum LibraryRouteBridge {
         return pending
     }
 }
+#endif
 
 enum NowPlayingPresenter {
     static func open() {
