@@ -8,7 +8,6 @@ struct SongActionSheet: View {
     enum Deferred {
         case addToPlaylist
         case share
-        case handoff
         case album
         case artist(SongNavigation.ArtistRoute)
         case removeFromPlaylist
@@ -74,9 +73,6 @@ struct SongActionSheet: View {
             Section {
                 downloadRow
                 row("Share", "square.and.arrow.up") { close(.share) }
-                if canHandOff {
-                    row("Send to…", "paperplane") { close(.handoff) }
-                }
                 if !omitRotationToggle {
                     if rotation.contains(song.id) {
                         row("Remove from Out of Rotation", "lock.open") {
@@ -99,16 +95,13 @@ struct SongActionSheet: View {
         }
         .listStyle(.insetGrouped)
         .listSectionSpacing(12)
+        // The sheet is sized to fit every row, so a swipe shouldn't move it;
+        // it only scrolls if the rows really overflow (very large text).
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
         .preferredColorScheme(.dark)
-    }
-
-    private var canHandOff: Bool { Self.canHandOff(song, session: session) }
-
-    /// Hand-offs need the companion, and a 30s preview can't be played by id.
-    static func canHandOff(_ song: Song, session: AppSession?) -> Bool {
-        session?.wishlist != nil && !song.isPreview
     }
 
     /// Sheet height (points) that fits every row without scrolling. Counted
@@ -133,7 +126,6 @@ struct SongActionSheet: View {
         if nav > 0 { sections += 1 }
         rows += nav
         rows += 2 // Download, Share
-        if canHandOff(song, session: session) { rows += 1 }
         if !omitRotationToggle { rows += 1 }
         if canRemove { rows += 1 }
         sections += 1

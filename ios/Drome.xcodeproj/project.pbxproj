@@ -161,7 +161,6 @@
 				UI/Components/AlphabetScrubber.swift,
 				UI/Components/PageTint.swift,
 				UI/Components/RatingBadge.swift,
-				UI/Components/SendHandoffView.swift,
 				UI/Components/SharedViews.swift,
 				UI/Components/SongActionSheet.swift,
 				UI/Components/SongArtistLinks.swift,

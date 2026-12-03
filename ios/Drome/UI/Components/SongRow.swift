@@ -30,7 +30,6 @@ struct SongRow: View {
     @State private var showAddToPlaylist = false
     @State private var showReplaceQueueConfirm = false
     @State private var showActions = false
-    @State private var showHandoff = false
     @State private var afterActions: SongActionSheet.Deferred?
 
     @Environment(\.songNavigator) private var songNavigator
@@ -104,14 +103,16 @@ struct SongRow: View {
                     .dromeSession(session)
                 }
             }
+            // One fixed height: the sheet fits its rows and can't be dragged
+            // up to full screen (swipe down still closes it).
             .presentationDetents(
                 dynamicTypeSize.isAccessibilitySize
                     ? [.large]
                     : [.height(SongActionSheet.idealHeight(
                         for: song, session: session,
                         canRemove: onRemoveFromPlaylist != nil,
-                        omitRotationToggle: omitRotationToggle)), .large])
-            .presentationDragIndicator(.visible)
+                        omitRotationToggle: omitRotationToggle))])
+            .presentationDragIndicator(.hidden)
         }
         .sheet(isPresented: $showAddToPlaylist) {
             if let session {
@@ -125,17 +126,6 @@ struct SongRow: View {
                         }
                 }
                 .preferredColorScheme(.dark)
-            }
-        }
-        .sheet(isPresented: $showHandoff) {
-            if let session {
-                NavigationStack {
-                    SendHandoffView(song: song)
-                        .dromeSession(session)
-                }
-                .preferredColorScheme(.dark)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
             }
         }
         // Swipes stay available on lightweight Search/Library rows.
@@ -182,8 +172,6 @@ struct SongRow: View {
             showAddToPlaylist = true
         case .share:
             SongShare.present(song: song)
-        case .handoff:
-            showHandoff = true
         case .album:
             songNavigator?.viewAlbum(for: song)
         case .artist(let route):
