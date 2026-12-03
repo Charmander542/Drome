@@ -80,7 +80,13 @@ enum SongShare {
         let item = ShareItem(
             headline: headline, appURL: appURL, webURL: webURL,
             metadata: metadata, iMessage: iMessage)
-        let activity = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+        // "Drome" in the app row sends the song to someone on this server.
+        var dromeActivities: [UIActivity] = []
+        if let session = AppEnvironment.shared?.session, session.wishlist != nil, !song.isPreview {
+            dromeActivities.append(DromeHandoffActivity(song: song, session: session))
+        }
+        let activity = UIActivityViewController(
+            activityItems: [item], applicationActivities: dromeActivities)
         activity.excludedActivityTypes = [
             .assignToContact,
             .addToReadingList,
