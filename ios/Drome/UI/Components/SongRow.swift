@@ -13,6 +13,12 @@ struct SongRow: View {
     var playsOnTap: Bool = true
     /// Override the default single-track play (album/playlist context, search queue, etc).
     var onPlay: (() -> Void)? = nil
+    /// When set (playlist detail), swipe + context menu can remove this row.
+    var onRemoveFromPlaylist: (() -> Void)? = nil
+    /// Context-menu label for `onRemoveFromPlaylist` (Out of Rotation vs playlist).
+    var removeFromPlaylistTitle: String = "Remove from Playlist"
+    /// Hide Add/Remove Out of Rotation when the row is already on that playlist.
+    var omitRotationToggle: Bool = false
 
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var ratings: RatingsStore
@@ -67,7 +73,10 @@ struct SongRow: View {
             session: session
         ))
         // Swipes stay available on lightweight Search/Library rows.
-        .modifier(ConditionalSongSwipe(enabled: enablesSwipeActions, song: song))
+        .modifier(ConditionalSongSwipe(
+            enabled: enablesSwipeActions,
+            song: song,
+            onRemoveFromPlaylist: onRemoveFromPlaylist))
         .confirmReplaceUserQueue(
             isPresented: $showReplaceQueueConfirm,
             queueCount: player.userQueue.count,
@@ -115,6 +124,13 @@ struct SongRow: View {
             showAddToPlaylist = true
         } label: {
             Label("Add to Playlist", systemImage: "text.badge.plus")
+        }
+        if let onRemoveFromPlaylist {
+            Button(role: .destructive) {
+                onRemoveFromPlaylist()
+            } label: {
+                Label(removeFromPlaylistTitle, systemImage: "trash")
+            }
         }
         if SongNavigation.albumRoute(for: song) != nil {
             Button {
@@ -164,17 +180,19 @@ struct SongRow: View {
                 }
             }
         }
-        if rotation.contains(song.id) {
-            Button {
-                Task { await rotation.remove(song, manual: true) }
-            } label: {
-                Label("Remove from Out of Rotation", systemImage: "lock.open")
-            }
-        } else {
-            Button {
-                Task { await rotation.add(song, manual: true) }
-            } label: {
-                Label("Add to Out of Rotation", systemImage: "lock")
+        if !omitRotationToggle {
+            if rotation.contains(song.id) {
+                Button {
+                    Task { await rotation.remove(song, manual: true) }
+                } label: {
+                    Label("Remove from Out of Rotation", systemImage: "lock.open")
+                }
+            } else {
+                Button {
+                    Task { await rotation.add(song, manual: true) }
+                } label: {
+                    Label("Add to Out of Rotation", systemImage: "lock")
+                }
             }
         }
         if downloads.isDownloaded(song.id) {
@@ -301,10 +319,11 @@ private struct EquatableSongRowContent: View, Equatable {
 private struct ConditionalSongSwipe: ViewModifier {
     let enabled: Bool
     let song: Song
+    var onRemoveFromPlaylist: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
         if enabled {
-            content.songSwipeActions(for: song)
+            content.songSwipeActions(for: song, onRemoveFromPlaylist: onRemoveFromPlaylist)
         } else {
             content
         }
