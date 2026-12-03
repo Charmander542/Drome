@@ -195,7 +195,7 @@ struct MixCoverSpec {
         case .generic:
             template = .mix(
                 kicker: mix.id == "mfy.nonstop" ? "" : String(localized: "Mix"),
-                title: mix.title)
+                title: mix.coverTitle ?? mix.title)
         }
     }
 

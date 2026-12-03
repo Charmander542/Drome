@@ -8,6 +8,9 @@ struct DailyMix: Codable, Identifiable, Hashable {
     var colors: [String]
     var coverArtIds: [String]
     var songs: [Song]
+    /// Short headline for the cover art when `title` is a sentence. Optional so
+    /// shelves cached before it existed still decode.
+    var coverTitle: String? = nil
 
     /// Fingerprint of the pack contents — art / Home rail must refresh when this changes,
     /// even if the mix id and lead artists stay the same.

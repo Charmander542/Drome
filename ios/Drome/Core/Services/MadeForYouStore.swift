@@ -202,7 +202,8 @@ enum MadeForYouStore {
         var built: [DailyMix] = []
 
         func append(id: String, index: Int, title: String, subtitle: String,
-                    colors: [String], songs: [Song], minimum: Int = minSongs) -> Bool {
+                    colors: [String], songs: [Song], minimum: Int = minSongs,
+                    coverTitle: String? = nil) -> Bool {
             guard songs.count >= minimum, built.count < maxCards else { return false }
             let covers = coverIDs(from: songs, excluding: usedCovers)
             usedCovers.formUnion(covers)
@@ -213,7 +214,8 @@ enum MadeForYouStore {
                 subtitle: subtitle,
                 colors: colors,
                 coverArtIds: covers,
-                songs: songs))
+                songs: songs,
+                coverTitle: coverTitle))
             used.formUnion(songs.map(\.id))
             return true
         }
@@ -237,6 +239,7 @@ enum MadeForYouStore {
         if MadeForYouPreferences.dailyMixesEnabled {
             let clusters = await listeningClusters(session: session, seed: daySeed)
             var packIndex = 0
+            var takenDailyTitles = Set<String>()
             for (clusterIndex, cluster) in clusters.enumerated() {
                 guard packIndex < maxDailyMixes else { break }
                 let songs = await fillCluster(
@@ -247,13 +250,17 @@ enum MadeForYouStore {
                     served: served,
                     seed: daySeed &+ UInt64(clusterIndex) &+ 17)
                 let next = packIndex + 1
+                let name = dailyMixName(
+                    songs: songs, genreHint: cluster.genre, leads: cluster.artistNames,
+                    index: next, taken: &takenDailyTitles)
                 if append(
                     id: "daily-\(next)",
                     index: next,
-                    title: "Daily Mix \(next)",
+                    title: name.title,
                     subtitle: cluster.subtitle,
                     colors: mixPalettes[(next - 1) % mixPalettes.count],
-                    songs: songs)
+                    songs: songs,
+                    coverTitle: name.coverTitle)
                 {
                     packIndex = next
                 }
@@ -275,17 +282,26 @@ enum MadeForYouStore {
                     guard keptSongSets.insert(songSet).inserted else { continue }
                     packIndex += 1
                     let id = "daily-\(packIndex)"
+                    // Re-derive the name from the songs: shelves cached before
+                    // naming still say "Daily Mix N", and slots may renumber.
+                    let name = dailyMixName(
+                        songs: old.songs, genreHint: nil, leads: [],
+                        index: packIndex, taken: &takenDailyTitles)
                     if old.id == id, old.index == packIndex {
-                        built.append(old)
+                        var kept = old
+                        kept.title = name.title
+                        kept.coverTitle = name.coverTitle
+                        built.append(kept)
                     } else {
                         built.append(DailyMix(
                             id: id,
                             index: packIndex,
-                            title: "Daily Mix \(packIndex)",
+                            title: name.title,
                             subtitle: old.subtitle,
                             colors: mixPalettes[(packIndex - 1) % mixPalettes.count],
                             coverArtIds: old.coverArtIds,
-                            songs: old.songs))
+                            songs: old.songs,
+                            coverTitle: name.coverTitle))
                     }
                     used.formUnion(old.songs.map(\.id))
                 }
@@ -395,6 +411,29 @@ enum MadeForYouStore {
     }
 
     private static var maxCards: Int { 1 + maxDailyMixes + 1 }
+
+    /// Descriptive Daily Mix name, unique within the shelf; "Daily Mix N" when tags are too thin.
+    private static func dailyMixName(
+        songs: [Song],
+        genreHint: String?,
+        leads: [String],
+        index: Int,
+        taken: inout Set<String>
+    ) -> (title: String, coverTitle: String?) {
+        let tracks = songs.map {
+            DailyMixNamer.Track(
+                artist: $0.artist,
+                genre: $0.genre.map { GenreNormalizer.shared.normalize($0) ?? $0 },
+                year: $0.year)
+        }
+        let year = Calendar.current.component(.year, from: Date())
+        if let name = DailyMixNamer.name(
+            tracks: tracks, genreHint: genreHint, leadArtists: leads, currentYear: year),
+           taken.insert(name.title.lowercased()).inserted {
+            return (name.title, name.coverTitle)
+        }
+        return ("Daily Mix \(index)", nil)
+    }
 
     // MARK: - Daily Mix clusters
 
