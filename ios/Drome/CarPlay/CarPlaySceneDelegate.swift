@@ -1249,7 +1249,8 @@ final class CarPlaySceneDelegate: UIResponder,
                         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
                     coverArt: album.coverArt,
                     payloadJSON: (try? JSONEncoder().encode(album))
-                        .flatMap { String(data: $0, encoding: .utf8) }))
+                        .flatMap { String(data: $0, encoding: .utf8) },
+                    lastAccessedAt: Date()))
             }
         case "artist":
             if let artist = searchArtists[id] {
@@ -1260,7 +1261,8 @@ final class CarPlaySceneDelegate: UIResponder,
                     subtitle: artist.albumCount.map { "\($0) albums" } ?? "Artist",
                     coverArt: artist.coverArt,
                     payloadJSON: (try? JSONEncoder().encode(artist))
-                        .flatMap { String(data: $0, encoding: .utf8) }))
+                        .flatMap { String(data: $0, encoding: .utf8) },
+                    lastAccessedAt: Date()))
             }
         default:
             break

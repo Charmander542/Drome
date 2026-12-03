@@ -13,6 +13,8 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
     var coverArt: String?
     /// Encoded entity so we can reopen / replay without another network hop.
     var payloadJSON: String?
+    /// When this item was last accessed.
+    var lastAccessedAt: Date
 
     var id: String { "\(kind.rawValue):\(entityId)" }
 
@@ -26,7 +28,8 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
                 title: hit.title,
                 subtitle: hit.subtitle,
                 coverArt: hit.coverArt,
-                payloadJSON: encode(artist))
+                payloadJSON: encode(artist),
+                lastAccessedAt: Date())
         case .album:
             guard let album = hit.album else { return nil }
             return RecentSearchItem(
@@ -35,7 +38,8 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
                 title: hit.title,
                 subtitle: hit.subtitle,
                 coverArt: hit.coverArt,
-                payloadJSON: encode(album))
+                payloadJSON: encode(album),
+                lastAccessedAt: Date())
         case .song:
             guard let song = hit.song else { return nil }
             return RecentSearchItem(
@@ -44,7 +48,8 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
                 title: hit.title,
                 subtitle: hit.subtitle,
                 coverArt: hit.coverArt,
-                payloadJSON: encode(song))
+                payloadJSON: encode(song),
+                lastAccessedAt: Date())
         case .playlist:
             guard let playlist = hit.playlist else { return nil }
             return RecentSearchItem(
@@ -53,7 +58,8 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
                 title: hit.title,
                 subtitle: hit.subtitle,
                 coverArt: hit.coverArt,
-                payloadJSON: encode(playlist))
+                payloadJSON: encode(playlist),
+                lastAccessedAt: Date())
         }
     }
 
@@ -68,7 +74,8 @@ struct RecentSearchItem: Codable, Identifiable, Equatable {
             title: song.title,
             subtitle: subtitle,
             coverArt: song.coverArt ?? song.albumId,
-            payloadJSON: encode(song))
+            payloadJSON: encode(song),
+            lastAccessedAt: Date())
     }
 
     /// Cached so List rows don’t JSON-decode on every body pass while scrolling.
@@ -149,7 +156,9 @@ enum RecentSearchesStore {
 
     static func remember(_ item: RecentSearchItem) {
         var items = load().filter { $0.id != item.id }
-        items.insert(item, at: 0)
+        var updatedItem = item
+        updatedItem.lastAccessedAt = Date()
+        items.insert(updatedItem, at: 0)
         if items.count > limit { items = Array(items.prefix(limit)) }
         save(items)
     }

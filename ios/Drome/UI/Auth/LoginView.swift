@@ -402,7 +402,8 @@ struct LoginView: View {
         contentType: UITextContentType?,
         submitLabel: SubmitLabel
     ) -> some View {
-        HStack(spacing: 12) {
+        let isValid = isFieldValid(field)
+        return HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.white.opacity(0.5))
@@ -419,12 +420,30 @@ struct LoginView: View {
                 .focused($focusedField, equals: field)
                 .accessibilityLabel(placeholder)
                 .onSubmit { advanceFocus(from: field) }
+            if !text.wrappedValue.isEmpty && isValid {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.green.opacity(0.8))
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .background(.white.opacity(0.1))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .id(field)
+    }
+
+    private func isFieldValid(_ field: Field) -> Bool {
+        switch field {
+        case .server:
+            return normalizedURL(serverURL) != nil
+        case .user:
+            return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .password:
+            return !password.isEmpty
+        case .wishlist:
+            return wishlistURL.isEmpty || normalizedURL(wishlistURL) != nil
+        }
     }
 
     private func iconSecureField(placeholder: String, text: Binding<String>) -> some View {

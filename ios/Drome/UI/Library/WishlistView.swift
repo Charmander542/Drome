@@ -33,7 +33,7 @@ struct WishlistView: View {
                 list
             }
         }
-        .navigationTitle(“Wishlist”)
+        .navigationTitle("Wishlist")
         .task { await load() }
         .task(id: session.wishlist?.baseURL.absoluteString) {
             await pollDownloadStatus()
@@ -97,7 +97,29 @@ struct WishlistView: View {
                 Text("Search tracks, albums, or artists — or add a Spotify link below.")
             }
 
-            if !searchResults.isEmpty {
+            if isSearching && searchResults.isEmpty && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section("Searching…") {
+                    ForEach(0..<3, id: \.self) { _ in
+                        HStack(spacing: 12) {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(DromeTheme.muted.opacity(0.2))
+                                .frame(width: 44, height: 44)
+                            VStack(alignment: .leading, spacing: 6) {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(DromeTheme.muted.opacity(0.2))
+                                    .frame(height: 10)
+                                    .frame(maxWidth: 120)
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(DromeTheme.muted.opacity(0.15))
+                                    .frame(height: 8)
+                                    .frame(maxWidth: 100)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 8)
+                    }
+                }
+            } else if !searchResults.isEmpty {
                 Section("Results") {
                     ForEach(searchResults) { hit in
                         searchRow(hit)
