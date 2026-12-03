@@ -120,6 +120,10 @@ final class SubsonicClient {
         components.path = path + "/rest/" + endpoint
         let auth = stableMediaAuth ? mediaAuthQueryItems() : authQueryItems()
         components.queryItems = auth + parameters
+        // URLComponents leaves "+" alone, but servers read it as a space —
+        // "You + Sam" or a search for "C++" would arrive mangled.
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         return components.url
     }
 
