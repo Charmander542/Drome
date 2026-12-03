@@ -23,6 +23,8 @@ struct HomeView: View {
     @State private var error: String?
     @State private var showSettings = false
     @State private var scrollToTopToken = 0
+    @StateObject private var handoffs = HandoffInbox()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var hasCompanion: Bool { session.wishlist != nil }
     private var onPublicDemo: Bool { session.account.isPublicDemo }
@@ -48,7 +50,10 @@ struct HomeView: View {
                         title: "Made for you",
                         isLoading: mixesLoading,
                         loadError: mixesError,
-                        onRetry: { Task { await loadMixes(force: true) } }
+                        onRetry: { Task { await loadMixes(force: true) } },
+                        inbox: handoffs,
+                        inboxCard: handoffs.card,
+                        inboxUnseen: handoffs.unseen
                     )
 
                     if !recentEntries.isEmpty {
@@ -121,6 +126,11 @@ struct HomeView: View {
         }
         .task(id: session.id) { await loadAll(force: false) }
         .refreshable { await loadAll(force: true) }
+        .onChange(of: scenePhase) { _, phase in
+            // Pick up songs sent while the app was in the background.
+            guard phase == .active else { return }
+            Task { await handoffs.refresh(session.wishlist, sessionKey: session.account.userKey) }
+        }
         .onChange(of: tabPopToRootTrigger) { _, trigger in
             guard trigger > 0 else { return }
             dismissHomeSheets()
@@ -211,8 +221,10 @@ struct HomeView: View {
         // skip network within TTL unless pull-to-refresh.
         async let home: Void = loadHome(force: force)
         async let mixes: Void = loadMixes(force: force)
+        async let inbox: Void = handoffs.refresh(session.wishlist, sessionKey: session.account.userKey)
         await home
         await mixes
+        await inbox
     }
 
     private func loadHome(force: Bool) async {

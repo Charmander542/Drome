@@ -196,6 +196,35 @@ struct WishlistPlaylistProgress: Codable, Hashable, Identifiable {
 
 /// Client for the Drome companion server. Authentication reuses the same
 /// Subsonic token credentials; the companion verifies them against Navidrome.
+/// Someone else on this Navidrome server who uses Drome (companion `/people`).
+struct CompanionPerson: Codable, Identifiable, Hashable {
+    var username: String
+    var displayName: String
+    var id: String { username }
+}
+
+/// A song another person sent to this user's inbox.
+struct Handoff: Codable, Identifiable, Hashable {
+    var id: Int64
+    var from: String
+    var fromName: String
+    var note: String
+    var song: Song
+    var createdAt: String
+    var seen: Bool
+
+    var createdDate: Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: createdAt)
+    }
+}
+
+struct HandoffInboxPage: Codable, Hashable {
+    var handoffs: [Handoff]
+    var unseen: Int
+}
+
 struct DromeWishlistClient {
     enum WishlistError: LocalizedError {
         case notConfigured
@@ -407,6 +436,35 @@ struct DromeWishlistClient {
             method: "GET",
             timeout: 30)
         return response.picks
+    }
+
+    // MARK: - Hand-offs
+
+    /// Everyone else on this server who has used Drome with the companion.
+    func people() async throws -> [CompanionPerson] {
+        struct Response: Decodable { var people: [CompanionPerson] }
+        return try await send(Response.self, path: "/people", method: "GET").people
+    }
+
+    /// Send `song` (with an optional note) to `username`'s Home inbox.
+    func sendHandoff(song: Song, to username: String, note: String) async throws {
+        struct Body: Encodable { var to: String; var note: String; var song: Song }
+        _ = try await sendRaw(
+            path: "/handoffs", method: "POST",
+            body: Body(to: username, note: note, song: song))
+    }
+
+    func handoffInbox() async throws -> HandoffInboxPage {
+        try await send(HandoffInboxPage.self, path: "/handoffs/inbox", method: "GET")
+    }
+
+    func markHandoffsSeen(ids: [Int64]) async throws {
+        struct Body: Encodable { var ids: [Int64] }
+        _ = try await sendRaw(path: "/handoffs/seen", method: "POST", body: Body(ids: ids))
+    }
+
+    func dismissHandoff(id: Int64) async throws {
+        _ = try await sendRaw(path: "/handoffs/\(id)", method: "DELETE")
     }
 
     /// Track-focused search used by missing-track recommend UIs.

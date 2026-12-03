@@ -30,6 +30,7 @@ struct SongRow: View {
     @State private var showAddToPlaylist = false
     @State private var showReplaceQueueConfirm = false
     @State private var showActions = false
+    @State private var showHandoff = false
     @State private var afterActions: SongActionSheet.Deferred?
 
     @Environment(\.songNavigator) private var songNavigator
@@ -106,8 +107,9 @@ struct SongRow: View {
             .presentationDetents(
                 dynamicTypeSize.isAccessibilitySize
                     ? [.large]
-                    // Tall enough that every action shows without scrolling on a 6.3" phone.
-                    : [.fraction(onRemoveFromPlaylist == nil ? 0.75 : 0.82), .large])
+                    : [.fraction(SongActionSheet.detentFraction(
+                        canRemove: onRemoveFromPlaylist != nil,
+                        canHandOff: SongActionSheet.canHandOff(song, session: session))), .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAddToPlaylist) {
@@ -122,6 +124,17 @@ struct SongRow: View {
                         }
                 }
                 .preferredColorScheme(.dark)
+            }
+        }
+        .sheet(isPresented: $showHandoff) {
+            if let session {
+                NavigationStack {
+                    SendHandoffView(song: song)
+                        .dromeSession(session)
+                }
+                .preferredColorScheme(.dark)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
         }
         // Swipes stay available on lightweight Search/Library rows.
@@ -168,6 +181,8 @@ struct SongRow: View {
             showAddToPlaylist = true
         case .share:
             SongShare.present(song: song)
+        case .handoff:
+            showHandoff = true
         case .album:
             songNavigator?.viewAlbum(for: song)
         case .artist(let route):

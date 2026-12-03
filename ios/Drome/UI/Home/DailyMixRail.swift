@@ -6,6 +6,11 @@ struct DailyMixRail: View {
     var isLoading: Bool = false
     var loadError: String? = nil
     var onRetry: (() -> Void)? = nil
+    /// "Sent to You" hand-offs card, shown first when the inbox has songs.
+    /// Card + count are passed as values so the rail redraws when they change.
+    var inbox: HandoffInbox? = nil
+    var inboxCard: DailyMix? = nil
+    var inboxUnseen: Int = 0
 
     /// Aura Home cover size — ~2.5 cards across a phone width.
     private let coverSize: CGFloat = 150
@@ -18,6 +23,27 @@ struct DailyMixRail: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
+                    if let inbox, let card = inboxCard {
+                        NavigationLink {
+                            HandoffInboxView(inbox: inbox)
+                        } label: {
+                            DailyMixCard(mix: card, coverSize: coverSize)
+                                .overlay(alignment: .topTrailing) {
+                                    if inboxUnseen > 0 {
+                                        Text("\(inboxUnseen)")
+                                            .font(.caption.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 7)
+                                            .frame(minWidth: 22, minHeight: 22)
+                                            .background(DromeTheme.accent, in: Capsule())
+                                            .padding(6)
+                                            .accessibilityLabel("\(inboxUnseen) new")
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: coverSize, alignment: .topLeading)
+                    }
                     if mixes.isEmpty && isLoading {
                         ForEach(0..<4, id: \.self) { _ in
                             DailyMixPlaceholder(width: coverSize)

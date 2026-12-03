@@ -119,6 +119,7 @@ struct MixCoverSpec {
         case timeOfDay
         case mood
         case discovery
+        case handoffs
         case retrospective
         case generic
     }
@@ -184,6 +185,8 @@ struct MixCoverSpec {
             template = .mix(kicker: String(localized: "Mix"), title: Self.mood(key))
         case .discovery:
             template = .mix(kicker: String(localized: "For You"), title: String(localized: "New Picks"))
+        case .handoffs:
+            template = .mix(kicker: String(localized: "Inbox"), title: String(localized: "Sent to You"))
         case .retrospective:
             template = .year(period: key.isEmpty ? mix.title : key)
         case .generic:
@@ -222,6 +225,7 @@ struct MixCoverSpec {
         let id = mix.id
         if id.hasPrefix("mfy.daypart.") { return .timeOfDay }
         if id == "mfy.newpicks" || id == "mfy.discovery" { return .discovery }
+        if id == HandoffInbox.cardId { return .handoffs }
         if id.hasPrefix("mfy.vibe.") { return .mood }
         if id.hasPrefix("mfy.genre.") { return .genre }
         if id.hasPrefix("mfy.wrapped.") || id.hasPrefix("mfy.year.") { return .retrospective }
