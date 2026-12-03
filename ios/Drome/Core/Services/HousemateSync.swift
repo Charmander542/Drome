@@ -106,6 +106,8 @@ final class HousemateSync {
 @MainActor
 final class HousematesShelf: ObservableObject {
     @Published private(set) var housemates: [Housemate] = []
+    /// One daily "You + Sam" mixtape per housemate who's played enough this week.
+    @Published private(set) var mixtapes: [Mixtape] = []
 
     private var loadedFor: String?
 
@@ -113,18 +115,22 @@ final class HousematesShelf: ObservableObject {
         let key = session.account.userKey
         guard let client = session.wishlist else {
             housemates = []
+            mixtapes = []
             loadedFor = nil
             return
         }
         if loadedFor != key {
             housemates = Self.cached(key)
+            mixtapes = Self.cachedMixtapes(key)
             loadedFor = key
         }
         guard let page = try? await client.housemates() else { return }
         HousemateSync.shared.setLocalSharing(page.sharing, session)
         await HousemateSync.shared.flush(session)
         housemates = page.sharing ? page.housemates.filter { !$0.plays.isEmpty } : []
+        mixtapes = page.sharing ? (page.mixtapes ?? []).filter { !$0.songs.isEmpty } : []
         Self.store(housemates, key)
+        Self.storeMixtapes(mixtapes, key)
     }
 
     private static func cacheKey(_ userKey: String) -> String { "drome.housemates.shelf.\(userKey)" }
@@ -136,5 +142,55 @@ final class HousematesShelf: ObservableObject {
 
     private static func store(_ value: [Housemate], _ userKey: String) {
         UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: cacheKey(userKey))
+    }
+
+    private static func mixtapeKey(_ userKey: String) -> String { "drome.housemates.mixtapes.\(userKey)" }
+
+    private static func cachedMixtapes(_ userKey: String) -> [Mixtape] {
+        guard let data = UserDefaults.standard.data(forKey: mixtapeKey(userKey)) else { return [] }
+        return (try? JSONDecoder().decode([Mixtape].self, from: data)) ?? []
+    }
+
+    private static func storeMixtapes(_ value: [Mixtape], _ userKey: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: mixtapeKey(userKey))
+    }
+}
+
+extension Mixtape {
+    static let cardPrefix = "mfy.mixtape."
+
+    var title: String { "You + \(displayName)" }
+
+    var card: DailyMix {
+        let subtitle: String
+        switch inCommon {
+        case 0: subtitle = "Your plays and \(displayName)'s, mixed"
+        case 1: subtitle = "1 song you've both played, and more"
+        default: subtitle = "\(inCommon) songs you've both played, and more"
+        }
+        var covers: [String] = []
+        for song in songs {
+            if let c = song.coverArt, !covers.contains(c) { covers.append(c) }
+            if covers.count == 4 { break }
+        }
+        return DailyMix(
+            id: Self.cardPrefix + username,
+            index: 0,
+            title: title,
+            subtitle: subtitle,
+            colors: [],
+            coverArtIds: covers,
+            songs: songs)
+    }
+
+    /// Playlist name for "Save as Playlist" — dated by the tape's day, so each
+    /// day's tape is its own playlist and saving twice updates it.
+    var playlistName: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        let date = f.date(from: day) ?? Date()
+        return "\(title) · \(date.formatted(.dateTime.month(.abbreviated).day()))"
     }
 }

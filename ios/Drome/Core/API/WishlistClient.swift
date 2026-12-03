@@ -239,9 +239,33 @@ struct Housemate: Codable, Identifiable, Hashable {
     var id: String { username }
 }
 
+/// A daily blend of this person's and one housemate's shared plays.
+/// Both people get the same tape for the same day.
+struct Mixtape: Codable, Identifiable, Hashable {
+    var username: String
+    var displayName: String
+    var day: String
+    var inCommon: Int
+    var songs: [Song]
+    var id: String { username }
+}
+
+extension Mixtape {
+    static func today(_ now: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: now)
+    }
+}
+
 struct HousematesPage: Codable, Hashable {
     var sharing: Bool
     var housemates: [Housemate]
+    /// Optional so an older companion (no mixtapes yet) still decodes.
+    var mixtapes: [Mixtape]?
 }
 
 struct HousemateSettings: Codable, Hashable {
@@ -498,8 +522,11 @@ struct DromeWishlistClient {
 
     // MARK: - Housemates
 
-    func housemates() async throws -> HousematesPage {
-        try await send(HousematesPage.self, path: "/housemates", method: "GET")
+    /// `day` is today's local date, so the daily mixtape turns over at local midnight.
+    func housemates(day: String = Mixtape.today()) async throws -> HousematesPage {
+        try await send(
+            HousematesPage.self, path: "/housemates", method: "GET",
+            extraQuery: [URLQueryItem(name: "day", value: day)])
     }
 
     func housemateSettings() async throws -> HousemateSettings {

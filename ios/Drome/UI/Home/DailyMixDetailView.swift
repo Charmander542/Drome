@@ -5,6 +5,9 @@ import SwiftUI
 struct DailyMixDetailView: View {
     var mix: DailyMix?
     var title: String?
+    /// When set, the page offers "Save as Playlist" under this name
+    /// (replacing a playlist that already has it). Used by mixtapes.
+    var savesAs: String? = nil
 
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var player: PlayerEngine
@@ -19,6 +22,9 @@ struct DailyMixDetailView: View {
     /// Preview rows that resolved to a real library track after wishlist add —
     /// trailing chrome shows Play instead of a check.
     @State private var wishlistPlayable: [String: Song] = [:]
+    @State private var isSavingPlaylist = false
+    @State private var savedPlaylist = false
+    @State private var saveError: String?
 
     private var display: DailyMix? { resolved ?? mix }
     private var isNonstop: Bool { display?.id == "mfy.nonstop" }
@@ -77,6 +83,12 @@ struct DailyMixDetailView: View {
                     Text(mix.subtitle)
                         .font(.caption)
                         .foregroundStyle(DromeTheme.muted)
+                        .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
+                }
+
+                if let savesAs, !allSongs.isEmpty {
+                    saveRow(mix, name: savesAs)
                         .listRowBackground(Color.clear)
                         .dromeHideListSeparators()
                 }
@@ -160,6 +172,61 @@ struct DailyMixDetailView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
+    }
+
+    private func saveRow(_ mix: DailyMix, name: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                Task { await saveAsPlaylist(mix, name: name) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSavingPlaylist {
+                        ProgressView()
+                    } else {
+                        Image(systemName: savedPlaylist ? "checkmark" : "text.badge.plus")
+                    }
+                    Text(savedPlaylist ? "Saved to Playlists" : "Save as Playlist")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(savedPlaylist ? DromeTheme.muted : DromeTheme.accent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(isSavingPlaylist || savedPlaylist)
+            .accessibilityIdentifier("drome.dailymix.save")
+            .accessibilityHint(savedPlaylist ? "" : "Saves as “\(name)”")
+
+            if let saveError {
+                Text(saveError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if savedPlaylist {
+                Text("“\(name)”")
+                    .font(.caption)
+                    .foregroundStyle(DromeTheme.muted)
+            }
+        }
+    }
+
+    private func saveAsPlaylist(_ mix: DailyMix, name: String) async {
+        guard !isSavingPlaylist else { return }
+        isSavingPlaylist = true
+        saveError = nil
+        defer { isSavingPlaylist = false }
+        let ids = mix.songs.filter { !$0.isPreview }.map(\.id)
+        guard !ids.isEmpty else { return }
+        do {
+            // Same day's tape saved again updates that playlist instead of duplicating it.
+            if let match = try await session.client.playlists().first(where: { $0.name == name }) {
+                try await session.client.replacePlaylist(id: match.id, name: name, songIds: ids)
+            } else {
+                _ = try await session.client.createPlaylist(name: name, songIds: ids)
+            }
+            savedPlaylist = true
+        } catch {
+            saveError = error.localizedDescription
+        }
     }
 
     @ViewBuilder

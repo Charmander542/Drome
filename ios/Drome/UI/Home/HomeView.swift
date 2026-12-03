@@ -54,7 +54,8 @@ struct HomeView: View {
                         onRetry: { Task { await loadMixes(force: true) } },
                         inbox: handoffs,
                         inboxCard: handoffs.card,
-                        inboxUnseen: handoffs.unseen
+                        inboxUnseen: handoffs.unseen,
+                        mixtapes: housemates.mixtapes
                     )
 
                     if !recentEntries.isEmpty {

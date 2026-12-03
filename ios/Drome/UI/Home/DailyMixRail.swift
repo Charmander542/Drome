@@ -11,6 +11,8 @@ struct DailyMixRail: View {
     var inbox: HandoffInbox? = nil
     var inboxCard: DailyMix? = nil
     var inboxUnseen: Int = 0
+    /// "You + Sam" daily mixtapes, after the inbox and before the regular mixes.
+    var mixtapes: [Mixtape] = []
 
     /// Aura Home cover size — ~2.5 cards across a phone width.
     private let coverSize: CGFloat = 150
@@ -40,6 +42,15 @@ struct DailyMixRail: View {
                                             .accessibilityLabel("\(inboxUnseen) new")
                                     }
                                 }
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: coverSize, alignment: .topLeading)
+                    }
+                    ForEach(mixtapes) { tape in
+                        NavigationLink {
+                            DailyMixDetailView(mix: tape.card, savesAs: tape.playlistName)
+                        } label: {
+                            DailyMixCard(mix: tape.card, coverSize: coverSize)
                         }
                         .buttonStyle(.plain)
                         .frame(width: coverSize, alignment: .topLeading)

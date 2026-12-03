@@ -25,7 +25,7 @@ struct HousemateSettingsView: View {
                 .tint(DromeTheme.accent)
                 .disabled(isLoading || isSaving)
             } footer: {
-                Text("Your last 50 plays from the past week show on Home for other people on this server who share too. You only see theirs while you share yours. Turning this off deletes what you've shared.")
+                Text("Your last 50 plays from the past week show on Home for other people on this server who share too, and each of you gets a daily mixtape made from both your plays. You only see theirs while you share yours. Turning this off deletes what you've shared.")
             }
             .listRowBackground(DromeTheme.elevated)
 
