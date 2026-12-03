@@ -501,6 +501,15 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Forget that songs were downloaded as part of `playlistId` (files untouched).
+    func deleteDownloadPlaylistMemberships(serverKey: String, playlistId: String) throws {
+        try pool.write { db in
+            try db.execute(sql: """
+                DELETE FROM download_playlists WHERE server_key = ? AND playlist_id = ?
+                """, arguments: [serverKey, playlistId])
+        }
+    }
+
     func downloadPlaylistMemberships(serverKey: String) throws -> [DownloadPlaylistMembership] {
         try pool.read { db in
             let rows = try Row.fetchAll(db, sql: """

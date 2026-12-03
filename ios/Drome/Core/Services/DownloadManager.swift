@@ -343,6 +343,54 @@ final class DownloadManager: ObservableObject {
         try? database.upsertDownloadPlaylistMembership(membership)
     }
 
+    enum PlaylistDownloadState {
+        /// Nothing from this playlist is offline or in flight.
+        case none
+        /// Some of its songs are still downloading.
+        case downloading
+        /// Some or all of its songs are offline and nothing is in flight.
+        case downloaded
+    }
+
+    /// Where a downloaded playlist stands, from the songs downloaded as part of it.
+    func playlistDownloadState(playlistId: String) -> PlaylistDownloadState {
+        let mine = Set(playlistMemberships.lazy.filter { $0.playlistId == playlistId }.map(\.songId))
+        guard !mine.isEmpty else { return .none }
+        if records.contains(where: { mine.contains($0.songId) && $0.state != "done" && $0.state != "failed" }) {
+            return .downloading
+        }
+        return mine.contains(where: downloadedIDs.contains) ? .downloaded : .none
+    }
+
+    /// Stop the songs of a playlist download that haven't finished. Finished ones stay.
+    func cancelPlaylistDownload(playlistId: String) {
+        cancel(songIds: playlistMemberships.filter { $0.playlistId == playlistId }.map(\.songId))
+    }
+
+    /// Remove a playlist's download. A song's file is deleted only when no other
+    /// downloaded playlist also has it; shared songs stay and just lose this
+    /// playlist. Anything still in flight for the playlist is cancelled.
+    func removePlaylistDownload(playlistId: String) {
+        let mine = Set(playlistMemberships.filter { $0.playlistId == playlistId }.map(\.songId))
+        let keptByOthers = Set(playlistMemberships.filter { $0.playlistId != playlistId }.map(\.songId))
+        try? database.deleteDownloadPlaylistMemberships(serverKey: serverKey, playlistId: playlistId)
+        for id in mine where !keptByOthers.contains(id) {
+            if downloadedIDs.contains(id) {
+                if let url = localURL(songId: id) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                try? FileManager.default.removeItem(at: lyricsURL(for: id))
+            } else {
+                cancelledBeforeEnqueue.insert(id)
+                tasksBySongID[id]?.cancel()
+                tasksBySongID[id] = nil
+                liveProgress.remove(id)
+            }
+            try? database.deleteDownload(serverKey: serverKey, songId: id)
+        }
+        reload()
+    }
+
     /// Song ids cancelled with `cancel(songIds:)` — skipped by an enqueue
     /// that's still working through a big list.
     private var cancelledBeforeEnqueue: Set<String> = []

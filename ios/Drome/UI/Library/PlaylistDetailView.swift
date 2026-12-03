@@ -57,6 +57,76 @@ struct PlaylistDetailView: View {
         return playlist.name == RotationManager.playlistName
     }
 
+    /// The "…" sheet — its own property so the body type-checks in time.
+    private var moreSheet: some View {
+        PlaylistMoreSheet(
+            playlistName: playlist?.name ?? placeholder?.name ?? "Playlist",
+            isSystem: isSystem,
+            isEditing: isEditing,
+            isPublic: playlist?.isPublic ?? false,
+            songCount: playlist?.songs.count ?? 0,
+            isPresented: $showMoreSheet,
+            onAddSongs: { showAddSongs = true },
+            onRename: {
+                renameText = playlist?.name ?? ""
+                showRename = true
+            },
+            coverPickerItem: $coverPickerItem,
+            onToggleEdit: {
+                isEditing.toggle()
+                if isEditing, let playlist {
+                    visibleSongCount = max(visibleSongCount, playlist.songs.count)
+                }
+            },
+            onShare: {
+                guard let playlist else { return }
+                PlaylistShare.present(playlist: playlist.asPlaylist, songs: playlist.songs)
+            },
+            onTogglePublic: { Task { await togglePublic() } },
+            onPlayNext: {
+                guard let songs = playlist?.songs, !songs.isEmpty else { return }
+                player.playNext(songs)
+                flash(songs.count == 1 ? "Playing next" : "Playing \(songs.count) next")
+            },
+            onAddToQueue: {
+                guard let songs = playlist?.songs, !songs.isEmpty else { return }
+                player.addToQueue(songs)
+                flash(songs.count == 1 ? "Added to queue" : "Added \(songs.count) to queue")
+            },
+            onDownload: {
+                guard let playlist else { return }
+                let songs = playlist.songs
+                guard !songs.isEmpty else { return }
+                downloads.download(
+                    songs,
+                    playlistId: playlist.id,
+                    playlistName: playlist.name)
+                flash("Downloading…")
+            },
+            downloadState: downloads.playlistDownloadState(playlistId: playlistID),
+            isFullyDownloaded: isFullyDownloaded,
+            onCancelDownload: {
+                downloads.cancelPlaylistDownload(playlistId: playlistID)
+                flash("Download cancelled")
+            },
+            onRemoveDownload: {
+                downloads.removePlaylistDownload(playlistId: playlistID)
+                flash("Download removed")
+            },
+            onBulkOutOfRotation: { showBulkOORConfirm = true },
+            onRemoveDuplicates: { showDuplicatesConfirm = true },
+            duplicateCount: duplicateIndexes.count,
+            onHide: {
+                hidePlaylistLocally()
+            },
+            onDelete: { showDeleteConfirm = true },
+            canServerDelete: !removesViaHide
+        )
+        .dromeSession(session)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
     private var isFullyDownloaded: Bool {
         guard let playlist, !playlist.songs.isEmpty else { return false }
         return downloads.isPlaylistFullyDownloaded(songIds: playlist.songs.map(\.id))
@@ -117,64 +187,7 @@ struct PlaylistDetailView: View {
                 .dromeSession(session)
             }
         }
-        .sheet(isPresented: $showMoreSheet) {
-            PlaylistMoreSheet(
-                playlistName: playlist?.name ?? placeholder?.name ?? "Playlist",
-                isSystem: isSystem,
-                isEditing: isEditing,
-                isPublic: playlist?.isPublic ?? false,
-                songCount: playlist?.songs.count ?? 0,
-                isPresented: $showMoreSheet,
-                onAddSongs: { showAddSongs = true },
-                onRename: {
-                    renameText = playlist?.name ?? ""
-                    showRename = true
-                },
-                coverPickerItem: $coverPickerItem,
-                onToggleEdit: {
-                    isEditing.toggle()
-                    if isEditing, let playlist {
-                        visibleSongCount = max(visibleSongCount, playlist.songs.count)
-                    }
-                },
-                onShare: {
-                    guard let playlist else { return }
-                    PlaylistShare.present(playlist: playlist.asPlaylist, songs: playlist.songs)
-                },
-                onTogglePublic: { Task { await togglePublic() } },
-                onPlayNext: {
-                    guard let songs = playlist?.songs, !songs.isEmpty else { return }
-                    player.playNext(songs)
-                    flash(songs.count == 1 ? "Playing next" : "Playing \(songs.count) next")
-                },
-                onAddToQueue: {
-                    guard let songs = playlist?.songs, !songs.isEmpty else { return }
-                    player.addToQueue(songs)
-                    flash(songs.count == 1 ? "Added to queue" : "Added \(songs.count) to queue")
-                },
-                onDownload: {
-                    guard let playlist else { return }
-                    let songs = playlist.songs
-                    guard !songs.isEmpty else { return }
-                    downloads.download(
-                        songs,
-                        playlistId: playlist.id,
-                        playlistName: playlist.name)
-                    flash("Downloading…")
-                },
-                onBulkOutOfRotation: { showBulkOORConfirm = true },
-                onRemoveDuplicates: { showDuplicatesConfirm = true },
-                duplicateCount: duplicateIndexes.count,
-                onHide: {
-                    hidePlaylistLocally()
-                },
-                onDelete: { showDeleteConfirm = true },
-                canServerDelete: !removesViaHide
-            )
-            .dromeSession(session)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
+        .sheet(isPresented: $showMoreSheet) { moreSheet }
         .onChange(of: coverPickerItem) { _, item in
             guard let item else { return }
             Task { await uploadCover(from: item) }
@@ -1266,6 +1279,12 @@ struct PlaylistMoreSheet: View {
     var onPlayNext: () -> Void
     var onAddToQueue: () -> Void
     var onDownload: () -> Void
+    /// Swaps Download for Cancel / Remove once the playlist is downloading or offline.
+    var downloadState: DownloadManager.PlaylistDownloadState = .none
+    /// False when songs were added after the download — offers the rest.
+    var isFullyDownloaded: Bool = true
+    var onCancelDownload: () -> Void = {}
+    var onRemoveDownload: () -> Void = {}
     var onBulkOutOfRotation: () -> Void
     var onRemoveDuplicates: () -> Void = {}
     var duplicateCount: Int = 0
@@ -1363,13 +1382,38 @@ struct PlaylistMoreSheet: View {
                     .disabled(songCount == 0)
                     .listRowBackground(DromeTheme.elevated)
 
-                    Button {
-                        dismissThen(onDownload)
-                    } label: {
-                        Label("Download Playlist", systemImage: "arrow.down.circle")
+                    switch downloadState {
+                    case .none:
+                        Button {
+                            dismissThen(onDownload)
+                        } label: {
+                            Label("Download Playlist", systemImage: "arrow.down.circle")
+                        }
+                        .disabled(songCount == 0)
+                        .listRowBackground(DromeTheme.elevated)
+                    case .downloading:
+                        Button {
+                            dismissThen(onCancelDownload)
+                        } label: {
+                            Label("Cancel Download", systemImage: "xmark.circle")
+                        }
+                        .listRowBackground(DromeTheme.elevated)
+                    case .downloaded:
+                        if !isFullyDownloaded {
+                            Button {
+                                dismissThen(onDownload)
+                            } label: {
+                                Label("Download Remaining", systemImage: "arrow.down.circle")
+                            }
+                            .listRowBackground(DromeTheme.elevated)
+                        }
+                        Button(role: .destructive) {
+                            dismissThen(onRemoveDownload)
+                        } label: {
+                            Label("Remove Download", systemImage: "trash")
+                        }
+                        .listRowBackground(DromeTheme.elevated)
                     }
-                    .disabled(songCount == 0)
-                    .listRowBackground(DromeTheme.elevated)
                 } footer: {
                     Text("Play Next inserts the playlist at the front of your queue. Add to Queue appends it at the end.")
                 }
