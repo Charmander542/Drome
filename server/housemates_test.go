@@ -123,9 +123,30 @@ func TestRepeatPlaysShowOnceAndHiddenSongsStayHidden(t *testing.T) {
 	if n, _ := st.hiddenSharedCount("sam"); n != 1 {
 		t.Fatalf("hidden=%d", n)
 	}
+	// Unhiding brings the song's earlier plays back without playing it again.
 	_ = st.clearHiddenShared("sam")
-	_, _ = st.addSharedPlays("sam", []sharedPlay{playAt("a", now)}, now)
 	if mine, _ = st.recentSharedSongs("sam", 10, now); len(mine) != 2 {
+		t.Fatalf("unhidden song not back: %+v", mine)
+	}
+	_, _ = st.addSharedPlays("sam", []sharedPlay{playAt("a", now)}, now)
+	if mine, _ = st.recentSharedSongs("sam", 10, now); len(mine) != 2 ||
+		!strings.Contains(string(mine[0].Song), `"a"`) {
 		t.Fatalf("unhidden song not shared: %+v", mine)
+	}
+}
+
+func TestHousemateWhoHidEverythingIsNotListed(t *testing.T) {
+	srv := newHandoffTestServer(t, "sam")
+	st, now := srv.store, time.Now()
+	_ = st.setSharingPlays("sam", true, now)
+	_ = st.setSharingPlays("alex", true, now)
+	_, _ = st.addSharedPlays("alex", []sharedPlay{playAt("a", now.Add(-time.Hour))}, now)
+	_ = st.hideSharedSong("alex", "a")
+	if _, people, err := st.housematesFor("sam", now); err != nil || len(people) != 0 {
+		t.Fatalf("want nobody listed, got %+v (%v)", people, err)
+	}
+	_ = st.clearHiddenShared("alex")
+	if _, people, _ := st.housematesFor("sam", now); len(people) != 1 || len(people[0].Plays) != 1 {
+		t.Fatalf("want alex back with 1 play, got %+v", people)
 	}
 }

@@ -138,8 +138,8 @@ DELETE FROM shared_plays WHERE username = ? AND played_at NOT IN (
 // recentSharedSongs returns someone's distinct songs, most recently played first.
 func (s *wishlistStore) recentSharedSongs(user string, limit int, now time.Time) ([]sharedPlay, error) {
 	rows, err := s.db.Query(`
-SELECT song_json, MAX(played_at) AS last FROM shared_plays
-WHERE username = ? AND played_at >= ?
+SELECT song_json, MAX(played_at) AS last FROM shared_plays sp
+WHERE username = ? AND played_at >= ? AND `+sharedPlayNotHidden+`
 GROUP BY song_id
 ORDER BY last DESC
 LIMIT ?`, normalizeUsername(user), dbTime(now.Add(-sharedPlaysWindow)), limit)
@@ -174,8 +174,10 @@ func (s *wishlistStore) housematesFor(viewer string, now time.Time) (bool, []hou
 	rows, err := s.db.Query(`
 SELECT p.username, p.display_name FROM profiles p
 WHERE p.share_plays = 1 AND p.username <> ?
-	AND EXISTS (SELECT 1 FROM shared_plays sp WHERE sp.username = p.username AND sp.played_at >= ?)
-ORDER BY (SELECT MAX(played_at) FROM shared_plays sp WHERE sp.username = p.username) DESC`,
+	AND EXISTS (SELECT 1 FROM shared_plays sp WHERE sp.username = p.username AND sp.played_at >= ?
+		AND `+sharedPlayNotHidden+`)
+ORDER BY (SELECT MAX(played_at) FROM shared_plays sp WHERE sp.username = p.username
+		AND `+sharedPlayNotHidden+`) DESC`,
 		normalizeUsername(viewer), dbTime(now.Add(-sharedPlaysWindow)))
 	if err != nil {
 		return true, nil, err
@@ -202,24 +204,21 @@ ORDER BY (SELECT MAX(played_at) FROM shared_plays sp WHERE sp.username = p.usern
 	return true, out, nil
 }
 
+// sharedPlayNotHidden filters `shared_plays sp` rows down to songs their owner
+// hasn't hidden. Hidden plays stay stored (still trimmed by age and count) so
+// "Share Hidden Songs Again" brings them straight back.
+const sharedPlayNotHidden = `NOT EXISTS (SELECT 1 FROM shared_plays_hidden h
+	WHERE h.username = sp.username AND h.song_id = sp.song_id)`
+
 // hideSharedSong removes a song from what the person shares, now and later.
+// Its existing plays are kept, out of view, until it's shared again.
 func (s *wishlistStore) hideSharedSong(user, songID string) error {
 	u, id := normalizeUsername(user), strings.TrimSpace(songID)
 	if id == "" {
 		return errHandoffBadSong
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO shared_plays_hidden (username, song_id) VALUES (?, ?)`, u, id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM shared_plays WHERE username = ? AND song_id = ?`, u, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO shared_plays_hidden (username, song_id) VALUES (?, ?)`, u, id)
+	return err
 }
 
 func (s *wishlistStore) hiddenSharedCount(user string) (int, error) {

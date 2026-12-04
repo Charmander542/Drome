@@ -156,6 +156,8 @@ struct HousemateSettingsView: View {
         do {
             try await client.unhideAllSharedSongs()
             hidden = 0
+            // The companion keeps hidden songs' plays, so they're back now.
+            plays = (try? await client.mySharedPlays()) ?? plays
         } catch {
             self.error = error.localizedDescription
         }
