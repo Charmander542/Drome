@@ -106,7 +106,10 @@ func main() {
 	go cleaner.Run(ctx)
 	go planner.Run(ctx)
 	go lyrics.run(ctx.Done())
-	go lyricsSync.runBackfill(ctx)
+	go func() {
+		lyricsSync.runBackfill(ctx)
+		lyricsSync.runKaraokeBackfill(ctx)
+	}()
 	go lyricsSync.runAlignWorker(ctx)
 	go srv.singalong.run(ctx)
 
