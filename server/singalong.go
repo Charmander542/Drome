@@ -102,6 +102,9 @@ type singalongJob struct {
 	songID string
 	creds  subsonicCreds
 	now    bool // requested for the playing song (vs a prefetch)
+	// extras: the song's mixes exist but it predates v100 / vocals.json;
+	// make just those (no Demucs, a few seconds).
+	extras bool
 }
 
 type singalongFailure struct {
@@ -110,8 +113,13 @@ type singalongFailure struct {
 }
 
 type singalongStatus struct {
-	State    string  `json:"state"`            // ready | queued | processing | failed | none | unavailable
-	Levels   []int   `json:"levels,omitempty"` // vocal levels (percent) available when ready
+	State  string `json:"state"`            // ready | queued | processing | failed | none | unavailable
+	Levels []int  `json:"levels,omitempty"` // vocal levels (percent) available when ready
+	// Original: <id>.v100.m4a is ready — the unchanged song on the mixes'
+	// timeline, for "Original" and for turning karaoke off mid-song.
+	Original bool `json:"original,omitempty"`
+	// Activity: /singalong/{id}/activity.json says when someone is singing.
+	Activity bool    `json:"activity,omitempty"`
 	Progress float64 `json:"progress,omitempty"`
 	Ahead    int     `json:"ahead,omitempty"` // songs queued before this one
 	Error    string  `json:"error,omitempty"`
@@ -132,6 +140,12 @@ type singalongQueue struct {
 	progress float64
 	failures map[string]singalongFailure
 	notify   chan struct{}
+
+	// Extras (v100 + vocals.json for older songs) run on their own worker:
+	// they take seconds, and shouldn't wait behind a minute-long separation.
+	extrasPending []singalongJob
+	extrasCurrent string
+	extrasNotify  chan struct{}
 }
 
 func newSingalongQueue(cfg singalongConfig, navidromeURL string) *singalongQueue {
@@ -139,11 +153,12 @@ func newSingalongQueue(cfg singalongConfig, navidromeURL string) *singalongQueue
 		return nil
 	}
 	return &singalongQueue{
-		cfg:        cfg,
-		navidrome:  strings.TrimRight(navidromeURL, "/"),
-		httpClient: &http.Client{Timeout: 10 * time.Minute},
-		failures:   map[string]singalongFailure{},
-		notify:     make(chan struct{}, 1),
+		cfg:          cfg,
+		navidrome:    strings.TrimRight(navidromeURL, "/"),
+		httpClient:   &http.Client{Timeout: 10 * time.Minute},
+		failures:     map[string]singalongFailure{},
+		notify:       make(chan struct{}, 1),
+		extrasNotify: make(chan struct{}, 1),
 	}
 }
 
@@ -187,6 +202,101 @@ func (q *singalongQueue) hasLevel(level int) bool {
 	return false
 }
 
+func (q *singalongQueue) originalPath(id string) string {
+	return q.levelPath(id, singalongOriginalLevel)
+}
+
+func (q *singalongQueue) activityPath(id string) string {
+	return filepath.Join(q.cfg.Dir, id+".vocals.json")
+}
+
+func fileOK(path string, minSize int64) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Size() >= minSize
+}
+
+func (q *singalongQueue) hasOriginal(id string) bool { return fileOK(q.originalPath(id), 1025) }
+func (q *singalongQueue) hasActivity(id string) bool { return fileOK(q.activityPath(id), 2) }
+
+// extrasKey keys an extras job's failure apart from the song's own.
+func extrasKey(id string) string { return "extras:" + id }
+
+// ensureExtras queues v100 + vocals.json for a ready song made before they
+// existed, on the extras worker. A failure isn't retried until it expires.
+func (q *singalongQueue) ensureExtras(id string, creds subsonicCreds) {
+	if q == nil || !q.isReady(id) || (q.hasOriginal(id) && q.hasActivity(id)) {
+		return
+	}
+	q.mu.Lock()
+	if f, ok := q.failures[extrasKey(id)]; ok {
+		if time.Since(f.at) < q.cfg.FailureTTL {
+			q.mu.Unlock()
+			return
+		}
+		delete(q.failures, extrasKey(id))
+	}
+	if q.extrasCurrent == id {
+		q.mu.Unlock()
+		return
+	}
+	for _, j := range q.extrasPending {
+		if j.songID == id {
+			q.mu.Unlock()
+			return
+		}
+	}
+	if len(q.extrasPending) >= q.cfg.MaxQueue {
+		q.mu.Unlock()
+		return
+	}
+	q.extrasPending = append(q.extrasPending, singalongJob{songID: id, creds: creds, extras: true})
+	q.mu.Unlock()
+	select {
+	case q.extrasNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *singalongQueue) runExtras(ctx context.Context) {
+	for {
+		q.mu.Lock()
+		var job singalongJob
+		ok := len(q.extrasPending) > 0
+		if ok {
+			job = q.extrasPending[0]
+			q.extrasPending = q.extrasPending[1:]
+			q.extrasCurrent = job.songID
+		}
+		q.mu.Unlock()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-q.extrasNotify:
+				continue
+			}
+		}
+		start := time.Now()
+		err := q.process(ctx, job)
+		q.mu.Lock()
+		q.extrasCurrent = ""
+		if err != nil {
+			q.failures[extrasKey(job.songID)] = singalongFailure{at: time.Now(), msg: err.Error()}
+		} else {
+			delete(q.failures, extrasKey(job.songID))
+		}
+		q.mu.Unlock()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			logf("singalong %s%s: failed after %s: %v", job.songID, extrasLabel(job), time.Since(start).Round(time.Second), err)
+			continue
+		}
+		logf("singalong %s%s: ready in %s", job.songID, extrasLabel(job), time.Since(start).Round(time.Second))
+	}
+}
+
 // isReady: every configured vocal level is on disk.
 func (q *singalongQueue) isReady(id string) bool {
 	for _, level := range q.cfg.Levels {
@@ -203,7 +313,12 @@ func (q *singalongQueue) status(id string) singalongStatus {
 		return singalongStatus{State: "unavailable", Error: "Karaoke isn't set up on this server."}
 	}
 	if q.isReady(id) {
-		return singalongStatus{State: "ready", Levels: q.cfg.Levels}
+		return singalongStatus{
+			State:    "ready",
+			Levels:   q.cfg.Levels,
+			Original: q.hasOriginal(id),
+			Activity: q.hasActivity(id),
+		}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -335,6 +450,7 @@ func (q *singalongQueue) run(ctx context.Context) {
 	if !q.available() {
 		return
 	}
+	go q.runExtras(ctx)
 	for {
 		job, ok := q.popNext()
 		if !ok {
@@ -360,8 +476,22 @@ func (q *singalongQueue) run(ctx context.Context) {
 	}
 }
 
+func extrasLabel(job singalongJob) string {
+	if job.extras {
+		return " (original + singing timeline)"
+	}
+	return ""
+}
+
 func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
-	if q.isReady(job.songID) {
+	if job.extras {
+		if !q.isReady(job.songID) {
+			return errors.New("mixes are gone")
+		}
+		if q.hasOriginal(job.songID) && q.hasActivity(job.songID) {
+			return nil
+		}
+	} else if q.isReady(job.songID) {
 		return nil
 	}
 	tmp := filepath.Join(q.cfg.Dir, "tmp")
@@ -374,14 +504,25 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 	// The separator writes <prefix>.v<level>.m4a per level (ffmpeg picks
 	// the container from the extension); rename only once all are whole.
 	prefix := filepath.Join(tmp, job.songID+".part")
+	extraOut := []string{
+		fmt.Sprintf("%s.v%d.m4a", prefix, singalongOriginalLevel),
+		prefix + ".vocals.json",
+	}
 	defer func() {
 		for _, level := range q.cfg.Levels {
 			os.Remove(fmt.Sprintf("%s.v%d.m4a", prefix, level))
 		}
+		for _, p := range extraOut {
+			os.Remove(p)
+		}
 	}()
 	runCtx, cancel := context.WithTimeout(ctx, q.cfg.Timeout)
 	defer cancel()
-	argv := append(append([]string{}, q.cfg.Separator...), src, prefix)
+	argv := append([]string{}, q.cfg.Separator...)
+	if job.extras {
+		argv = append(argv, "--extras")
+	}
+	argv = append(argv, src, prefix)
 	if q.cfg.Nice {
 		if nice, err := exec.LookPath("nice"); err == nil {
 			// Navidrome may be transcoding the song being listened to on
@@ -392,7 +533,8 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) //nolint:gosec // operator-configured argv
 	cmd.Env = append(os.Environ(),
 		"TORCH_HOME="+filepath.Join(q.cfg.Dir, "models"),
-		"DROME_SINGALONG_LEVELS="+levelsCSV(q.cfg.Levels))
+		"DROME_SINGALONG_LEVELS="+levelsCSV(q.cfg.Levels),
+		"DROME_SINGALONG_MIX_PREFIX="+filepath.Join(q.cfg.Dir, job.songID))
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -420,14 +562,32 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 		}
 		return fmt.Errorf("separator: %s", lastLine(msg))
 	}
-	for _, level := range q.cfg.Levels {
-		st, err := os.Stat(fmt.Sprintf("%s.v%d.m4a", prefix, level))
-		if err != nil || st.Size() <= 1024 {
-			return fmt.Errorf("separator wrote no audio for vocals %d%%", level)
+	if job.extras {
+		if !fileOK(extraOut[0], 1025) || !fileOK(extraOut[1], 2) {
+			return errors.New("separator wrote no original / singing timeline")
+		}
+	} else {
+		for _, level := range q.cfg.Levels {
+			st, err := os.Stat(fmt.Sprintf("%s.v%d.m4a", prefix, level))
+			if err != nil || st.Size() <= 1024 {
+				return fmt.Errorf("separator wrote no audio for vocals %d%%", level)
+			}
+		}
+		for _, level := range q.cfg.Levels {
+			if err := os.Rename(fmt.Sprintf("%s.v%d.m4a", prefix, level), q.levelPath(job.songID, level)); err != nil {
+				return err
+			}
 		}
 	}
-	for _, level := range q.cfg.Levels {
-		if err := os.Rename(fmt.Sprintf("%s.v%d.m4a", prefix, level), q.levelPath(job.songID, level)); err != nil {
+	// Optional for a full run: an older separator script won't write them,
+	// and the song is still playable as karaoke without.
+	if fileOK(extraOut[0], 1025) {
+		if err := os.Rename(extraOut[0], q.originalPath(job.songID)); err != nil {
+			return err
+		}
+	}
+	if fileOK(extraOut[1], 2) {
+		if err := os.Rename(extraOut[1], q.activityPath(job.songID)); err != nil {
 			return err
 		}
 	}
@@ -540,7 +700,7 @@ func (q *singalongQueue) evict(keep string) {
 	byID := map[string]*song{}
 	var total int64
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".m4a") {
+		if e.IsDir() || !(strings.HasSuffix(e.Name(), ".m4a") || strings.HasSuffix(e.Name(), ".json")) {
 			continue
 		}
 		info, err := e.Info()
@@ -614,6 +774,24 @@ func (s *server) registerSingalongRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /singalong/{id}", s.requireAuth(s.handleSingalongStatus))
 	mux.HandleFunc("POST /singalong/{id}", s.requireAuth(s.handleSingalongRequest))
 	mux.HandleFunc("GET /singalong/{id}/audio.m4a", s.requireAuth(s.handleSingalongAudio))
+	mux.HandleFunc("GET /singalong/{id}/activity.json", s.requireAuth(s.handleSingalongActivity))
+}
+
+// singalongOriginalLevel is the unchanged song, encoded like the mixes.
+const singalongOriginalLevel = 100
+
+// GET /singalong/{id}/activity.json — when someone is singing in the song:
+// {"version":1,"segments":[[startMs,endMs],...]}.
+func (s *server) handleSingalongActivity(w http.ResponseWriter, r *http.Request) {
+	id, ok := singalongID(w, r)
+	if !ok {
+		return
+	}
+	if s.singalong == nil || !s.singalong.hasActivity(id) {
+		writeError(w, http.StatusNotFound, "not ready")
+		return
+	}
+	http.ServeFile(w, r, s.singalong.activityPath(id))
 }
 
 // GET /singalong → {"available": bool}
@@ -640,7 +818,12 @@ func (s *server) handleSingalongStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, singalongStatus{State: "unavailable", Error: "Karaoke is turned off on this server."})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.singalong.status(id))
+	st := s.singalong.status(id)
+	if st.State == "ready" && (!st.Original || !st.Activity) {
+		user, token, salt := requestCreds(r)
+		s.singalong.ensureExtras(id, subsonicCreds{user: user, token: token, salt: salt})
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // POST /singalong/{id}?when=now|later → singalongStatus
@@ -655,7 +838,11 @@ func (s *server) handleSingalongRequest(w http.ResponseWriter, r *http.Request) 
 	}
 	user, token, salt := requestCreds(r)
 	creds := subsonicCreds{user: user, token: token, salt: salt}
-	writeJSON(w, http.StatusOK, s.singalong.enqueue(id, creds, r.URL.Query().Get("when") != "later"))
+	st := s.singalong.enqueue(id, creds, r.URL.Query().Get("when") != "later")
+	if st.State == "ready" && (!st.Original || !st.Activity) {
+		s.singalong.ensureExtras(id, creds)
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // GET /singalong/{id}/audio.m4a?vocals=N — the mix with vocals at N% (0 =
@@ -672,7 +859,9 @@ func (s *server) handleSingalongAudio(w http.ResponseWriter, r *http.Request) {
 	level := 0
 	if raw := r.URL.Query().Get("vocals"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || !s.singalong.hasLevel(n) {
+		switch {
+		case err == nil && n == singalongOriginalLevel && s.singalong.hasOriginal(id):
+		case err != nil || !s.singalong.hasLevel(n):
 			writeError(w, http.StatusBadRequest, "vocals must be one of the ready levels")
 			return
 		}

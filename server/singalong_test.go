@@ -15,15 +15,28 @@ import (
 )
 
 // Stand-in for separate_vocals.py: writes PREFIX.v<N>.m4a for each level in
-// $DROME_SINGALONG_LEVELS (the input bytes plus a "vN" tag), or fails when
-// the input contains FAIL. --check exits with $CHECK_EXIT.
+// $DROME_SINGALONG_LEVELS (the input bytes plus a "vN" tag), plus v100 and
+// vocals.json unless $OLD_SEPARATOR is set, or fails when the input contains
+// FAIL. --extras INPUT PREFIX writes only v100 + vocals.json and needs the
+// mixes at $DROME_SINGALONG_MIX_PREFIX. --check exits with $CHECK_EXIT.
 const stubSeparator = `#!/bin/sh
 if [ "$1" = "--check" ]; then exit ${CHECK_EXIT:-0}; fi
 echo "PROGRESS 0.5"
+if [ "$1" = "--extras" ]; then
+  [ -f "$DROME_SINGALONG_MIX_PREFIX.v0.m4a" ] || { echo "missing mixes" >&2; exit 1; }
+  { cat "$2"; printf "v100"; } > "$3.v100.m4a"
+  printf '{"version":1,"segments":[[1000,2000]]}' > "$3.vocals.json"
+  echo "PROGRESS 1.0"
+  exit 0
+fi
 if grep -q FAIL "$1"; then echo "boom: bad audio" >&2; exit 1; fi
 for level in $(echo "$DROME_SINGALONG_LEVELS" | tr ',' ' '); do
   { cat "$1"; printf "v%s" "$level"; } > "$2.v$level.m4a"
 done
+if [ -z "$OLD_SEPARATOR" ]; then
+  { cat "$1"; printf "v100"; } > "$2.v100.m4a"
+  printf '{"version":1,"segments":[[1000,2000]]}' > "$2.vocals.json"
+fi
 echo "PROGRESS 1.0"
 `
 
@@ -318,5 +331,83 @@ func TestRedactCreds(t *testing.T) {
 	got := redactCreds(`Get "http://nd/rest/download.view?c=x&s=abc&t=secret&u=sam": dial tcp`)
 	if strings.Contains(got, "secret") || strings.Contains(got, "abc") || !strings.Contains(got, "u=sam") {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestSingalongServesOriginalAndSingingTimeline(t *testing.T) {
+	nd := newFakeNavidrome(t, false, audioFor)
+	q := newTestSingalong(t, nd.URL)
+	runSingalong(t, q)
+	q.enqueue("song1", testCreds, true)
+	st := waitState(t, q, "song1", "ready")
+	if !st.Original || !st.Activity {
+		t.Fatalf("ready without extras: %+v", st)
+	}
+	srv := &server{singalong: q}
+
+	req := httptest.NewRequest(http.MethodGet, "/singalong/song1/audio.m4a?vocals=100", nil)
+	req.SetPathValue("id", "song1")
+	rr := httptest.NewRecorder()
+	srv.handleSingalongAudio(rr, req)
+	if rr.Code != http.StatusOK || !bytes.HasSuffix(rr.Body.Bytes(), []byte("v100")) {
+		t.Fatalf("original: %d", rr.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/singalong/song1/activity.json", nil)
+	req.SetPathValue("id", "song1")
+	rr = httptest.NewRecorder()
+	srv.handleSingalongActivity(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "[1000,2000]") {
+		t.Fatalf("activity: %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// Songs separated before v100 / vocals.json existed get them made on the
+// next status check, without running the separation again.
+func TestSingalongBackfillsOriginalForOlderSongs(t *testing.T) {
+	nd := newFakeNavidrome(t, false, audioFor)
+	q := newTestSingalong(t, nd.URL)
+	runSingalong(t, q)
+	t.Setenv("OLD_SEPARATOR", "1")
+	q.enqueue("song1", testCreds, true)
+	st := waitState(t, q, "song1", "ready")
+	if st.Original || st.Activity {
+		t.Fatalf("old separator made extras: %+v", st)
+	}
+	// Until the original exists, vocals=100 is refused.
+	srv := &server{singalong: q}
+	req := httptest.NewRequest(http.MethodGet, "/singalong/song1/audio.m4a?vocals=100", nil)
+	req.SetPathValue("id", "song1")
+	rr := httptest.NewRecorder()
+	srv.handleSingalongAudio(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("original before backfill: %d", rr.Code)
+	}
+
+	t.Setenv("OLD_SEPARATOR", "")
+	req = httptest.NewRequest(http.MethodGet, "/singalong/song1?u=sam&t=tok&s=salt", nil)
+	req.SetPathValue("id", "song1")
+	srv.handleSingalongStatus(httptest.NewRecorder(), req)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := q.status("song1"); st.Original && st.Activity {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := q.status("song1"); !st.Original || !st.Activity || st.State != "ready" {
+		t.Fatalf("after backfill: %+v", st)
+	}
+	if got := nd.downloads.Load(); got != 2 {
+		t.Fatalf("downloads %d, want 2 (separation + backfill)", got)
+	}
+	// Asking again doesn't queue another backfill.
+	srv.handleSingalongStatus(httptest.NewRecorder(), req)
+	q.mu.Lock()
+	pending := len(q.extrasPending) + len(q.pending)
+	q.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("backfill re-queued: %d pending", pending)
 	}
 }
