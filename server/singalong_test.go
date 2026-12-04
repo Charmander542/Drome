@@ -14,13 +14,16 @@ import (
 	"time"
 )
 
-// Stand-in for separate_vocals.py: copies INPUT to OUTPUT, or fails when the
-// input contains FAIL. --check exits with $CHECK_EXIT.
+// Stand-in for separate_vocals.py: writes PREFIX.v<N>.m4a for each level in
+// $DROME_SINGALONG_LEVELS (the input bytes plus a "vN" tag), or fails when
+// the input contains FAIL. --check exits with $CHECK_EXIT.
 const stubSeparator = `#!/bin/sh
 if [ "$1" = "--check" ]; then exit ${CHECK_EXIT:-0}; fi
 echo "PROGRESS 0.5"
 if grep -q FAIL "$1"; then echo "boom: bad audio" >&2; exit 1; fi
-cp "$1" "$2"
+for level in $(echo "$DROME_SINGALONG_LEVELS" | tr ',' ' '); do
+  { cat "$1"; printf "v%s" "$level"; } > "$2.v$level.m4a"
+done
 echo "PROGRESS 1.0"
 `
 
@@ -76,6 +79,7 @@ func newTestSingalong(t *testing.T, navidromeURL string) *singalongQueue {
 		Mode:          "auto",
 		Dir:           filepath.Join(dir, "cache"),
 		Separator:     []string{"/bin/sh", stub},
+		Levels:        []int{0, 20, 45},
 		Timeout:       time.Minute,
 		MaxCacheBytes: 1 << 30,
 		FailureTTL:    time.Hour,
@@ -132,7 +136,23 @@ func TestSingalongMakesServesAndSeeksInstrumental(t *testing.T) {
 	if want := audioFor("song1")[10:20]; !bytes.Equal(rr.Body.Bytes(), want) {
 		t.Fatalf("range body %q want %q", rr.Body.Bytes(), want)
 	}
-	// Scratch files are gone; only the finished file is left.
+	// Each level is its own file; the ready status lists them.
+	if st := q.status("song1"); len(st.Levels) != 3 || st.Levels[1] != 20 {
+		t.Fatalf("levels %+v", st)
+	}
+	for vocals, wantStatus := range map[string]int{"20": http.StatusOK, "45": http.StatusOK, "33": http.StatusBadRequest, "x": http.StatusBadRequest} {
+		req := httptest.NewRequest(http.MethodGet, "/singalong/song1/audio.m4a?vocals="+vocals, nil)
+		req.SetPathValue("id", "song1")
+		rr := httptest.NewRecorder()
+		srv.handleSingalongAudio(rr, req)
+		if rr.Code != wantStatus {
+			t.Fatalf("vocals=%s: status %d", vocals, rr.Code)
+		}
+		if wantStatus == http.StatusOK && !bytes.HasSuffix(rr.Body.Bytes(), []byte("v"+vocals)) {
+			t.Fatalf("vocals=%s served the wrong level", vocals)
+		}
+	}
+	// Scratch files are gone; only the finished files are left.
 	tmp, _ := os.ReadDir(filepath.Join(q.cfg.Dir, "tmp"))
 	if len(tmp) != 0 {
 		t.Fatalf("scratch left behind: %v", tmp)
@@ -166,7 +186,7 @@ func TestSingalongRemembersFailuresInsteadOfRetrying(t *testing.T) {
 	if again := q.enqueue("bad", testCreds, true); again.State != "failed" || nd.downloads.Load() != 1 {
 		t.Fatalf("retried a recent failure: %+v downloads=%d", again, nd.downloads.Load())
 	}
-	if _, err := os.Stat(q.readyPath("bad")); !os.IsNotExist(err) {
+	if _, err := os.Stat(q.levelPath("bad", 0)); !os.IsNotExist(err) {
 		t.Fatalf("failed song left a file: %v", err)
 	}
 }
@@ -254,21 +274,42 @@ func TestSingalongStatusWhenTurnedOff(t *testing.T) {
 	}
 }
 
-func TestSingalongEvictsLeastRecentlyPlayed(t *testing.T) {
+func TestSingalongEvictsLeastRecentlyPlayedSongsWhole(t *testing.T) {
 	q := newTestSingalong(t, "http://127.0.0.1:1")
-	q.cfg.MaxCacheBytes = 2500
+	q.cfg.MaxCacheBytes = 7000 // room for two songs of 3 levels × 1100 bytes
 	_ = os.MkdirAll(q.cfg.Dir, 0o755)
 	now := time.Now()
 	for i, id := range []string{"old", "mid", "new"} {
-		p := q.readyPath(id)
-		_ = os.WriteFile(p, bytes.Repeat([]byte("x"), 1100), 0o644)
-		at := now.Add(time.Duration(i-3) * time.Hour)
-		_ = os.Chtimes(p, at, at)
+		for _, level := range q.cfg.Levels {
+			p := q.levelPath(id, level)
+			_ = os.WriteFile(p, bytes.Repeat([]byte("x"), 1100), 0o644)
+			at := now.Add(time.Duration(i-3) * time.Hour)
+			_ = os.Chtimes(p, at, at)
+		}
 	}
+	// Playing one level of "mid" makes the whole song recent.
+	_ = os.Chtimes(q.levelPath("mid", 20), now, now)
 	q.evict("old") // just made: kept even though it's oldest
-	for id, want := range map[string]bool{"old": true, "mid": false, "new": true} {
-		if _, err := os.Stat(q.readyPath(id)); (err == nil) != want {
-			t.Fatalf("%s present=%v want %v", id, err == nil, want)
+	for id, want := range map[string]bool{"old": true, "mid": true, "new": false} {
+		if q.isReady(id) != want {
+			t.Fatalf("%s ready=%v want %v", id, q.isReady(id), want)
+		}
+	}
+	if _, err := os.Stat(q.levelPath("new", 45)); !os.IsNotExist(err) {
+		t.Fatal("evicted song left a level behind")
+	}
+}
+
+func TestParseSingalongLevels(t *testing.T) {
+	for raw, want := range map[string]string{
+		"0,20,45":   "0,20,45",
+		"45, 20":    "0,20,45",
+		"":          "0",
+		"100,150,x": "0",
+		"30,30,-5":  "0,30",
+	} {
+		if got := levelsCSV(parseSingalongLevels(raw)); got != want {
+			t.Fatalf("%q → %s want %s", raw, got, want)
 		}
 	}
 }

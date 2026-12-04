@@ -36,8 +36,9 @@ import (
 
 type singalongConfig struct {
 	Mode          string   // "auto" (on when the separator works), "true", "false"
-	Dir           string   // cache: <Dir>/<songID>.m4a, scratch under <Dir>/tmp
-	Separator     []string // argv prefix; INPUT OUTPUT are appended
+	Dir           string   // cache: <Dir>/<songID>.v<level>.m4a, scratch under <Dir>/tmp
+	Separator     []string // argv prefix; INPUT OUTPUT_PREFIX are appended
+	Levels        []int    // vocal levels (percent) premixed per song; always starts with 0
 	Timeout       time.Duration
 	MaxCacheBytes int64
 	FailureTTL    time.Duration
@@ -60,11 +61,37 @@ func singalongConfigFromEnv(dbPath string) singalongConfig {
 		Dir:           dir,
 		Separator:     sep,
 		Timeout:       envDuration("DROME_SINGALONG_TIMEOUT", 30*time.Minute),
-		MaxCacheBytes: int64(envInt("DROME_SINGALONG_CACHE_MB", 4096)) << 20,
+		Levels:        parseSingalongLevels(envOr("DROME_SINGALONG_LEVELS", "0,20,45")),
+		MaxCacheBytes: int64(envInt("DROME_SINGALONG_CACHE_MB", 8192)) << 20,
 		FailureTTL:    envDuration("DROME_SINGALONG_FAILURE_TTL", time.Hour),
 		MaxQueue:      envInt("DROME_SINGALONG_MAX_QUEUE", 20),
 		Nice:          strings.ToLower(envOr("DROME_SINGALONG_NICE", "true")) != "false",
 	}
+}
+
+// parseSingalongLevels reads "0,20,45": distinct percentages below 100
+// (100 is the normal track), sorted, always including 0.
+func parseSingalongLevels(raw string) []int {
+	seen := map[int]bool{0: true}
+	for _, part := range strings.Split(raw, ",") {
+		if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n > 0 && n < 100 {
+			seen[n] = true
+		}
+	}
+	levels := make([]int, 0, len(seen))
+	for n := range seen {
+		levels = append(levels, n)
+	}
+	sort.Ints(levels)
+	return levels
+}
+
+func levelsCSV(levels []int) string {
+	parts := make([]string, len(levels))
+	for i, n := range levels {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ",")
 }
 
 // Navidrome IDs are short base62/hex/numeric strings; anything else never
@@ -83,7 +110,8 @@ type singalongFailure struct {
 }
 
 type singalongStatus struct {
-	State    string  `json:"state"` // ready | queued | processing | failed | none | unavailable
+	State    string  `json:"state"`            // ready | queued | processing | failed | none | unavailable
+	Levels   []int   `json:"levels,omitempty"` // vocal levels (percent) available when ready
 	Progress float64 `json:"progress,omitempty"`
 	Ahead    int     `json:"ahead,omitempty"` // songs queued before this one
 	Error    string  `json:"error,omitempty"`
@@ -146,13 +174,28 @@ func (q *singalongQueue) available() bool {
 	return q.avail
 }
 
-func (q *singalongQueue) readyPath(id string) string {
-	return filepath.Join(q.cfg.Dir, id+".m4a")
+func (q *singalongQueue) levelPath(id string, level int) string {
+	return filepath.Join(q.cfg.Dir, fmt.Sprintf("%s.v%d.m4a", id, level))
 }
 
+func (q *singalongQueue) hasLevel(level int) bool {
+	for _, n := range q.cfg.Levels {
+		if n == level {
+			return true
+		}
+	}
+	return false
+}
+
+// isReady: every configured vocal level is on disk.
 func (q *singalongQueue) isReady(id string) bool {
-	st, err := os.Stat(q.readyPath(id))
-	return err == nil && st.Mode().IsRegular() && st.Size() > 1024
+	for _, level := range q.cfg.Levels {
+		st, err := os.Stat(q.levelPath(id, level))
+		if err != nil || !st.Mode().IsRegular() || st.Size() <= 1024 {
+			return false
+		}
+	}
+	return true
 }
 
 func (q *singalongQueue) status(id string) singalongStatus {
@@ -160,7 +203,7 @@ func (q *singalongQueue) status(id string) singalongStatus {
 		return singalongStatus{State: "unavailable", Error: "Karaoke isn't set up on this server."}
 	}
 	if q.isReady(id) {
-		return singalongStatus{State: "ready"}
+		return singalongStatus{State: "ready", Levels: q.cfg.Levels}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -328,13 +371,17 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 	}
 	defer os.Remove(src)
 
-	// ffmpeg picks the container from the extension, so keep .m4a on the
-	// scratch name; rename only once it's whole.
-	part := filepath.Join(tmp, job.songID+".part.m4a")
-	defer os.Remove(part)
+	// The separator writes <prefix>.v<level>.m4a per level (ffmpeg picks
+	// the container from the extension); rename only once all are whole.
+	prefix := filepath.Join(tmp, job.songID+".part")
+	defer func() {
+		for _, level := range q.cfg.Levels {
+			os.Remove(fmt.Sprintf("%s.v%d.m4a", prefix, level))
+		}
+	}()
 	runCtx, cancel := context.WithTimeout(ctx, q.cfg.Timeout)
 	defer cancel()
-	argv := append(append([]string{}, q.cfg.Separator...), src, part)
+	argv := append(append([]string{}, q.cfg.Separator...), src, prefix)
 	if q.cfg.Nice {
 		if nice, err := exec.LookPath("nice"); err == nil {
 			// Navidrome may be transcoding the song being listened to on
@@ -343,7 +390,9 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 		}
 	}
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) //nolint:gosec // operator-configured argv
-	cmd.Env = append(os.Environ(), "TORCH_HOME="+filepath.Join(q.cfg.Dir, "models"))
+	cmd.Env = append(os.Environ(),
+		"TORCH_HOME="+filepath.Join(q.cfg.Dir, "models"),
+		"DROME_SINGALONG_LEVELS="+levelsCSV(q.cfg.Levels))
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -371,11 +420,18 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 		}
 		return fmt.Errorf("separator: %s", lastLine(msg))
 	}
-	st, err := os.Stat(part)
-	if err != nil || st.Size() <= 1024 {
-		return errors.New("separator wrote no audio")
+	for _, level := range q.cfg.Levels {
+		st, err := os.Stat(fmt.Sprintf("%s.v%d.m4a", prefix, level))
+		if err != nil || st.Size() <= 1024 {
+			return fmt.Errorf("separator wrote no audio for vocals %d%%", level)
+		}
 	}
-	return os.Rename(part, q.readyPath(job.songID))
+	for _, level := range q.cfg.Levels {
+		if err := os.Rename(fmt.Sprintf("%s.v%d.m4a", prefix, level), q.levelPath(job.songID, level)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fetchOriginal downloads the library file as the requester (Navidrome
@@ -468,19 +524,20 @@ func redactCreds(s string) string {
 	return credParamRe.ReplaceAllString(s, "${1}…")
 }
 
-// evict deletes the least recently played instrumentals until the cache
-// fits, never the one just made.
+// evict deletes the least recently played songs (all their levels
+// together) until the cache fits, never the one just made.
 func (q *singalongQueue) evict(keep string) {
 	entries, err := os.ReadDir(q.cfg.Dir)
 	if err != nil {
 		return
 	}
-	type file struct {
-		path string
-		size int64
-		mod  time.Time
+	type song struct {
+		id    string
+		paths []string
+		size  int64
+		mod   time.Time
 	}
-	var files []file
+	byID := map[string]*song{}
 	var total int64
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".m4a") {
@@ -490,20 +547,35 @@ func (q *singalongQueue) evict(keep string) {
 		if err != nil {
 			continue
 		}
-		files = append(files, file{filepath.Join(q.cfg.Dir, e.Name()), info.Size(), info.ModTime()})
+		id, _, _ := strings.Cut(e.Name(), ".")
+		sg := byID[id]
+		if sg == nil {
+			sg = &song{id: id}
+			byID[id] = sg
+		}
+		sg.paths = append(sg.paths, filepath.Join(q.cfg.Dir, e.Name()))
+		sg.size += info.Size()
+		if info.ModTime().After(sg.mod) {
+			sg.mod = info.ModTime()
+		}
 		total += info.Size()
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
-	for _, f := range files {
+	songs := make([]*song, 0, len(byID))
+	for _, sg := range byID {
+		songs = append(songs, sg)
+	}
+	sort.Slice(songs, func(i, j int) bool { return songs[i].mod.Before(songs[j].mod) })
+	for _, sg := range songs {
 		if total <= q.cfg.MaxCacheBytes {
 			return
 		}
-		if f.path == q.readyPath(keep) {
+		if sg.id == keep {
 			continue
 		}
-		if os.Remove(f.path) == nil {
-			total -= f.size
+		for _, p := range sg.paths {
+			os.Remove(p)
 		}
+		total -= sg.size
 	}
 }
 
@@ -586,7 +658,8 @@ func (s *server) handleSingalongRequest(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.singalong.enqueue(id, creds, r.URL.Query().Get("when") != "later"))
 }
 
-// GET /singalong/{id}/audio.m4a — the instrumental, with Range support.
+// GET /singalong/{id}/audio.m4a?vocals=N — the mix with vocals at N% (0 =
+// instrumental; N must be one of the status's levels), with Range support.
 func (s *server) handleSingalongAudio(w http.ResponseWriter, r *http.Request) {
 	id, ok := singalongID(w, r)
 	if !ok {
@@ -596,7 +669,16 @@ func (s *server) handleSingalongAudio(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not ready")
 		return
 	}
-	path := s.singalong.readyPath(id)
+	level := 0
+	if raw := r.URL.Query().Get("vocals"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || !s.singalong.hasLevel(n) {
+			writeError(w, http.StatusBadRequest, "vocals must be one of the ready levels")
+			return
+		}
+		level = n
+	}
+	path := s.singalong.levelPath(id, level)
 	f, err := os.Open(path)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not ready")
@@ -616,5 +698,5 @@ func (s *server) handleSingalongAudio(w http.ResponseWriter, r *http.Request) {
 	// Set explicitly: slim images may lack a MIME table, and AVPlayer is strict.
 	w.Header().Set("Content-Type", "audio/mp4")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
-	http.ServeContent(w, r, id+".m4a", info.ModTime(), f)
+	http.ServeContent(w, r, filepath.Base(path), info.ModTime(), f)
 }

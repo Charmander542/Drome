@@ -69,7 +69,10 @@ services:
       # under /data/singalong (model weights in /data/singalong/models). auto = on
       # when torch/demucs import. ~1-3 min of CPU per song; one at a time.
       DROME_SINGALONG: ${DROME_SINGALONG:-auto}
-      DROME_SINGALONG_CACHE_MB: ${DROME_SINGALONG_CACHE_MB:-4096}
+      # Vocal levels (percent) premixed per song for the app's Vocals slider;
+      # 0 = instrumental. Each level is ~8 MB per 4-minute song.
+      DROME_SINGALONG_LEVELS: ${DROME_SINGALONG_LEVELS:-0,20,45}
+      DROME_SINGALONG_CACHE_MB: ${DROME_SINGALONG_CACHE_MB:-8192}
       # Torch threads for separation (default: all cores).
       DROME_SINGALONG_THREADS: ${DROME_SINGALONG_THREADS:-}
     volumes:
