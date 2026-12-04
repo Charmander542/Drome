@@ -79,9 +79,13 @@ enum ServerReachability {
             client.setBaseURL(candidate.url)
             return candidate.outcome
         }
-        // Keep the current base unless it isn't a candidate any more (Home
-        // network just removed in Settings) — then use the server URL.
-        if !list.contains(where: { $0.url == client.baseURL }) {
+        // Keep the current base, except: it isn't a candidate any more (Home
+        // network just removed in Settings), or it's the home URL while off
+        // Wi-Fi (the client starts on home at launch, and the Wi-Fi-only
+        // home retry would never move it). Then use the server URL.
+        let stale = !list.contains(where: { $0.url == client.baseURL })
+        let homeOffWiFi = client.baseURL == account.homeURL && !ConnectivityMonitor.lastHasWiFi
+        if stale || homeOffWiFi {
             client.setBaseURL(account.serverURL)
         }
         DromeDiagnostics.logNetwork(
