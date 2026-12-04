@@ -220,6 +220,15 @@ final class PlayerEngine: ObservableObject {
     /// Cellular / remote resilient stream format.
     private var lastCellularCompressed = false
     private var pendingNetworkRebuild = false
+    /// Karaoke ("sing-along"): instrumental URLs from the companion, by song
+    /// ID. Set by SingAlongController; playbackURL prefers them over every
+    /// other source. Not to be confused with the karaoke *lyrics* highlight.
+    private var singAlongSources: [String: URL] = [:]
+    /// Songs whose instrumental failed to play this session — normal audio.
+    private var singAlongAbandoned: Set<String> = []
+    /// Karaoke turned on/off for the playing song — always rebuild, even if
+    /// the route-format check thinks nothing changed.
+    private var pendingSingAlongRebuild = false
     /// Format rebuild (BT↔phone / AirPlay) must seek before play — skip the
     /// normal rebuildWindow auto-kick that would restart the song at 0:00.
     private var deferRebuildPlayback = false
@@ -617,6 +626,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func desiredStreamFormatSignature(for song: Song) -> String {
+        if singAlongURL(for: song) != nil { return "singalong" }
         #if os(tvOS)
         return "tv"
         #else
@@ -648,6 +658,7 @@ final class PlayerEngine: ObservableObject {
               let url = (player.currentItem?.asset as? AVURLAsset)?.url else {
             return nil
         }
+        if Self.isSingAlongURL(url) { return "singalong" }
         if url.isFileURL {
             if downloads.localURL(songId: song.id) == url { return "local" }
             return "cache-mp3"
@@ -789,6 +800,7 @@ final class PlayerEngine: ObservableObject {
         pendingAirPlayRebuild = false
         pendingNetworkRebuild = false
         pendingBluetoothRebuild = false
+        pendingSingAlongRebuild = false
         guard current != nil else { return }
         // Align last* with the live route so a flap mid-rebuild doesn't
         // immediately queue the opposite format.
@@ -888,13 +900,16 @@ final class PlayerEngine: ObservableObject {
             }
             return true
         }
-        if pendingAirPlayRebuild || pendingNetworkRebuild || pendingBluetoothRebuild {
+        if pendingAirPlayRebuild || pendingNetworkRebuild || pendingBluetoothRebuild
+            || pendingSingAlongRebuild
+        {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                let networkPending = self.pendingNetworkRebuild
+                let networkPending = self.pendingNetworkRebuild || self.pendingSingAlongRebuild
                 self.pendingAirPlayRebuild = false
                 self.pendingBluetoothRebuild = false
                 self.pendingNetworkRebuild = false
+                self.pendingSingAlongRebuild = false
                 // Re-read the live route after quiet — drop no-op flip-flops.
                 self.lastAirPlayActive = self.isAirPlayRouteActive
                 #if !os(tvOS)
@@ -2666,6 +2681,7 @@ final class PlayerEngine: ObservableObject {
         pendingAirPlayRebuild = false
         pendingNetworkRebuild = false
         pendingBluetoothRebuild = false
+        pendingSingAlongRebuild = false
         // Fresh track starts at 0:00 — don't inherit a mid-track format-rebuild defer.
         deferRebuildPlayback = false
         eagerFormatRebuildSeek = false
@@ -2789,6 +2805,11 @@ final class PlayerEngine: ObservableObject {
            let url = URL(string: preview) {
             return url
         }
+        // Karaoke on and the instrumental is ready: it beats downloads,
+        // caches and route formats (it's a small AAC file either way).
+        if let singAlong = singAlongURL(for: song) {
+            return singAlong
+        }
         #if os(tvOS)
         return tvHTTPStreamURL(for: song)
         #else
@@ -2831,6 +2852,71 @@ final class PlayerEngine: ObservableObject {
         return client.streamURL(songId: song.id, compatibleWithAirPlay: false)
         #endif
     }
+
+    // MARK: - Karaoke (sing-along instrumentals)
+
+    /// The instrumental to play for `song`, if karaoke has one ready and it
+    /// hasn't failed. SharePlay keeps the normal track so everyone hears the same.
+    private func singAlongURL(for song: Song) -> URL? {
+        guard !sharePlayActive, !singAlongAbandoned.contains(song.id) else { return nil }
+        return singAlongSources[song.id]
+    }
+
+    static func isSingAlongURL(_ url: URL) -> Bool {
+        !url.isFileURL && url.path.contains("/singalong/") && url.path.hasSuffix("/audio.m4a")
+    }
+
+    private var isPlayingSingAlong: Bool {
+        guard let url = (player.currentItem?.asset as? AVURLAsset)?.url else { return false }
+        return Self.isSingAlongURL(url)
+    }
+
+    /// Point `songID` at an instrumental (or back to normal with nil). When
+    /// it's the playing song, swap now and resume at the same spot.
+    func setSingAlongSource(_ url: URL?, for songID: String) {
+        singAlongSources[songID] = url
+        if url == nil { singAlongAbandoned.remove(songID) }
+        // Compare against what's actually playing, not the old value: a
+        // source set ahead of time doesn't change an item already queued.
+        guard current?.song.id == songID else { return }
+        let wantsInstrumental = current.map { singAlongURL(for: $0.song) != nil } ?? false
+        guard wantsInstrumental != isPlayingSingAlong else { return }
+        DromeDiagnostics.logPlayer("karaoke \(url == nil ? "off" : "on") → swap source")
+        scheduleStreamFormatRebuild(pending: \.pendingSingAlongRebuild)
+    }
+
+    /// Karaoke off: every song back to its normal source.
+    func clearSingAlongSources() {
+        let wasPlaying = isPlayingSingAlong
+        singAlongSources.removeAll()
+        singAlongAbandoned.removeAll()
+        guard wasPlaying, current != nil else { return }
+        DromeDiagnostics.logPlayer("karaoke off → swap source")
+        scheduleStreamFormatRebuild(pending: \.pendingSingAlongRebuild)
+    }
+
+    #if !os(tvOS)
+    /// A rebuild is about to happen while the instrumental plays. Retry it
+    /// once for a plain stall; otherwise (or the second time) go back to the
+    /// normal track — the MP3/no-EQ ladder can't fix a companion file.
+    /// Returns true when it abandoned karaoke for this song.
+    @discardableResult
+    private func abandonSingAlongIfNeeded(reason: String) -> Bool {
+        guard let song = current?.song, isPlayingSingAlong,
+              singAlongURL(for: song) != nil,
+              PlaybackResilience.shouldAbandonSingAlong(
+                reason: reason,
+                rebuildsSoFar: stallRebuildCountForTrack,
+                awaitingFirstByte: awaitingFirstByte)
+        else { return false }
+        singAlongAbandoned.insert(song.id)
+        DromeDiagnostics.logIncident("karaoke:\(reason) → normal track", player: self)
+        NotificationCenter.default.post(
+            name: .dromeSingAlongAbandoned, object: self,
+            userInfo: ["songID": song.id, "reason": reason])
+        return true
+    }
+    #endif
 
     /// 192 kbps on Funnel/remote hosts; 256 on cellular against LAN.
     private var resilientMaxBitRate: Int {
@@ -2933,6 +3019,7 @@ final class PlayerEngine: ObservableObject {
 
     /// Badge for the bytes actually playing (transcoded MP3 vs library FLAC).
     static func streamQualityBadge(for song: Song, url: URL, resilientBitRate: Int) -> String? {
+        if isSingAlongURL(url) { return "Karaoke · AAC" }
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
             if ext == "mp3" {
@@ -5187,6 +5274,9 @@ final class PlayerEngine: ObservableObject {
     private func rebuildFromCacheOrStream(position: TimeInterval, reason: String) {
         guard wantsToPlay, let song = current?.song else { return }
         streamCache.cancelPrefetch()
+        // Instrumental trouble: fall back to the normal track first; the
+        // ladder below then runs against that like any other rebuild.
+        abandonSingAlongIfNeeded(reason: reason)
         // First-byte / no-buffer path uses the bitrate ladder instead of
         // identical rebuilds that abort the server's in-flight transcode.
         if reason.contains("ready-timeout") || reason.contains("first-byte")

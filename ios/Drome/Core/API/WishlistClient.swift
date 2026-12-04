@@ -560,6 +560,35 @@ struct DromeWishlistClient {
         _ = try await sendRaw(path: "/plays/hidden", method: "DELETE")
     }
 
+    // MARK: - Karaoke (sing-along instrumentals)
+
+    /// Whether the companion can make instrumentals (Demucs installed).
+    func singAlongAvailable() async throws -> Bool {
+        struct Response: Decodable { var available: Bool }
+        // The first call runs the server's dependency check (imports torch).
+        return try await send(Response.self, path: "/singalong", method: "GET", timeout: 75).available
+    }
+
+    func singAlongStatus(songId: String) async throws -> SingAlongStatus {
+        try await send(SingAlongStatus.self, path: "/singalong/\(Self.pathSafe(songId))", method: "GET")
+    }
+
+    /// `now`: the playing song (front of the queue). Otherwise a prefetch.
+    func requestSingAlong(songId: String, now: Bool) async throws -> SingAlongStatus {
+        try await send(
+            SingAlongStatus.self, path: "/singalong/\(Self.pathSafe(songId))", method: "POST",
+            extraQuery: [URLQueryItem(name: "when", value: now ? "now" : "later")])
+    }
+
+    /// Streamable instrumental; auth rides in the query like Subsonic streams.
+    func singAlongAudioURL(songId: String) -> URL? {
+        try? url("/singalong/\(Self.pathSafe(songId))/audio.m4a")
+    }
+
+    private static func pathSafe(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+    }
+
     /// Track-focused search used by missing-track recommend UIs.
     func searchSpotify(query: String, limit: Int = 10) async throws -> [SpotifySearchHit] {
         try await search(query: query, types: "track", limit: limit)

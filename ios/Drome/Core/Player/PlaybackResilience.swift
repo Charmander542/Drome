@@ -141,6 +141,19 @@ enum PlaybackResilience {
         reason.contains("paused-wanting") && !reason.contains("underrun")
     }
 
+    /// Karaoke instrumental in trouble: give up on it (play the normal track)
+    /// unless this is the first plain stall. Failed items, refused play and
+    /// a companion that never sends a first byte don't get better by retrying
+    /// the same file, and the MP3/no-EQ ladder doesn't apply to it.
+    static func shouldAbandonSingAlong(
+        reason: String, rebuildsSoFar: Int, awaitingFirstByte: Bool
+    ) -> Bool {
+        if rebuildsSoFar >= 1 || awaitingFirstByte { return true }
+        if isPausedWantingRefusal(reason) { return true }
+        let hard = ["failed", "first-byte", "ready-timeout", "rebuild-stuck"]
+        return hard.contains { reason.contains($0) }
+    }
+
     /// Empty buffer / playhead past loaded ranges is an HTTP underrun — force
     /// playImmediately cannot refill a dead pipe (Saturn report: playhead 121s
     /// with loadedRanges ending at 91s and bufEmpty=true).

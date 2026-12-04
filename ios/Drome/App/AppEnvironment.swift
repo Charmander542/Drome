@@ -442,6 +442,8 @@ final class AppSession: ObservableObject, Identifiable {
     let artistImages: ArtistImageStore
     let connectivity: ConnectivityMonitor
     let connect: ConnectController?
+    /// Karaoke mode (instrumentals from the companion). In memory only.
+    private(set) lazy var singAlong = SingAlongController(session: self)
     /// Cached Connect HTTP client; recreating URLSession on every access leaks sessions.
     private var cachedConnectClient: DromeConnectClient?
     private var cachedConnectClientKey: String?

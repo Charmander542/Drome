@@ -357,6 +357,31 @@ enum PlaybackResilienceTests {
         expect(!PlaybackResilience.isPausedWantingRefusal("paused-wanting-underrun"), "underrun is a network problem")
         expect(PlaybackResilience.forcePlayVerifySeconds >= 0.8, "force-play is judged after AVPlayer settles")
 
+        print("=== karaoke instrumental fallback ===")
+        expect(
+            !PlaybackResilience.shouldAbandonSingAlong(
+                reason: "stalled", rebuildsSoFar: 0, awaitingFirstByte: false),
+            "first plain stall retries the instrumental")
+        expect(
+            PlaybackResilience.shouldAbandonSingAlong(
+                reason: "stalled", rebuildsSoFar: 1, awaitingFirstByte: false),
+            "second stall goes back to the normal track")
+        for reason in ["failedToEnd", "current-item-failed", "first-byte-timeout",
+                       "ready-timeout", "rebuild-stuck", "paused-wanting"] {
+            expect(
+                PlaybackResilience.shouldAbandonSingAlong(
+                    reason: reason, rebuildsSoFar: 0, awaitingFirstByte: false),
+                "\(reason) abandons the instrumental right away")
+        }
+        expect(
+            PlaybackResilience.shouldAbandonSingAlong(
+                reason: "stalled", rebuildsSoFar: 0, awaitingFirstByte: true),
+            "companion never sent a byte → normal track")
+        expect(
+            !PlaybackResilience.shouldAbandonSingAlong(
+                reason: "paused-wanting-underrun", rebuildsSoFar: 0, awaitingFirstByte: false),
+            "an underrun is a stall, retried once")
+
         print("=== rebuild watchdog ===")
         expect(
             PlaybackResilience.rebuildWatchdogSeconds

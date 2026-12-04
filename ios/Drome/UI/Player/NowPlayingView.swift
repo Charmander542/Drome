@@ -322,7 +322,15 @@ struct NowPlayingView: View {
             headerSubtitle
                 .padding(.bottom, 6)
             panePicker
-                .frame(maxWidth: min(280, width - 48))
+                // Leaves room either side for the Karaoke toggle on Lyrics.
+                .frame(maxWidth: min(280, width - 124))
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .trailing) {
+                    if tab == .lyrics {
+                        SingAlongToggle(controller: session.singAlong)
+                            .padding(.trailing, 8)
+                    }
+                }
                 .padding(.bottom, 4)
         }
         .frame(maxWidth: .infinity)
@@ -1722,6 +1730,9 @@ struct NowPlayingView: View {
                 EmptyStateView(title: "Nothing playing")
             }
         }
+        .overlay(alignment: .top) {
+            SingAlongStatusBanner(controller: session.singAlong)
+        }
     }
 
     private var stableDuration: Double {
@@ -2193,5 +2204,66 @@ struct NowPlayingMoreSheet: View {
             _ = try? await InstantMix.saveAsPlaylist(name: name, songs: songs, client: session.client)
         }
         isPresented = false
+    }
+}
+
+// MARK: - Karaoke (sing-along) controls
+
+/// Mic toggle beside the Song/Lyrics picker. Lit while karaoke is on.
+private struct SingAlongToggle: View {
+    @ObservedObject var controller: SingAlongController
+
+    var body: some View {
+        Button {
+            controller.toggle()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            Image(systemName: controller.isEnabled ? "music.mic.circle.fill" : "music.mic.circle")
+                .font(.title2)
+                .foregroundStyle(controller.isEnabled ? DromeTheme.accent : Color.white.opacity(0.7))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Karaoke")
+        .accessibilityValue(controller.isEnabled ? "On" : "Off")
+        .accessibilityHint("Plays this song with the vocals removed")
+        .accessibilityIdentifier("drome.nowplaying.karaoke")
+    }
+}
+
+/// "Removing vocals… 42%" / failure note over the top of the lyrics.
+private struct SingAlongStatusBanner: View {
+    @ObservedObject var controller: SingAlongController
+
+    var body: some View {
+        Group {
+            if let line = controller.statusLine {
+                HStack(spacing: 8) {
+                    if case .preparing = controller.phase {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white)
+                    } else if case .checking = controller.phase {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white)
+                    }
+                    Text(line)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("drome.lyrics.karaoke-status")
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: controller.statusLine)
     }
 }
