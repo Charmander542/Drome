@@ -21,6 +21,7 @@ type server struct {
 	connect    *connectHub
 	lyrics     *lyricsIndex
 	lyricsSync *lyricsSyncer
+	singalong  *singalongQueue // nil when DROME_SINGALONG=false
 
 	// Last profiles write per lowercased username (see noteProfile).
 	profileTouched sync.Map
@@ -54,6 +55,7 @@ func (s *server) routes() http.Handler {
 	s.registerLyricsRoutes(mux)
 	s.registerHandoffRoutes(mux)
 	s.registerHousemateRoutes(mux)
+	s.registerSingalongRoutes(mux)
 	return logRequests(mux)
 }
 

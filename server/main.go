@@ -96,6 +96,7 @@ func main() {
 		connect:    newConnectHub(),
 		lyrics:     lyrics,
 		lyricsSync: lyricsSync,
+		singalong:  newSingalongQueue(singalongConfigFromEnv(cfg.DBPath), cfg.NavidromeURL),
 	}
 	planner := newOutsidePlanner(cfg.OutsidePlan, srv)
 
@@ -107,6 +108,7 @@ func main() {
 	go lyrics.run(ctx.Done())
 	go lyricsSync.runBackfill(ctx)
 	go lyricsSync.runAlignWorker(ctx)
+	go srv.singalong.run(ctx)
 
 	httpSrv := &http.Server{Addr: cfg.ListenAddr, Handler: srv.routes()}
 	go func() {

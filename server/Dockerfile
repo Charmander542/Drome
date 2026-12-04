@@ -41,6 +41,8 @@ COPY scripts/cleanup_library.py /usr/local/bin/drome-cleanup-library
 COPY scripts/bootstrap-spotiflac-extensions.py /usr/local/bin/drome-bootstrap-spotiflac
 # Optional karaoke force-align (Demucs + MMS_FA). ~2GB PyTorch CPU wheels; disable with DROME_LYRICS_ALIGN=false.
 COPY scripts/align_lyrics.py /usr/local/share/drome/align_lyrics.py
+# Karaoke instrumentals (Demucs two-stem + ffmpeg AAC); same torch/demucs install as align.
+COPY scripts/separate_vocals.py /usr/local/share/drome/separate_vocals.py
 COPY scripts/requirements-lyrics-align.txt /tmp/requirements-lyrics-align.txt
 RUN pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir -r /tmp/requirements-lyrics-align.txt \

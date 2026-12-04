@@ -1,0 +1,591 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Sing-along: instrumental (vocals removed) versions of library songs, made
+// on request with Demucs and cached on disk. The app plays them in place of
+// the normal stream while Karaoke is on in the lyrics view.
+//
+// Flow: POST /singalong/{id} queues the song with the caller's Subsonic
+// credentials; one worker downloads the original from Navidrome, runs the
+// separator (scripts/separate_vocals.py) and renames the finished .m4a into
+// the cache. GET /singalong/{id} reports progress; GET
+// /singalong/{id}/audio.m4a serves it with Range support for AVPlayer.
+//
+// One worker on purpose: separation saturates the CPU for a minute or more
+// per song, and it shares the box with Navidrome (and the lyrics aligner).
+
+type singalongConfig struct {
+	Mode          string   // "auto" (on when the separator works), "true", "false"
+	Dir           string   // cache: <Dir>/<songID>.m4a, scratch under <Dir>/tmp
+	Separator     []string // argv prefix; INPUT OUTPUT are appended
+	Timeout       time.Duration
+	MaxCacheBytes int64
+	FailureTTL    time.Duration
+	MaxQueue      int
+}
+
+func singalongConfigFromEnv(dbPath string) singalongConfig {
+	dir := envOr("DROME_SINGALONG_DIR", filepath.Join(filepath.Dir(dbPath), "singalong"))
+	sep := strings.Fields(envOr("DROME_SINGALONG_SEPARATOR", ""))
+	if len(sep) == 0 {
+		script := "/usr/local/share/drome/separate_vocals.py"
+		if _, err := os.Stat(script); err != nil {
+			script = filepath.Join("scripts", "separate_vocals.py")
+		}
+		sep = []string{envOr("DROME_SINGALONG_PYTHON", "python3"), script}
+	}
+	return singalongConfig{
+		Mode:          strings.ToLower(envOr("DROME_SINGALONG", "auto")),
+		Dir:           dir,
+		Separator:     sep,
+		Timeout:       envDuration("DROME_SINGALONG_TIMEOUT", 30*time.Minute),
+		MaxCacheBytes: int64(envInt("DROME_SINGALONG_CACHE_MB", 4096)) << 20,
+		FailureTTL:    envDuration("DROME_SINGALONG_FAILURE_TTL", time.Hour),
+		MaxQueue:      envInt("DROME_SINGALONG_MAX_QUEUE", 20),
+	}
+}
+
+// Navidrome IDs are short base62/hex/numeric strings; anything else never
+// reaches a path or a query.
+var singalongIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+type singalongJob struct {
+	songID string
+	creds  subsonicCreds
+}
+
+type singalongFailure struct {
+	at  time.Time
+	msg string
+}
+
+type singalongStatus struct {
+	State    string  `json:"state"` // ready | queued | processing | failed | none | unavailable
+	Progress float64 `json:"progress,omitempty"`
+	Ahead    int     `json:"ahead,omitempty"` // songs queued before this one
+	Error    string  `json:"error,omitempty"`
+}
+
+type singalongQueue struct {
+	cfg        singalongConfig
+	navidrome  string // base URL, e.g. http://navidrome:4533
+	httpClient *http.Client
+
+	availOnce sync.Once
+	avail     bool
+	availWhy  string
+
+	mu       sync.Mutex
+	pending  []singalongJob
+	current  string
+	progress float64
+	failures map[string]singalongFailure
+	notify   chan struct{}
+}
+
+func newSingalongQueue(cfg singalongConfig, navidromeURL string) *singalongQueue {
+	if cfg.Mode == "false" || cfg.Mode == "0" || cfg.Mode == "off" {
+		return nil
+	}
+	return &singalongQueue{
+		cfg:        cfg,
+		navidrome:  strings.TrimRight(navidromeURL, "/"),
+		httpClient: &http.Client{Timeout: 10 * time.Minute},
+		failures:   map[string]singalongFailure{},
+		notify:     make(chan struct{}, 1),
+	}
+}
+
+// available runs the separator's --check once (importing torch takes seconds).
+func (q *singalongQueue) available() bool {
+	if q == nil {
+		return false
+	}
+	q.availOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		args := append(append([]string{}, q.cfg.Separator[1:]...), "--check")
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, q.cfg.Separator[0], args...) //nolint:gosec // operator-configured argv
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			q.avail = false
+			q.availWhy = strings.TrimSpace(stderr.String())
+			if q.availWhy == "" {
+				q.availWhy = err.Error()
+			}
+			logf("singalong: unavailable (%s)", q.availWhy)
+			return
+		}
+		q.avail = true
+		logf("singalong: separator ready (%s)", strings.Join(q.cfg.Separator, " "))
+	})
+	return q.avail
+}
+
+func (q *singalongQueue) readyPath(id string) string {
+	return filepath.Join(q.cfg.Dir, id+".m4a")
+}
+
+func (q *singalongQueue) isReady(id string) bool {
+	st, err := os.Stat(q.readyPath(id))
+	return err == nil && st.Mode().IsRegular() && st.Size() > 1024
+}
+
+func (q *singalongQueue) status(id string) singalongStatus {
+	if !q.available() {
+		return singalongStatus{State: "unavailable", Error: "Karaoke isn't set up on this server."}
+	}
+	if q.isReady(id) {
+		return singalongStatus{State: "ready"}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.current == id {
+		return singalongStatus{State: "processing", Progress: q.progress}
+	}
+	for i, job := range q.pending {
+		if job.songID == id {
+			ahead := i
+			if q.current != "" {
+				ahead++
+			}
+			return singalongStatus{State: "queued", Ahead: ahead}
+		}
+	}
+	if f, ok := q.failures[id]; ok {
+		if time.Since(f.at) < q.cfg.FailureTTL {
+			return singalongStatus{State: "failed", Error: f.msg}
+		}
+		delete(q.failures, id)
+	}
+	return singalongStatus{State: "none"}
+}
+
+// enqueue adds a song. `now` puts it at the front (the song playing);
+// otherwise it waits at the back (prefetching the next one). A song that
+// failed recently is not retried until the failure expires.
+func (q *singalongQueue) enqueue(id string, creds subsonicCreds, now bool) singalongStatus {
+	st := q.status(id)
+	if st.State != "none" && st.State != "queued" {
+		return st
+	}
+	q.mu.Lock()
+	idx := -1
+	for i, job := range q.pending {
+		if job.songID == id {
+			idx = i
+			break
+		}
+	}
+	job := singalongJob{songID: id, creds: creds}
+	switch {
+	case idx >= 0 && now && idx > 0:
+		q.pending = append(q.pending[:idx], q.pending[idx+1:]...)
+		q.pending = append([]singalongJob{job}, q.pending...)
+	case idx >= 0:
+		// already queued where it should be
+	case len(q.pending) >= q.cfg.MaxQueue && !now:
+		q.mu.Unlock()
+		return singalongStatus{State: "none", Error: "queue full"}
+	case now:
+		q.pending = append([]singalongJob{job}, q.pending...)
+		if len(q.pending) > q.cfg.MaxQueue {
+			q.pending = q.pending[:q.cfg.MaxQueue]
+		}
+	default:
+		q.pending = append(q.pending, job)
+	}
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+	return q.status(id)
+}
+
+func (q *singalongQueue) popNext() (singalongJob, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.pending) == 0 {
+		return singalongJob{}, false
+	}
+	job := q.pending[0]
+	q.pending = q.pending[1:]
+	q.current = job.songID
+	q.progress = 0
+	return job, true
+}
+
+func (q *singalongQueue) finish(id string, err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.current = ""
+	q.progress = 0
+	if err != nil {
+		q.failures[id] = singalongFailure{at: time.Now(), msg: err.Error()}
+	} else {
+		delete(q.failures, id)
+	}
+}
+
+func (q *singalongQueue) setProgress(id string, p float64) {
+	q.mu.Lock()
+	if q.current == id && p > q.progress {
+		q.progress = p
+	}
+	q.mu.Unlock()
+}
+
+func (q *singalongQueue) run(ctx context.Context) {
+	if q == nil {
+		return
+	}
+	tmp := filepath.Join(q.cfg.Dir, "tmp")
+	_ = os.RemoveAll(tmp) // leftovers from a restart mid-job
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		logf("singalong: %v", err)
+		return
+	}
+	if !q.available() {
+		return
+	}
+	for {
+		job, ok := q.popNext()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-q.notify:
+				continue
+			}
+		}
+		start := time.Now()
+		err := q.process(ctx, job)
+		q.finish(job.songID, err)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			logf("singalong %s: failed after %s: %v", job.songID, time.Since(start).Round(time.Second), err)
+			continue
+		}
+		logf("singalong %s: ready in %s", job.songID, time.Since(start).Round(time.Second))
+		q.evict(job.songID)
+	}
+}
+
+func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
+	if q.isReady(job.songID) {
+		return nil
+	}
+	tmp := filepath.Join(q.cfg.Dir, "tmp")
+	src, err := q.fetchOriginal(ctx, job, tmp)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(src)
+
+	// ffmpeg picks the container from the extension, so keep .m4a on the
+	// scratch name; rename only once it's whole.
+	part := filepath.Join(tmp, job.songID+".part.m4a")
+	defer os.Remove(part)
+	runCtx, cancel := context.WithTimeout(ctx, q.cfg.Timeout)
+	defer cancel()
+	args := append(append([]string{}, q.cfg.Separator[1:]...), src, part)
+	cmd := exec.CommandContext(runCtx, q.cfg.Separator[0], args...) //nolint:gosec // operator-configured argv
+	cmd.Env = append(os.Environ(), "TORCH_HOME="+filepath.Join(q.cfg.Dir, "models"))
+	var stderr tailBuffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start separator: %w", err)
+	}
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		if rest, ok := strings.CutPrefix(sc.Text(), "PROGRESS "); ok {
+			if p, err := strconv.ParseFloat(strings.TrimSpace(rest), 64); err == nil {
+				q.setProgress(job.songID, clampUnit(p))
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		if runCtx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("separator timed out after %s", q.cfg.Timeout)
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("separator: %s", lastLine(msg))
+	}
+	st, err := os.Stat(part)
+	if err != nil || st.Size() <= 1024 {
+		return errors.New("separator wrote no audio")
+	}
+	return os.Rename(part, q.readyPath(job.songID))
+}
+
+// fetchOriginal downloads the library file as the requester (Navidrome
+// enforces their access). Falls back to stream?format=raw when downloads are
+// disabled for the user.
+func (q *singalongQueue) fetchOriginal(ctx context.Context, job singalongJob, dir string) (string, error) {
+	var lastErr error
+	for _, endpoint := range []string{"download", "stream"} {
+		v := url.Values{}
+		v.Set("u", job.creds.user)
+		v.Set("t", job.creds.token)
+		v.Set("s", job.creds.salt)
+		v.Set("v", "1.16.1")
+		v.Set("c", "drome-server")
+		v.Set("id", job.songID)
+		if endpoint == "stream" {
+			v.Set("format", "raw")
+		}
+		path, err := q.download(ctx, q.navidrome+"/rest/"+endpoint+".view?"+v.Encode(), dir, job.songID)
+		if err == nil {
+			return path, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		lastErr = err
+	}
+	return "", fmt.Errorf("fetch original: %w", lastErr)
+}
+
+func (q *singalongQueue) download(ctx context.Context, rawURL, dir, id string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := q.httpClient.Do(req)
+	if err != nil {
+		return "", errors.New(redactCreds(err.Error()))
+	}
+	defer resp.Body.Close()
+	ctype := resp.Header.Get("Content-Type")
+	// Subsonic reports errors as a 200 with a JSON/XML body.
+	if resp.StatusCode != http.StatusOK || strings.Contains(ctype, "json") || strings.Contains(ctype, "xml") {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", fmt.Errorf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	path := filepath.Join(dir, id+".src"+audioExtension(ctype))
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	const maxBytes = 1 << 30
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxBytes+1))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > maxBytes {
+		err = errors.New("original is over 1 GB")
+	}
+	if err == nil && n == 0 {
+		err = errors.New("empty response")
+	}
+	if err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func audioExtension(ctype string) string {
+	mt, _, _ := mime.ParseMediaType(ctype)
+	switch mt {
+	case "audio/flac", "audio/x-flac":
+		return ".flac"
+	case "audio/mpeg", "audio/mp3":
+		return ".mp3"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac":
+		return ".m4a"
+	case "audio/ogg", "audio/opus":
+		return ".ogg"
+	case "audio/wav", "audio/x-wav", "audio/wave":
+		return ".wav"
+	}
+	return ".audio"
+}
+
+var credParamRe = regexp.MustCompile(`([?&](?:t|s)=)[^&\s"]+`)
+
+func redactCreds(s string) string {
+	return credParamRe.ReplaceAllString(s, "${1}…")
+}
+
+// evict deletes the least recently played instrumentals until the cache
+// fits, never the one just made.
+func (q *singalongQueue) evict(keep string) {
+	entries, err := os.ReadDir(q.cfg.Dir)
+	if err != nil {
+		return
+	}
+	type file struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var files []file
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".m4a") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, file{filepath.Join(q.cfg.Dir, e.Name()), info.Size(), info.ModTime()})
+		total += info.Size()
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	for _, f := range files {
+		if total <= q.cfg.MaxCacheBytes {
+			return
+		}
+		if f.path == q.readyPath(keep) {
+			continue
+		}
+		if os.Remove(f.path) == nil {
+			total -= f.size
+		}
+	}
+}
+
+// tailBuffer keeps the last few KB a subprocess wrote.
+type tailBuffer struct{ b []byte }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 4096 {
+		t.b = t.b[len(t.b)-4096:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
+
+func clampUnit(p float64) float64 {
+	if p < 0 {
+		return 0
+	}
+	if p > 1 {
+		return 1
+	}
+	return p
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// MARK: - HTTP
+
+func (s *server) registerSingalongRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /singalong", s.requireAuth(s.handleSingalongInfo))
+	mux.HandleFunc("GET /singalong/{id}", s.requireAuth(s.handleSingalongStatus))
+	mux.HandleFunc("POST /singalong/{id}", s.requireAuth(s.handleSingalongRequest))
+	mux.HandleFunc("GET /singalong/{id}/audio.m4a", s.requireAuth(s.handleSingalongAudio))
+}
+
+// GET /singalong → {"available": bool}
+func (s *server) handleSingalongInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"available": s.singalong.available()})
+}
+
+func singalongID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if !singalongIDRe.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "bad song id")
+		return "", false
+	}
+	return id, true
+}
+
+// GET /singalong/{id} → singalongStatus
+func (s *server) handleSingalongStatus(w http.ResponseWriter, r *http.Request) {
+	id, ok := singalongID(w, r)
+	if !ok {
+		return
+	}
+	if s.singalong == nil {
+		writeJSON(w, http.StatusOK, singalongStatus{State: "unavailable", Error: "Karaoke is turned off on this server."})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.singalong.status(id))
+}
+
+// POST /singalong/{id}?when=now|later → singalongStatus
+func (s *server) handleSingalongRequest(w http.ResponseWriter, r *http.Request) {
+	id, ok := singalongID(w, r)
+	if !ok {
+		return
+	}
+	if s.singalong == nil {
+		writeJSON(w, http.StatusOK, singalongStatus{State: "unavailable", Error: "Karaoke is turned off on this server."})
+		return
+	}
+	user, token, salt := requestCreds(r)
+	creds := subsonicCreds{user: user, token: token, salt: salt}
+	writeJSON(w, http.StatusOK, s.singalong.enqueue(id, creds, r.URL.Query().Get("when") != "later"))
+}
+
+// GET /singalong/{id}/audio.m4a — the instrumental, with Range support.
+func (s *server) handleSingalongAudio(w http.ResponseWriter, r *http.Request) {
+	id, ok := singalongID(w, r)
+	if !ok {
+		return
+	}
+	if s.singalong == nil || !s.singalong.isReady(id) {
+		writeError(w, http.StatusNotFound, "not ready")
+		return
+	}
+	path := s.singalong.readyPath(id)
+	f, err := os.Open(path)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not ready")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// Mark as recently played for eviction (first request of a play only).
+	if r.Header.Get("Range") == "" || strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
+	// Set explicitly: slim images may lack a MIME table, and AVPlayer is strict.
+	w.Header().Set("Content-Type", "audio/mp4")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	http.ServeContent(w, r, id+".m4a", info.ModTime(), f)
+}
