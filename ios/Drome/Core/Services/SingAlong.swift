@@ -11,6 +11,8 @@ extension Notification.Name {
 struct SingAlongStatus: Decodable, Equatable {
     /// ready | queued | processing | failed | none | unavailable
     var state: String
+    /// Vocal levels (percent) the companion premixed, when ready. 0 = instrumental.
+    var levels: [Int]?
     var progress: Double?
     var ahead: Int?
     var error: String?
@@ -24,6 +26,9 @@ struct SingAlongStatus: Decodable, Equatable {
 /// instrumental, polls until it's ready, then hands the URL to PlayerEngine,
 /// which swaps sources at the same position. The next song is requested in
 /// the background so it's usually ready by the time it starts.
+///
+/// Vocal level: the companion premixes a few levels per song (e.g. 0/20/45%);
+/// 100 means the normal track. Changing it swaps to that mix at the same spot.
 @MainActor
 final class SingAlongController: ObservableObject {
     enum Phase: Equatable {
@@ -42,6 +47,15 @@ final class SingAlongController: ObservableObject {
 
     @Published private(set) var isEnabled = false
     @Published private(set) var phase: Phase = .off
+    /// Percent of the original vocals to keep; 100 = the normal track.
+    @Published private(set) var vocalLevel: Int
+    /// Stops for the vocal control: the companion's levels plus 100.
+    @Published private(set) var levelStops: [Int] = [0, 100]
+
+    static let originalLevel = 100
+    private static let vocalLevelKey = "drome.karaoke.vocalLevel"
+    /// Songs known to be ready, with the levels the companion made for them.
+    private var readyLevels: [String: [Int]] = [:]
 
     private unowned let session: AppSession
     private var player: PlayerEngine { session.player }
@@ -54,6 +68,36 @@ final class SingAlongController: ObservableObject {
 
     init(session: AppSession) {
         self.session = session
+        vocalLevel = UserDefaults.standard.object(forKey: Self.vocalLevelKey) as? Int ?? 0
+    }
+
+    /// Move the vocal control; applies to the playing song (swap at the same
+    /// spot) and the prepared next one.
+    func setVocalLevel(_ level: Int) {
+        guard level != vocalLevel else { return }
+        vocalLevel = level
+        UserDefaults.standard.set(level, forKey: Self.vocalLevelKey)
+        DromeDiagnostics.logPlayer("karaoke vocals \(level)%")
+        guard isEnabled, let client = session.wishlist else { return }
+        for id in readyLevels.keys {
+            player.setSingAlongSource(sourceURL(for: id, client: client), for: id)
+        }
+    }
+
+    /// The mix to play for a ready song at the current vocal level (nil =
+    /// the normal track). A level this song wasn't made with falls back to
+    /// the nearest one below it.
+    private func sourceURL(for songID: String, client: DromeWishlistClient) -> URL? {
+        guard vocalLevel < Self.originalLevel, let levels = readyLevels[songID] else { return nil }
+        let level = levels.filter { $0 <= vocalLevel }.max() ?? 0
+        return client.singAlongAudioURL(songId: songID, vocals: level)
+    }
+
+    private func noteReady(_ songID: String, levels: [Int]?) {
+        let made = (levels?.isEmpty == false ? levels! : [0]).sorted()
+        readyLevels[songID] = made
+        let stops = made + [Self.originalLevel]
+        if stops != levelStops { levelStops = stops }
     }
 
     func toggle() {
@@ -96,6 +140,7 @@ final class SingAlongController: ObservableObject {
         currentObserver = nil
         abandonObserver = nil
         requestedAhead.removeAll()
+        readyLevels.removeAll()
         player.clearSingAlongSources()
         DromeDiagnostics.logPlayer("karaoke mode off")
     }
@@ -166,11 +211,8 @@ final class SingAlongController: ObservableObject {
             if let reply = status {
                 switch reply.state {
                 case "ready":
-                    guard let url = client.singAlongAudioURL(songId: song.id) else {
-                        phase = .songFailed("Couldn't build the karaoke link.")
-                        return
-                    }
-                    player.setSingAlongSource(url, for: song.id)
+                    noteReady(song.id, levels: reply.levels)
+                    player.setSingAlongSource(sourceURL(for: song.id, client: client), for: song.id)
                     phase = .on
                     await prepareNext(client: client)
                     return
@@ -207,26 +249,51 @@ final class SingAlongController: ObservableObject {
         }
     }
 
-    /// Queue the next song behind the playing one, and if it's already
-    /// ready, hand it to the engine so it starts as an instrumental.
+    /// Queue the next song behind the playing one and wait (while this song
+    /// plays) for it to be ready, then hand it to the engine so it starts as
+    /// karaoke instead of switching a moment in.
     private func prepareNext(client: DromeWishlistClient) async {
         guard let next = (player.userQueue.first ?? player.contextQueue.first)?.song,
               next.preview?.isEmpty ?? true else { return }
-        let status: SingAlongStatus?
+        let nextIsStillNext = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return (self.player.userQueue.first ?? self.player.contextQueue.first)?.song.id == next.id
+        }
+        var status: SingAlongStatus?
         if requestedAhead.contains(next.id) {
             status = try? await client.singAlongStatus(songId: next.id)
         } else {
             requestedAhead.insert(next.id)
             status = try? await client.requestSingAlong(songId: next.id, now: false)
         }
-        guard !Task.isCancelled, isEnabled, status?.state == "ready",
-              let url = client.singAlongAudioURL(songId: next.id) else { return }
-        player.setSingAlongSource(url, for: next.id)
+        // ~10 minutes at most; the follow task is cancelled on a song change.
+        for _ in 0..<120 {
+            guard !Task.isCancelled, isEnabled, nextIsStillNext() else { return }
+            switch status?.state {
+            case "ready":
+                noteReady(next.id, levels: status?.levels)
+                player.setSingAlongSource(sourceURL(for: next.id, client: client), for: next.id)
+                return
+            case "queued", "processing", nil:
+                try? await Task.sleep(for: .seconds(5))
+                status = try? await client.singAlongStatus(songId: next.id)
+            default: // failed / none / unavailable: the song gets its own try when it plays
+                return
+            }
+        }
     }
 
     private func stop(because reason: String) {
         turnOff()
         phase = .unavailable(reason)
+    }
+
+    static func label(forLevel level: Int) -> String {
+        switch level {
+        case 0: return "No vocals"
+        case originalLevel: return "Original"
+        default: return "\(level)% vocals"
+        }
     }
 
     /// One line for the lyrics header, or nil when there's nothing to say.

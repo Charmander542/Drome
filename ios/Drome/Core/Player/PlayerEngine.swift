@@ -2868,8 +2868,25 @@ final class PlayerEngine: ObservableObject {
     }
 
     private var isPlayingSingAlong: Bool {
-        guard let url = (player.currentItem?.asset as? AVURLAsset)?.url else { return false }
-        return Self.isSingAlongURL(url)
+        playingSingAlongKey != nil
+    }
+
+    /// Which song and vocal level a karaoke URL plays ("<id>/audio.m4a?vocals=20"),
+    /// ignoring the auth query items that change per request. Nil otherwise.
+    static func singAlongKey(_ url: URL?) -> String? {
+        guard let url, isSingAlongURL(url) else { return nil }
+        let vocals = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "vocals" })?.value ?? "0"
+        return "\(url.path)?vocals=\(vocals)"
+    }
+
+    /// Key of the instrumental the player is on — only if it's the current
+    /// song's (a stale item from the previous song doesn't count).
+    private var playingSingAlongKey: String? {
+        guard let song = current?.song,
+              let key = Self.singAlongKey((player.currentItem?.asset as? AVURLAsset)?.url),
+              key.contains("/singalong/\(song.id)/") else { return nil }
+        return key
     }
 
     /// Point `songID` at an instrumental (or back to normal with nil). When
@@ -2897,15 +2914,17 @@ final class PlayerEngine: ObservableObject {
     private func reconcileSingAlongSource(attempt: Int = 0) {
         singAlongSwapTask?.cancel()
         singAlongSwapTask = nil
-        guard let song = current?.song, player.currentItem != nil else { return }
-        let wantsInstrumental = singAlongURL(for: song) != nil
-        guard wantsInstrumental != isPlayingSingAlong else { return }
+        guard let song = current?.song else { return }
         #if os(tvOS)
         let quietLeft: TimeInterval = 0
         #else
         let quietLeft = recoveryQuietUntil.timeIntervalSinceNow
         #endif
-        if (isPlayerTransitioning || quietLeft > 0), attempt < 20 {
+        // Mid-rebuild there's no settled item to compare against (the new
+        // song's item may already be the right one, just not inserted yet),
+        // so look again once the player is idle rather than queue a swap.
+        let settling = isPlayerTransitioning || player.currentItem == nil || quietLeft > 0
+        if settling, attempt < 20 {
             let songID = song.id
             let wait = min(max(quietLeft + 0.1, 0.25), 4)
             singAlongSwapTask = Task { @MainActor [weak self] in
@@ -2915,7 +2934,11 @@ final class PlayerEngine: ObservableObject {
             }
             return
         }
-        DromeDiagnostics.logPlayer("karaoke \(wantsInstrumental ? "on" : "off") → swap source")
+        guard player.currentItem != nil else { return }
+        let wanted = Self.singAlongKey(singAlongURL(for: song))
+        guard wanted != playingSingAlongKey else { return }
+        DromeDiagnostics.logPlayer(
+            "karaoke \(wanted.map { "→ \($0.split(separator: "?").last ?? "")" } ?? "off") → swap source")
         scheduleStreamFormatRebuild(pending: \.pendingSingAlongRebuild)
     }
 

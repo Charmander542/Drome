@@ -580,9 +580,12 @@ struct DromeWishlistClient {
             extraQuery: [URLQueryItem(name: "when", value: now ? "now" : "later")])
     }
 
-    /// Streamable instrumental; auth rides in the query like Subsonic streams.
-    func singAlongAudioURL(songId: String) -> URL? {
-        try? url("/singalong/\(Self.pathSafe(songId))/audio.m4a")
+    /// Streamable karaoke mix with vocals at `vocals`% (0 = instrumental; one
+    /// of the ready status's levels). Auth rides in the query like Subsonic streams.
+    func singAlongAudioURL(songId: String, vocals: Int) -> URL? {
+        try? url(
+            "/singalong/\(Self.pathSafe(songId))/audio.m4a",
+            extraQuery: [URLQueryItem(name: "vocals", value: String(vocals))])
     }
 
     private static func pathSafe(_ id: String) -> String {

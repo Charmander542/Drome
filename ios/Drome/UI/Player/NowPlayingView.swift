@@ -1731,7 +1731,10 @@ struct NowPlayingView: View {
             }
         }
         .overlay(alignment: .top) {
-            SingAlongStatusBanner(controller: session.singAlong)
+            VStack(spacing: 6) {
+                SingAlongStatusBanner(controller: session.singAlong)
+                SingAlongVocalControl(controller: session.singAlong)
+            }
         }
     }
 
@@ -2265,5 +2268,72 @@ private struct SingAlongStatusBanner: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: controller.statusLine)
+    }
+}
+
+/// "Vocals" stops (No vocals · 20% · 45% · Original) while karaoke is on.
+/// Applies on release, not per drag tick — each stop is a source swap.
+private struct SingAlongVocalControl: View {
+    @ObservedObject var controller: SingAlongController
+    @State private var dragIndex: Double?
+
+    private var stops: [Int] { controller.levelStops }
+
+    private var currentIndex: Double {
+        let level = controller.vocalLevel
+        let idx = stops.lastIndex(where: { $0 <= level }) ?? 0
+        return Double(idx)
+    }
+
+    private var shownLevel: Int {
+        let idx = Int((dragIndex ?? currentIndex).rounded())
+        return stops[min(max(idx, 0), stops.count - 1)]
+    }
+
+    var body: some View {
+        Group {
+            if controller.isEnabled, controller.phase == .on, stops.count > 1 {
+                HStack(spacing: 10) {
+                    Image(systemName: "music.mic")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.7))
+                    Slider(
+                        value: Binding(
+                            get: { dragIndex ?? currentIndex },
+                            set: { dragIndex = $0 }),
+                        in: 0...Double(stops.count - 1),
+                        step: 1,
+                        onEditingChanged: { editing in
+                            guard !editing else { return }
+                            let level = shownLevel
+                            dragIndex = nil
+                            controller.setVocalLevel(level)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        })
+                        .tint(DromeTheme.accent)
+                        .frame(maxWidth: 160)
+                    Text(SingAlongController.label(forLevel: shownLevel))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 78, alignment: .leading)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.top, 4)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Vocals")
+                .accessibilityValue(SingAlongController.label(forLevel: shownLevel))
+                .accessibilityAdjustableAction { direction in
+                    let idx = Int(currentIndex)
+                    let next = direction == .increment ? idx + 1 : idx - 1
+                    guard stops.indices.contains(next) else { return }
+                    controller.setVocalLevel(stops[next])
+                }
+                .accessibilityIdentifier("drome.lyrics.karaoke-vocals")
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: controller.phase)
     }
 }
