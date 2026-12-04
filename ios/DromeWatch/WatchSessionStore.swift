@@ -38,6 +38,7 @@ final class WatchSessionStore: NSObject, ObservableObject, WCSessionDelegate {
 
         var message = extras
         message[WatchBridgeKey.command] = command.rawValue
+        message[WatchBridgeKey.sentAt] = Date().timeIntervalSince1970
         let session = WCSession.default
         guard session.activationState == .activated else {
             pendingOutbound.append(message)

@@ -265,6 +265,13 @@ VALUES(?,?,?,?,?,?,?,0)`,
 }
 
 func (s *wishlistStore) listConnectCommands(owner, deviceID string, after float64) ([]connectCommand, error) {
+	// Expired rows are only deleted on the next enqueue, so filter them here
+	// too: a "play" sent while the target app was closed must not start
+	// music when the app is next opened, hours later.
+	cutoff := float64(time.Now().Add(-connectCommandTTL).UnixMilli()) / 1000.0
+	if after < cutoff {
+		after = cutoff
+	}
 	rows, err := s.db.Query(`
 SELECT id, owner, type, from_device_id, target_device_id, seek_to, created_at
 FROM connect_commands

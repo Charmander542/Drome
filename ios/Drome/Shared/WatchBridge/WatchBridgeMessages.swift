@@ -12,6 +12,9 @@ enum WatchBridgeKey {
     static let volumeDelta = "volumeDelta"
     static let artworkSongId = "artworkSongId"
     static let artworkJPEG = "artworkJPEG"
+    /// Seconds since 1970 when the Watch sent a command. Queued
+    /// (`transferUserInfo`) commands can reach the phone hours later.
+    static let sentAt = "sentAt"
 }
 
 enum WatchCommand: String, Codable {

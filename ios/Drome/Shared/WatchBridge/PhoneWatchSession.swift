@@ -360,8 +360,38 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        // transferUserInfo is the Watch's fallback when the phone app isn't
+        // running, and iOS hands the whole backlog over on the next launch.
+        // A play/pause tapped an hour ago must not start music when the app
+        // is opened, so stale playback commands are dropped.
+        if Self.isStaleQueuedPlaybackCommand(userInfo, now: Date()) {
+            let raw = userInfo[WatchBridgeKey.command] as? String ?? "?"
+            DispatchQueue.main.async {
+                DromeDiagnostics.logPlayer("watch: dropped stale queued \(raw)")
+            }
+            return
+        }
         DispatchQueue.main.async {
             _ = PhoneWatchSession.shared.handleIncomingMessage(userInfo, replyHandler: nil)
+        }
+    }
+
+    /// How old a queued Watch playback command can be and still run.
+    nonisolated static let queuedPlaybackCommandMaxAge: TimeInterval = 30
+
+    /// True for a queued playback command (play/pause, skip, start something,
+    /// volume) older than `queuedPlaybackCommandMaxAge`, or with no send time
+    /// (an older Watch build). Likes and ratings still apply late.
+    nonisolated static func isStaleQueuedPlaybackCommand(_ message: [String: Any], now: Date) -> Bool {
+        guard let raw = message[WatchBridgeKey.command] as? String,
+              let command = WatchCommand(rawValue: raw) else { return false }
+        switch command {
+        case .togglePlay, .next, .previous, .playContext, .playPlaylist,
+             .adjustVolume, .startSongRadio:
+            guard let sentAt = message[WatchBridgeKey.sentAt] as? Double else { return true }
+            return now.timeIntervalSince1970 - sentAt > queuedPlaybackCommandMaxAge
+        case .toggleLike, .toggleOutOfRotation, .setRating, .requestSync:
+            return false
         }
     }
 }
