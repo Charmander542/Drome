@@ -201,8 +201,30 @@ func TestSingalongQueueOrder(t *testing.T) {
 	if st := q.status("next2"); st.Ahead != 0 {
 		t.Fatalf("now didn't move next2 to the front: %+v", st)
 	}
-	if len(q.pending) != 3 {
-		t.Fatalf("queue %d", len(q.pending))
+	// The user moved on to next2, so their "playing" request is stale.
+	if st := q.status("playing"); st.State != "none" || len(q.pending) != 2 {
+		t.Fatalf("playing=%+v queue=%d", st, len(q.pending))
+	}
+}
+
+func TestSingalongSkippingDropsStaleNowRequests(t *testing.T) {
+	q := newTestSingalong(t, "http://127.0.0.1:1")
+	q.cfg.MaxQueue = 10
+	other := subsonicCreds{user: "alex", token: "t", salt: "s"}
+	q.enqueue("ahead", testCreds, false)
+	q.enqueue("alexs", other, true)
+	q.enqueue("song1", testCreds, true)
+	q.enqueue("song2", testCreds, true) // skipped past song1
+	if st := q.status("song1"); st.State != "none" {
+		t.Fatalf("stale now request kept: %+v", st)
+	}
+	for _, id := range []string{"song2", "alexs", "ahead"} {
+		if st := q.status(id); st.State != "queued" {
+			t.Fatalf("%s dropped: %+v", id, st)
+		}
+	}
+	if st := q.status("song2"); st.Ahead != 0 {
+		t.Fatalf("song2 not first: %+v", st)
 	}
 }
 

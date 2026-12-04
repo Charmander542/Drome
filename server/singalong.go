@@ -42,6 +42,7 @@ type singalongConfig struct {
 	MaxCacheBytes int64
 	FailureTTL    time.Duration
 	MaxQueue      int
+	Nice          bool // run the separator at low priority (Navidrome shares the CPU)
 }
 
 func singalongConfigFromEnv(dbPath string) singalongConfig {
@@ -62,6 +63,7 @@ func singalongConfigFromEnv(dbPath string) singalongConfig {
 		MaxCacheBytes: int64(envInt("DROME_SINGALONG_CACHE_MB", 4096)) << 20,
 		FailureTTL:    envDuration("DROME_SINGALONG_FAILURE_TTL", time.Hour),
 		MaxQueue:      envInt("DROME_SINGALONG_MAX_QUEUE", 20),
+		Nice:          strings.ToLower(envOr("DROME_SINGALONG_NICE", "true")) != "false",
 	}
 }
 
@@ -72,6 +74,7 @@ var singalongIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 type singalongJob struct {
 	songID string
 	creds  subsonicCreds
+	now    bool // requested for the playing song (vs a prefetch)
 }
 
 type singalongFailure struct {
@@ -198,7 +201,26 @@ func (q *singalongQueue) enqueue(id string, creds subsonicCreds, now bool) singa
 			break
 		}
 	}
-	job := singalongJob{songID: id, creds: creds}
+	job := singalongJob{songID: id, creds: creds, now: now}
+	if now {
+		// Skipping through songs shouldn't queue a separation for each one:
+		// this person's earlier "playing now" requests are stale.
+		kept := q.pending[:0]
+		for _, j := range q.pending {
+			if j.now && j.songID != id && j.creds.user == creds.user {
+				continue
+			}
+			kept = append(kept, j)
+		}
+		q.pending = kept
+		idx = -1
+		for i, j := range q.pending {
+			if j.songID == id {
+				idx = i
+				break
+			}
+		}
+	}
 	switch {
 	case idx >= 0 && now && idx > 0:
 		q.pending = append(q.pending[:idx], q.pending[idx+1:]...)
@@ -312,8 +334,15 @@ func (q *singalongQueue) process(ctx context.Context, job singalongJob) error {
 	defer os.Remove(part)
 	runCtx, cancel := context.WithTimeout(ctx, q.cfg.Timeout)
 	defer cancel()
-	args := append(append([]string{}, q.cfg.Separator[1:]...), src, part)
-	cmd := exec.CommandContext(runCtx, q.cfg.Separator[0], args...) //nolint:gosec // operator-configured argv
+	argv := append(append([]string{}, q.cfg.Separator...), src, part)
+	if q.cfg.Nice {
+		if nice, err := exec.LookPath("nice"); err == nil {
+			// Navidrome may be transcoding the song being listened to on
+			// this same CPU; keep it ahead of separation.
+			argv = append([]string{nice, "-n", "10"}, argv...)
+		}
+	}
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) //nolint:gosec // operator-configured argv
 	cmd.Env = append(os.Environ(), "TORCH_HOME="+filepath.Join(q.cfg.Dir, "models"))
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
