@@ -453,8 +453,11 @@ enum PlaybackResilience {
     /// How long rebuild may await EQ `loadTracks` before inserting dry.
     /// Remote assets can hang indefinitely when the stream host is unreachable;
     /// local files should resolve quickly so they get a little more headroom.
+    /// Remote gets 3s: until 2026-12-03 this timeout never actually fired
+    /// (see `withDeadline`), so EQ always attached eventually. 1.2s dropped EQ
+    /// on slow away links (~0.5s RTT); 3s keeps it and still bounds a hang.
     static func equalizerAttachTimeoutSeconds(isFileURL: Bool) -> TimeInterval {
-        isFileURL ? 2.0 : 1.2
+        isFileURL ? 2.0 : 3.0
     }
 
     /// Seconds before an unfinished rebuild is abandoned. Normal rebuilds take

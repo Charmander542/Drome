@@ -331,12 +331,11 @@ enum PlaybackResilienceTests {
 
         print("=== rebuild EQ attach timeout ===")
         expect(
-            PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false) <= 1.5,
-            "remote EQ attach times out quickly")
+            PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false) <= 3.0,
+            "remote EQ attach is bounded")
         expect(
-            PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: true)
-                > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false),
-            "local EQ attach gets more headroom than remote")
+            PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false) >= 2.0,
+            "remote EQ attach survives a slow away link (~0.5s RTT)")
 
         print("=== paused-wanting ladder (Candy Cane Lane, 2026-12-03) ===")
         expect(
@@ -356,7 +355,7 @@ enum PlaybackResilienceTests {
         print("=== rebuild watchdog ===")
         expect(
             PlaybackResilience.rebuildWatchdogSeconds
-                > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: true) + 2,
+                >= PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false) * 2,
             "watchdog leaves room for a slow-but-healthy EQ attach")
         expect(
             PlaybackResilience.rebuildWatchdogSeconds < PlaybackResilience.firstByteTimeoutSeconds,
