@@ -142,14 +142,15 @@ enum PlaybackResilience {
     }
 
     /// Karaoke instrumental in trouble: give up on it (play the normal track)
-    /// unless this is the first plain stall. Failed items, refused play and
-    /// a companion that never sends a first byte don't get better by retrying
+    /// unless this is the first stall or refused play. Failed items and a
+    /// companion that never sends a first byte don't get better by retrying
     /// the same file, and the MP3/no-EQ ladder doesn't apply to it.
     static func shouldAbandonSingAlong(
         reason: String, rebuildsSoFar: Int, awaitingFirstByte: Bool
     ) -> Bool {
+        // A refused play right after a swap/seek is common over a slow link
+        // (the new item isn't playable yet) — retry once, like a stall.
         if rebuildsSoFar >= 1 || awaitingFirstByte { return true }
-        if isPausedWantingRefusal(reason) { return true }
         let hard = ["failed", "first-byte", "ready-timeout", "rebuild-stuck"]
         return hard.contains { reason.contains($0) }
     }

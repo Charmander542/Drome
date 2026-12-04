@@ -229,6 +229,7 @@ final class PlayerEngine: ObservableObject {
     /// Karaoke turned on/off for the playing song — always rebuild, even if
     /// the route-format check thinks nothing changed.
     private var pendingSingAlongRebuild = false
+    private var singAlongSwapTask: Task<Void, Never>?
     /// Format rebuild (BT↔phone / AirPlay) must seek before play — skip the
     /// normal rebuildWindow auto-kick that would restart the song at 0:00.
     private var deferRebuildPlayback = false
@@ -2879,19 +2880,42 @@ final class PlayerEngine: ObservableObject {
         // Compare against what's actually playing, not the old value: a
         // source set ahead of time doesn't change an item already queued.
         guard current?.song.id == songID else { return }
-        let wantsInstrumental = current.map { singAlongURL(for: $0.song) != nil } ?? false
-        guard wantsInstrumental != isPlayingSingAlong else { return }
-        DromeDiagnostics.logPlayer("karaoke \(url == nil ? "off" : "on") → swap source")
-        scheduleStreamFormatRebuild(pending: \.pendingSingAlongRebuild)
+        reconcileSingAlongSource()
     }
 
     /// Karaoke off: every song back to its normal source.
     func clearSingAlongSources() {
-        let wasPlaying = isPlayingSingAlong
         singAlongSources.removeAll()
         singAlongAbandoned.removeAll()
-        guard wasPlaying, current != nil else { return }
-        DromeDiagnostics.logPlayer("karaoke off → swap source")
+        reconcileSingAlongSource()
+    }
+
+    /// Swap the playing item if it isn't the source karaoke wants. While a
+    /// rebuild or its quiet period is running, check again once it's over —
+    /// a pending format rebuild is only flushed when a rebuild *finishes*, so
+    /// a quick on→off inside the quiet window would otherwise never apply.
+    private func reconcileSingAlongSource(attempt: Int = 0) {
+        singAlongSwapTask?.cancel()
+        singAlongSwapTask = nil
+        guard let song = current?.song, player.currentItem != nil else { return }
+        let wantsInstrumental = singAlongURL(for: song) != nil
+        guard wantsInstrumental != isPlayingSingAlong else { return }
+        #if os(tvOS)
+        let quietLeft: TimeInterval = 0
+        #else
+        let quietLeft = recoveryQuietUntil.timeIntervalSinceNow
+        #endif
+        if (isPlayerTransitioning || quietLeft > 0), attempt < 20 {
+            let songID = song.id
+            let wait = min(max(quietLeft + 0.1, 0.25), 4)
+            singAlongSwapTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard let self, !Task.isCancelled, self.current?.song.id == songID else { return }
+                self.reconcileSingAlongSource(attempt: attempt + 1)
+            }
+            return
+        }
+        DromeDiagnostics.logPlayer("karaoke \(wantsInstrumental ? "on" : "off") → swap source")
         scheduleStreamFormatRebuild(pending: \.pendingSingAlongRebuild)
     }
 

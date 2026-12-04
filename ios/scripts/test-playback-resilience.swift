@@ -367,7 +367,7 @@ enum PlaybackResilienceTests {
                 reason: "stalled", rebuildsSoFar: 1, awaitingFirstByte: false),
             "second stall goes back to the normal track")
         for reason in ["failedToEnd", "current-item-failed", "first-byte-timeout",
-                       "ready-timeout", "rebuild-stuck", "paused-wanting"] {
+                       "ready-timeout", "rebuild-stuck"] {
             expect(
                 PlaybackResilience.shouldAbandonSingAlong(
                     reason: reason, rebuildsSoFar: 0, awaitingFirstByte: false),
@@ -381,6 +381,14 @@ enum PlaybackResilienceTests {
             !PlaybackResilience.shouldAbandonSingAlong(
                 reason: "paused-wanting-underrun", rebuildsSoFar: 0, awaitingFirstByte: false),
             "an underrun is a stall, retried once")
+        expect(
+            !PlaybackResilience.shouldAbandonSingAlong(
+                reason: "paused-wanting-retry", rebuildsSoFar: 0, awaitingFirstByte: false),
+            "one refused play after a swap retries the instrumental")
+        expect(
+            PlaybackResilience.shouldAbandonSingAlong(
+                reason: "paused-wanting-retry", rebuildsSoFar: 1, awaitingFirstByte: false),
+            "refused again → normal track")
 
         print("=== rebuild watchdog ===")
         expect(
