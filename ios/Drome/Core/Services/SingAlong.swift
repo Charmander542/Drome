@@ -26,10 +26,11 @@ struct SingAlongStatus: Decodable, Equatable {
 /// Demucs queue) in place of the normal track. Lives on the session so it
 /// survives leaving the Lyrics tab; deliberately not saved across launches.
 ///
-/// While on, it follows the playing song: asks the companion for its
-/// instrumental, polls until it's ready, then hands the URL to PlayerEngine,
-/// which swaps sources at the same position. The next song is requested in
-/// the background so it's usually ready by the time it starts.
+/// While on, it follows the playing song. The song it was turned on for is
+/// separated by the companion (polled until ready); the URL goes to
+/// PlayerEngine, which swaps sources at the same position. Later songs stay
+/// karaoke only if their karaoke version already exists — otherwise karaoke
+/// turns itself off rather than queueing a separation for every song.
 ///
 /// Vocal level: the companion premixes a few levels per song (e.g. 0/20/45%);
 /// 100 means the normal track. Changing it swaps to that mix at the same spot.
@@ -79,7 +80,12 @@ final class SingAlongController: ObservableObject {
     private var currentObserver: AnyCancellable?
     private var abandonObserver: AnyCancellable?
     private var serverAvailable: Bool?
-    private var requestedAhead: Set<String> = []
+    /// The song karaoke was turned on for — the only one it asks the
+    /// companion to separate. Later songs stay karaoke only if they're
+    /// already done; otherwise karaoke turns itself off.
+    private var startSongID: String?
+    /// Clears the "karaoke turned off" note after a few seconds.
+    private var noticeTask: Task<Void, Never>?
     private var followingSongID: String?
 
     init(session: AppSession) {
@@ -187,6 +193,8 @@ final class SingAlongController: ObservableObject {
         isEnabled = true
         phase = .checking
         lingerObserver = nil
+        noticeTask?.cancel()
+        startSongID = player.current?.song.id
         if serverAvailable == false { serverAvailable = nil } // maybe set up since
         DromeDiagnostics.logPlayer("karaoke mode on")
         currentObserver = player.$current
@@ -221,7 +229,7 @@ final class SingAlongController: ObservableObject {
         followingSongID = nil
         currentObserver = nil
         abandonObserver = nil
-        requestedAhead.removeAll()
+        startSongID = nil
 
         let playing = player.current?.song.id
         var keep: String?
@@ -276,6 +284,7 @@ final class SingAlongController: ObservableObject {
             followTask = nil
             return
         }
+        if startSongID == nil { startSongID = song.id } // turned on with nothing playing
         followTask = Task { [weak self] in
             await self?.follow(song)
         }
@@ -308,10 +317,24 @@ final class SingAlongController: ObservableObject {
 
         var failures = 0
         var status: SingAlongStatus?
-        do {
-            status = try await client.requestSingAlong(songId: song.id, now: true)
-        } catch {
-            failures += 1
+        if song.id != startSongID {
+            // A later song: only carry on if its karaoke version already
+            // exists — don't start a separation nobody asked for.
+            let reply = try? await client.singAlongStatus(songId: song.id)
+            guard !Task.isCancelled, isEnabled, player.current?.song.id == song.id else { return }
+            guard reply?.state == "ready" else {
+                if reply?.state == "unavailable" { serverAvailable = false }
+                DromeDiagnostics.logPlayer("karaoke: \(song.id) not ready (\(reply?.state ?? "no answer")) → off")
+                stopBriefly(because: "Karaoke off: this song doesn't have a karaoke version yet.")
+                return
+            }
+            status = reply
+        } else {
+            do {
+                status = try await client.requestSingAlong(songId: song.id, now: true)
+            } catch {
+                failures += 1
+            }
         }
         while !Task.isCancelled, isEnabled, player.current?.song.id == song.id {
             if let reply = status {
@@ -358,43 +381,36 @@ final class SingAlongController: ObservableObject {
         }
     }
 
-    /// Queue the next song behind the playing one and wait (while this song
-    /// plays) for it to be ready, then hand it to the engine so it starts as
-    /// karaoke instead of switching a moment in.
+    /// If the next song already has a karaoke version, hand it to the engine
+    /// so it starts as karaoke instead of switching a moment in. Never asks
+    /// for one to be made (see `startSongID`).
     private func prepareNext(client: DromeWishlistClient) async {
         guard let next = (player.userQueue.first ?? player.contextQueue.first)?.song,
-              next.preview?.isEmpty ?? true else { return }
-        let nextIsStillNext = { [weak self] () -> Bool in
-            guard let self else { return false }
-            return (self.player.userQueue.first ?? self.player.contextQueue.first)?.song.id == next.id
-        }
-        var status: SingAlongStatus?
-        if requestedAhead.contains(next.id) {
-            status = try? await client.singAlongStatus(songId: next.id)
-        } else {
-            requestedAhead.insert(next.id)
-            status = try? await client.requestSingAlong(songId: next.id, now: false)
-        }
-        // ~10 minutes at most; the follow task is cancelled on a song change.
-        for _ in 0..<120 {
-            guard !Task.isCancelled, isEnabled, nextIsStillNext() else { return }
-            switch status?.state {
-            case "ready":
-                if let status { noteReady(next.id, status: status, client: client) }
-                player.setSingAlongSource(sourceURL(for: next.id, client: client), for: next.id)
-                return
-            case "queued", "processing", nil:
-                try? await Task.sleep(for: .seconds(5))
-                status = try? await client.singAlongStatus(songId: next.id)
-            default: // failed / none / unavailable: the song gets its own try when it plays
-                return
-            }
-        }
+              next.preview?.isEmpty ?? true,
+              let status = try? await client.singAlongStatus(songId: next.id),
+              status.state == "ready",
+              !Task.isCancelled, isEnabled,
+              (player.userQueue.first ?? player.contextQueue.first)?.song.id == next.id
+        else { return }
+        noteReady(next.id, status: status, client: client)
+        player.setSingAlongSource(sourceURL(for: next.id, client: client), for: next.id)
     }
 
     private func stop(because reason: String) {
         turnOff()
         phase = .unavailable(reason)
+    }
+
+    /// `stop`, with the note going away by itself after a few seconds.
+    private func stopBriefly(because reason: String) {
+        stop(because: reason)
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled, !self.isEnabled,
+                  self.phase == .unavailable(reason) else { return }
+            self.phase = .off
+        }
     }
 
     static func label(forLevel level: Int) -> String {
