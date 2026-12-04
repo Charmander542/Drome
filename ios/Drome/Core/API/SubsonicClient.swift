@@ -111,8 +111,8 @@ final class SubsonicClient {
     // MARK: - Request plumbing
 
     func endpointURL(_ endpoint: String, parameters: [URLQueryItem] = [],
-                     stableMediaAuth: Bool = false) -> URL? {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+                     stableMediaAuth: Bool = false, base: URL? = nil) -> URL? {
+        guard var components = URLComponents(url: base ?? baseURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
         var path = components.path
@@ -130,8 +130,9 @@ final class SubsonicClient {
     @discardableResult
     func request<P: Decodable>(_ payload: P.Type, endpoint: String,
                                parameters: [URLQueryItem] = [],
-                               timeout: TimeInterval? = nil) async throws -> P {
-        guard let url = endpointURL(endpoint, parameters: parameters) else {
+                               timeout: TimeInterval? = nil,
+                               base: URL? = nil) async throws -> P {
+        guard let url = endpointURL(endpoint, parameters: parameters, base: base) else {
             throw SubsonicError.invalidURL
         }
         var urlRequest = URLRequest(url: url)
@@ -153,8 +154,11 @@ final class SubsonicClient {
     /// Login / reachability check. Uses a short per-request timeout so a dead host
     /// fails quickly without changing the long-lived session timeouts used for
     /// streaming and large downloads.
-    func ping(timeout: TimeInterval = 15) async throws {
-        _ = try await request(PingPayload.self, endpoint: "ping.view", timeout: timeout)
+    ///
+    /// `base` probes another server URL without switching to it, so a probe
+    /// never leaves requests pointed at a host that hasn't answered yet.
+    func ping(timeout: TimeInterval = 15, at base: URL? = nil) async throws {
+        _ = try await request(PingPayload.self, endpoint: "ping.view", timeout: timeout, base: base)
     }
 
     /// Kick off a Navidrome / Subsonic library rescan.

@@ -842,10 +842,24 @@ final class AppSession: ObservableObject, Identifiable {
             let delayNs: UInt64 = regained ? 400_000_000 : 1_200_000_000
             try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled, let self else { return }
-            let outcome = await ServerReachability.probeAndSelect(
+            var outcome = await ServerReachability.probeAndSelect(
                 client: self.client, account: self.account)
             DromeDiagnostics.logNetwork(
                 "reachability re-probe after path change → \(outcome.rawValue)")
+            // Back on home Wi-Fi the LAN server often isn't answering yet when
+            // the path flips, which strands playback on the away URL. Look
+            // again a couple of times; a newer path change cancels this.
+            for delay: UInt64 in [20, 90] {
+                guard outcome == .away || outcome == .unreachable,
+                      self.account.homeURL != nil,
+                      ConnectivityMonitor.lastHasWiFi else { return }
+                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                outcome = await ServerReachability.probeAndSelect(
+                    client: self.client, account: self.account)
+                DromeDiagnostics.logNetwork(
+                    "reachability home retry after \(delay)s → \(outcome.rawValue)")
+            }
         }
     }
 

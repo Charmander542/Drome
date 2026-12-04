@@ -7,20 +7,23 @@ enum ServerReachability {
         case home
         case away
         case unreachable
+        /// A newer probe superseded this one; nothing was changed.
+        case cancelled
     }
 
     /// Prefer home when it answers quickly; otherwise the away `serverURL`.
     /// Re-run after network path changes — a Tailscale reconnect should flip
     /// `baseURL` without requiring a force-quit.
+    ///
+    /// Candidates are pinged at their own URL and `baseURL` changes only once,
+    /// to a server that answered. A cancelled probe, or one where nothing
+    /// answered, leaves `baseURL` alone. (A cancelled probe used to fall
+    /// through both pings instantly and switch home → away on 2026-12-03,
+    /// rebuilding the playing track against a host that wasn't up.)
     @discardableResult
     static func probeAndSelect(client: SubsonicClient, account: Account) async -> Outcome {
         let previous = client.baseURL
-        let outcome: Outcome
-        if let home = account.homeURL {
-            outcome = await probeHomeThenAway(client: client, account: account, home: home)
-        } else {
-            outcome = await probeSingleServer(client: client, account: account)
-        }
+        let outcome = await probe(client: client, account: account)
         if client.baseURL != previous {
             NotificationCenter.default.post(
                 name: .dromeServerBaseURLChanged,
@@ -36,46 +39,66 @@ enum ServerReachability {
         return outcome
     }
 
-    private static func probeSingleServer(
-        client: SubsonicClient,
-        account: Account
-    ) async -> Outcome {
-        client.setBaseURL(account.serverURL)
-        do {
-            try await client.ping(timeout: 5)
-            DromeDiagnostics.logNetwork("reachability server OK \(account.serverURL.host ?? "")")
-            return .away
-        } catch {
-            DromeDiagnostics.logNetwork("reachability server failed \(account.serverURL.host ?? "")")
-            logUnreachableHint(account: account)
-            return .unreachable
-        }
+    private struct Candidate {
+        let url: URL
+        let outcome: Outcome
+        let timeout: TimeInterval
+        let label: String
     }
 
-    private static func probeHomeThenAway(
-        client: SubsonicClient,
-        account: Account,
-        home: URL
-    ) async -> Outcome {
-        // Prefer home when it answers quickly.
-        client.setBaseURL(home)
-        do {
-            try await client.ping(timeout: 2.5)
-            DromeDiagnostics.logNetwork("reachability home OK \(home.host ?? "")")
-            return .home
-        } catch {
-            DromeDiagnostics.logNetwork("reachability home failed → away")
+    private static func candidates(for account: Account) -> [Candidate] {
+        guard let home = account.homeURL else {
+            return [Candidate(url: account.serverURL, outcome: .away, timeout: 5, label: "server")]
         }
-        client.setBaseURL(account.serverURL)
-        do {
-            try await client.ping(timeout: 8)
-            DromeDiagnostics.logNetwork("reachability away OK \(account.serverURL.host ?? "")")
-            return .away
-        } catch {
-            DromeDiagnostics.logNetwork("reachability away also failed")
-            logUnreachableHint(account: account)
-            return .unreachable
+        return [
+            Candidate(url: home, outcome: .home, timeout: 2.5, label: "home"),
+            Candidate(url: account.serverURL, outcome: .away, timeout: 8, label: "away"),
+        ]
+    }
+
+    private static func probe(client: SubsonicClient, account: Account) async -> Outcome {
+        let list = candidates(for: account)
+        for (index, candidate) in list.enumerated() {
+            do {
+                try await client.ping(timeout: candidate.timeout, at: candidate.url)
+            } catch {
+                if Task.isCancelled || isCancellation(error) {
+                    DromeDiagnostics.logNetwork("reachability probe cancelled — keeping \(client.baseURL.host ?? "?")")
+                    return .cancelled
+                }
+                let next = index + 1 < list.count ? " → \(list[index + 1].label)" : ""
+                DromeDiagnostics.logNetwork(
+                    "reachability \(candidate.label) failed\(next) (\(failureSummary(error)))")
+                continue
+            }
+            if Task.isCancelled {
+                DromeDiagnostics.logNetwork("reachability probe cancelled — keeping \(client.baseURL.host ?? "?")")
+                return .cancelled
+            }
+            DromeDiagnostics.logNetwork("reachability \(candidate.label) OK \(candidate.url.host ?? "")")
+            client.setBaseURL(candidate.url)
+            return candidate.outcome
         }
+        // Keep the current base unless it isn't a candidate any more (Home
+        // network just removed in Settings) — then use the server URL.
+        if !list.contains(where: { $0.url == client.baseURL }) {
+            client.setBaseURL(account.serverURL)
+        }
+        DromeDiagnostics.logNetwork(
+            "reachability: nothing answered — keeping \(client.baseURL.host ?? "?")")
+        logUnreachableHint(account: account)
+        return .unreachable
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        return (error as? URLError)?.code == .cancelled
+    }
+
+    private static func failureSummary(_ error: Error) -> String {
+        if let url = error as? URLError { return "URLError \(url.code.rawValue)" }
+        let ns = error as NSError
+        return "\(ns.domain)#\(ns.code)"
     }
 
     /// Downloads keyed under a `192.168.*` host mean the primary Server URL is
