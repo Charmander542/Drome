@@ -472,4 +472,54 @@ final class LRCParserTimingTests: XCTestCase {
         XCTAssertEqual(LyricsClock.wordSweep(elapsedMs: 200 - lead, durationMs: 400), 0.5, accuracy: 0.001)
         XCTAssertEqual(LyricsClock.wordSweep(elapsedMs: 5000, durationMs: 400), 1)
     }
+
+    func testVoiceEndFindsTheSegmentAroundAWord() {
+        let segments = [
+            VocalSegment(startMs: 1000, endMs: 2400),
+            VocalSegment(startMs: 5000, endMs: 9000),
+        ]
+        // Inside a segment.
+        XCTAssertEqual(LyricsClock.voiceEndMs(afterMs: 2000, in: segments), 2400)
+        // Stamped a little before the voice comes in.
+        XCTAssertEqual(LyricsClock.voiceEndMs(afterMs: 4800, in: segments), 9000)
+        // Stamped just after the voice stopped still counts.
+        XCTAssertEqual(LyricsClock.voiceEndMs(afterMs: 2600, in: segments), 2400)
+        // Nothing sung near it.
+        XCTAssertNil(LyricsClock.voiceEndMs(afterMs: 3500, in: segments))
+        XCTAssertNil(LyricsClock.voiceEndMs(afterMs: 9800, in: segments))
+        XCTAssertNil(LyricsClock.voiceEndMs(afterMs: 100, in: []))
+    }
+
+    func testLastWordFillsUntilTheVoiceStopsNotTheNextLine() {
+        // Interpolated stamps stretch "night" to the next line at 8000.
+        let words = [
+            LRCParser.Word(text: "into", startMs: 4000, endMs: 4400),
+            LRCParser.Word(text: "the", startMs: 4400, endMs: 4700),
+            LRCParser.Word(text: "night", startMs: 4700, endMs: 8000),
+        ]
+        // Said, then a pause: voice stops at 5100.
+        XCTAssertEqual(
+            LyricsClock.sweepDurationMs(words: words, index: 2, voiceEndMs: 5100, lineCapMs: 8000), 400)
+        // Held into the next line: capped at the next line's start.
+        XCTAssertEqual(
+            LyricsClock.sweepDurationMs(words: words, index: 2, voiceEndMs: 9000, lineCapMs: 8000), 3300)
+        // No timeline: old behaviour.
+        XCTAssertEqual(LyricsClock.sweepDurationMs(words: words, index: 2), 3300)
+        // Only the last word uses it.
+        XCTAssertEqual(
+            LyricsClock.sweepDurationMs(words: words, index: 0, voiceEndMs: 5100, lineCapMs: 8000), 400)
+    }
+
+    func testBreaksUseMeasuredLineEnds() {
+        let lines = [
+            LRCParser.Line(startMs: 1000, text: "first line here",
+                           words: [LRCParser.Word(text: "first", startMs: 1000)]),
+            LRCParser.Line(startMs: 9000, text: "second line here",
+                           words: [LRCParser.Word(text: "second", startMs: 9000)]),
+        ]
+        let measured = LRCParser.breaks(lines: lines, minMs: 4000, finishedMs: { $0 == 0 ? 2000 : nil })
+        XCTAssertEqual(measured, [LRCParser.Break(afterIndex: 0, startMs: 2000, endMs: 9000)])
+        // Voice runs right up to the next line: no break.
+        XCTAssertEqual(LRCParser.breaks(lines: lines, minMs: 4000, finishedMs: { _ in 8800 }), [])
+    }
 }

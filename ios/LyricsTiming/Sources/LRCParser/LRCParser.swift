@@ -67,6 +67,9 @@ enum LRCParser {
     }
 
     struct Line: Identifiable, Equatable {
+        /// The line's last sung word (skips "x4" markers).
+        var lastSungWord: Word? { words.last(where: { !$0.marker }) }
+
         enum Side: Equatable {
             /// Main vocalist — left-aligned (Spotify duet style).
             case primary
@@ -543,6 +546,52 @@ enum LRCParser {
         return index + 1
     }
 
+    /// A stretch with no singing: the intro, or between two lines.
+    struct Break: Equatable {
+        /// The line the break follows; -1 for the intro before the first line.
+        var afterIndex: Int
+        var startMs: Int
+        var endMs: Int
+    }
+
+    /// Instrumental breaks of at least `minMs`, from when a line has been
+    /// sung (`lineFinishMs`) to the next line's stamp.
+    /// Blank stamped lines (common LRC break markers) don't count as singing.
+    /// `finishedMs(index)` overrides when line `index` has been sung (the
+    /// measured end of its last word's voice), when known.
+    static func breaks(
+        lines: [Line],
+        minMs: Int = 4_000,
+        finishedMs: ((Int) -> Int?)? = nil
+    ) -> [Break] {
+        let sung = lines.indices.filter {
+            lines[$0].startMs != nil
+                && !lines[$0].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let firstIndex = sung.first, let first = lines[firstIndex].startMs else { return [] }
+        var out: [Break] = []
+        if first >= minMs {
+            out.append(Break(afterIndex: -1, startMs: 0, endMs: first))
+        }
+        let pace = paceMsPerChar(of: lines)
+        for (n, index) in sung.enumerated() where n + 1 < sung.count {
+            guard let next = lines[sung[n + 1]].startMs else { continue }
+            let finished: Int?
+            if let measured = finishedMs?(index) {
+                finished = min(measured, next)
+            } else if repeated(lines[index].text) == nil,
+               let last = lines[index].words.last,
+               lines[index].words.contains(where: \.measured) {
+                finished = last.startMs + 600
+            } else {
+                finished = lineEndMs(lines: lines, index: index, paceMs: pace)
+            }
+            guard let finished, next - finished >= minMs else { continue }
+            out.append(Break(afterIndex: index, startMs: finished, endMs: next))
+        }
+        return out
+    }
+
     /// Heard stamp + Aura mid-break focus — one index for scroll and line chrome.
     static func currentLineIndex(lines: [Line], atMs elapsedMs: Int) -> Int {
         let last = activeLineIndex(lines: lines, atMs: elapsedMs)
@@ -752,11 +801,25 @@ enum LyricsClock {
 
     /// How long word `index` of `words` takes to fill: its own end stamp,
     /// else up to the next word's start, clamped to sane bounds.
-    static func sweepDurationMs(words: [LRCParser.Word], index: Int) -> Int {
+    ///
+    /// `voiceEndMs`: when the singer actually stops after the line's last
+    /// word (from the separated vocals, see `voiceEndMs(afterMs:in:)`). Word
+    /// stamps usually stretch the last word to the next line whether it's
+    /// held or just said, so the measured end wins for that word, capped at
+    /// `lineCapMs` (the next line's start).
+    static func sweepDurationMs(
+        words: [LRCParser.Word],
+        index: Int,
+        voiceEndMs: Int? = nil,
+        lineCapMs: Int? = nil
+    ) -> Int {
         guard words.indices.contains(index) else { return sweepFallbackMs }
         let word = words[index]
         let end: Int?
-        if let own = word.endMs, own > word.startMs {
+        let isLastSung = words.lastIndex(where: { !$0.marker }) == index
+        if isLastSung, let voice = voiceEndMs {
+            end = min(voice, lineCapMs ?? voice)
+        } else if let own = word.endMs, own > word.startMs {
             end = own
         } else if let next = words[(index + 1)...].first(where: { !$0.marker }),
                   next.startMs > word.startMs {
@@ -768,6 +831,28 @@ enum LyricsClock {
         return min(max(end - word.startMs, sweepMinMs), sweepMaxMs)
     }
 
+    /// When the voice singing a word that starts at `startMs` stops, from
+    /// `segments` (sorted, same timebase as `startMs`). The word may be
+    /// stamped a little before or after the voice comes in, so a segment
+    /// starting or ending within `toleranceMs` of it counts. Nil when no
+    /// singing is near (instrumental, or the timeline doesn't cover it).
+    static func voiceEndMs(
+        afterMs startMs: Int,
+        in segments: [VocalSegment],
+        toleranceMs: Int = 300
+    ) -> Int? {
+        // First segment that hasn't ended before the word (minus tolerance).
+        var lo = 0, hi = segments.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if segments[mid].endMs < startMs - toleranceMs { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo < segments.count else { return nil }
+        let seg = segments[lo]
+        guard seg.startMs <= startMs + toleranceMs else { return nil }
+        return seg.endMs
+    }
+
     /// 0…1 fill of a word `elapsedMs` after its cue (`Word.elapsed`), over
     /// `durationMs`. Starts `wordLeadMs` early like the fade-in does.
     static func wordSweep(elapsedMs: Int, durationMs: Int) -> Double {
@@ -775,6 +860,13 @@ enum LyricsClock {
         if shifted <= 0 { return 0 }
         return min(1, Double(shifted) / Double(max(durationMs, 1)))
     }
+}
+
+/// When someone is singing, on the song's timeline — from the companion's
+/// separated vocals (`/singalong/{id}/activity.json`).
+struct VocalSegment: Equatable, Hashable {
+    var startMs: Int
+    var endMs: Int
 }
 
 /// Karaoke playhead after resume — trust `AVPlayer.currentTime`, not UI observers.

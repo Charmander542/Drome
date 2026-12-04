@@ -27,6 +27,8 @@ struct NowPlayingView: View {
     var onClose: (() -> Void)? = nil
 
     @State private var tab: Pane = .song
+    /// Lyrics has been opened in this sheet — keep it alive (hidden) after.
+    @State private var lyricsMounted = false
     @State private var showQueue = false
     @State private var showAddToPlaylist = false
     @State private var isSeeking = false
@@ -112,13 +114,21 @@ struct NowPlayingView: View {
                                     && !showSleepTimer && !showEqualizer,
                                 gesture: dismissGesture))
 
-                        Group {
-                            switch tab {
-                            case .song:
+                        ZStack(alignment: .top) {
+                            if tab == .song {
                                 songPane(width: width, height: paneHeight, bottomInset: bottomInset)
-                            case .lyrics:
+                            }
+                            // Stays alive once opened so going back to Lyrics shows
+                            // the sheet where it was, not a reload that scrolls
+                            // in from the top.
+                            if tab == .lyrics || lyricsMounted {
                                 lyricsPane
                                     .frame(width: width, height: paneHeight, alignment: .top)
+                                    .opacity(tab == .lyrics ? 1 : 0)
+                                    .allowsHitTesting(tab == .lyrics)
+                                    .accessibilityHidden(tab != .lyrics)
+                                    .environment(\.lyricsVisible, tab == .lyrics)
+                                    .onAppear { lyricsMounted = true }
                             }
                         }
                         .frame(width: width)

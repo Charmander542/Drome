@@ -2900,10 +2900,14 @@ final class PlayerEngine: ObservableObject {
         reconcileSingAlongSource()
     }
 
-    /// Karaoke off: every song back to its normal source.
-    func clearSingAlongSources() {
+    /// Karaoke off: every song back to its normal source, except `keeping`
+    /// (the playing song may finish on the companion's original — see
+    /// `SingAlongController.turnOff`).
+    func clearSingAlongSources(keeping songID: String? = nil) {
+        let kept = songID.flatMap { id in singAlongSources[id].map { (id, $0) } }
         singAlongSources.removeAll()
         singAlongAbandoned.removeAll()
+        if let (id, url) = kept { singAlongSources[id] = url }
         reconcileSingAlongSource()
     }
 
@@ -3066,7 +3070,10 @@ final class PlayerEngine: ObservableObject {
 
     /// Badge for the bytes actually playing (transcoded MP3 vs library FLAC).
     static func streamQualityBadge(for song: Song, url: URL, resilientBitRate: Int) -> String? {
-        if isSingAlongURL(url) { return "Karaoke · AAC" }
+        if isSingAlongURL(url) {
+            // vocals=100 is the companion's copy of the unchanged song.
+            return singAlongKey(url)?.hasSuffix("?vocals=100") == true ? "AAC" : "Karaoke · AAC"
+        }
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
             if ext == "mp3" {

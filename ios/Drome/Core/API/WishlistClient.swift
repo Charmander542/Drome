@@ -588,6 +588,20 @@ struct DromeWishlistClient {
             extraQuery: [URLQueryItem(name: "vocals", value: String(vocals))])
     }
 
+    /// When someone is singing in the song ([[startMs, endMs], …] on the
+    /// audio's timeline), from the companion's separated vocals.
+    func singAlongActivity(songId: String) async throws -> [VocalSegment] {
+        struct Response: Decodable { var segments: [[Int]] }
+        let response = try await send(
+            Response.self,
+            path: "/singalong/\(Self.pathSafe(songId))/activity.json",
+            method: "GET")
+        return response.segments.compactMap { pair in
+            guard pair.count == 2, pair[1] > pair[0] else { return nil }
+            return VocalSegment(startMs: pair[0], endMs: pair[1])
+        }
+    }
+
     private static func pathSafe(_ id: String) -> String {
         id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
     }

@@ -16,6 +16,10 @@ struct SingAlongStatus: Decodable, Equatable {
     var progress: Double?
     var ahead: Int?
     var error: String?
+    /// The companion has the unchanged song on the mixes' timeline (vocals=100).
+    var original: Bool?
+    /// The companion has a singing timeline for the song.
+    var activity: Bool?
 }
 
 /// Karaoke mode: plays instrumentals (vocals removed by the companion's
@@ -52,10 +56,22 @@ final class SingAlongController: ObservableObject {
     /// Stops for the vocal control: the companion's levels plus 100.
     @Published private(set) var levelStops: [Int] = [0, 100]
 
+    /// When someone is singing, per song, for the lyrics' word fill and
+    /// break dots. Filled for songs whose companion timeline is ready.
+    @Published private(set) var activity: [String: [VocalSegment]] = [:]
+
     static let originalLevel = 100
     private static let vocalLevelKey = "drome.karaoke.vocalLevel"
     /// Songs known to be ready, with the levels the companion made for them.
     private var readyLevels: [String: [Int]] = [:]
+    /// Ready songs the companion also has the unchanged original of.
+    private var originals: Set<String> = []
+    private var activityFetches: Set<String> = []
+    /// Polls for a song's original + timeline being backfilled.
+    private var extrasTask: Task<Void, Never>?
+    /// After turning off mid-song on the original: put the next song back
+    /// on its normal source.
+    private var lingerObserver: AnyCancellable?
 
     private unowned let session: AppSession
     private var player: PlayerEngine { session.player }
@@ -87,17 +103,75 @@ final class SingAlongController: ObservableObject {
     /// The mix to play for a ready song at the current vocal level (nil =
     /// the normal track). A level this song wasn't made with falls back to
     /// the nearest one below it.
+    ///
+    /// "Original" plays the companion's copy of the unchanged song when it has
+    /// one: switching from a mix to the normal stream mid-song lands in the
+    /// wrong place when Navidrome is transcoding (it can't resume mid-song),
+    /// and the copy shares the mixes' timeline exactly.
     private func sourceURL(for songID: String, client: DromeWishlistClient) -> URL? {
-        guard vocalLevel < Self.originalLevel, let levels = readyLevels[songID] else { return nil }
+        guard let levels = readyLevels[songID] else { return nil }
+        if vocalLevel >= Self.originalLevel {
+            return originals.contains(songID)
+                ? client.singAlongAudioURL(songId: songID, vocals: Self.originalLevel)
+                : nil
+        }
         let level = levels.filter { $0 <= vocalLevel }.max() ?? 0
         return client.singAlongAudioURL(songId: songID, vocals: level)
     }
 
-    private func noteReady(_ songID: String, levels: [Int]?) {
-        let made = (levels?.isEmpty == false ? levels! : [0]).sorted()
-        readyLevels[songID] = made
-        let stops = made + [Self.originalLevel]
+    private func noteReady(_ songID: String, status: SingAlongStatus, client: DromeWishlistClient) {
+        let made = (status.levels?.isEmpty == false ? status.levels! : [0])
+            .filter { $0 < Self.originalLevel }
+            .sorted()
+        readyLevels[songID] = made.isEmpty ? [0] : made
+        if status.original == true { originals.insert(songID) }
+        let stops = readyLevels[songID]! + [Self.originalLevel]
         if stops != levelStops { levelStops = stops }
+        if status.activity == true { fetchActivity(songID, client: client) }
+    }
+
+    private func fetchActivity(_ songID: String, client: DromeWishlistClient) {
+        guard activity[songID] == nil, !activityFetches.contains(songID) else { return }
+        activityFetches.insert(songID)
+        Task { [weak self] in
+            let segments = try? await client.singAlongActivity(songId: songID)
+            guard let self else { return }
+            self.activityFetches.remove(songID)
+            guard let segments, self.isEnabled else { return }
+            self.activity[songID] = segments
+            // Keep a few songs' worth; they're small but sessions are long.
+            if self.activity.count > 8 {
+                let keep = Set([self.player.current?.song.id, self.nextSongID].compactMap { $0 })
+                for id in self.activity.keys where !keep.contains(id) && self.activity.count > 8 {
+                    self.activity[id] = nil
+                }
+            }
+        }
+    }
+
+    private var nextSongID: String? {
+        (player.userQueue.first ?? player.contextQueue.first)?.song.id
+    }
+
+    /// The companion makes the original + timeline for songs separated before
+    /// those existed when asked about them (a few seconds). Look again a few
+    /// times while the song plays so they're picked up without a replay.
+    private func awaitExtras(_ songID: String, client: DromeWishlistClient) {
+        extrasTask?.cancel()
+        extrasTask = Task { [weak self] in
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, !Task.isCancelled, self.isEnabled,
+                      self.player.current?.song.id == songID,
+                      let reply = try? await client.singAlongStatus(songId: songID),
+                      !Task.isCancelled, reply.state == "ready" else { return }
+                self.noteReady(songID, status: reply, client: client)
+                if reply.original == true, self.vocalLevel >= Self.originalLevel {
+                    self.player.setSingAlongSource(self.sourceURL(for: songID, client: client), for: songID)
+                }
+                if reply.original == true, reply.activity == true { return }
+            }
+        }
     }
 
     func toggle() {
@@ -112,6 +186,7 @@ final class SingAlongController: ObservableObject {
         }
         isEnabled = true
         phase = .checking
+        lingerObserver = nil
         if serverAvailable == false { serverAvailable = nil } // maybe set up since
         DromeDiagnostics.logPlayer("karaoke mode on")
         currentObserver = player.$current
@@ -130,19 +205,50 @@ final class SingAlongController: ObservableObject {
             }
     }
 
+    /// Mid-song, the playing song finishes on the companion's original
+    /// rather than jumping back to the normal stream: a Navidrome transcode
+    /// can't resume mid-song (it restarts from the top while the player
+    /// thinks it's at the old spot, so lyrics drift by the whole position).
+    /// The next song plays normally.
     func turnOff() {
         guard isEnabled else { return }
         isEnabled = false
         phase = .off
         followTask?.cancel()
         followTask = nil
+        extrasTask?.cancel()
+        extrasTask = nil
         followingSongID = nil
         currentObserver = nil
         abandonObserver = nil
         requestedAhead.removeAll()
+
+        let playing = player.current?.song.id
+        var keep: String?
+        if let playing, originals.contains(playing), player.accurateElapsed() > 1,
+           let client = session.wishlist,
+           let url = client.singAlongAudioURL(songId: playing, vocals: Self.originalLevel) {
+            keep = playing
+            player.setSingAlongSource(url, for: playing)
+        }
         readyLevels.removeAll()
-        player.clearSingAlongSources()
-        DromeDiagnostics.logPlayer("karaoke mode off")
+        originals.removeAll()
+        activity.removeAll()
+        player.clearSingAlongSources(keeping: keep)
+        if let keep {
+            lingerObserver = player.$current
+                .map { $0?.song.id }
+                .removeDuplicates()
+                .filter { $0 != keep }
+                .first()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, !self.isEnabled else { return }
+                    self.player.clearSingAlongSources()
+                    self.lingerObserver = nil
+                }
+        }
+        DromeDiagnostics.logPlayer("karaoke mode off\(keep != nil ? " (song finishes on the original)" : "")")
     }
 
     /// Why karaoke can't start, if it can't.
@@ -211,9 +317,12 @@ final class SingAlongController: ObservableObject {
             if let reply = status {
                 switch reply.state {
                 case "ready":
-                    noteReady(song.id, levels: reply.levels)
+                    noteReady(song.id, status: reply, client: client)
                     player.setSingAlongSource(sourceURL(for: song.id, client: client), for: song.id)
                     phase = .on
+                    if reply.original != true || reply.activity != true {
+                        awaitExtras(song.id, client: client)
+                    }
                     await prepareNext(client: client)
                     return
                 case "queued", "processing":
@@ -271,7 +380,7 @@ final class SingAlongController: ObservableObject {
             guard !Task.isCancelled, isEnabled, nextIsStillNext() else { return }
             switch status?.state {
             case "ready":
-                noteReady(next.id, levels: status?.levels)
+                if let status { noteReady(next.id, status: status, client: client) }
                 player.setSingAlongSource(sourceURL(for: next.id, client: client), for: next.id)
                 return
             case "queued", "processing", nil:

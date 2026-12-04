@@ -4,8 +4,17 @@ import UIKit
 /// Synced lyrics with duet left/right alignment.
 /// Layout stays fixed (same font size for every line) so highlighting and
 /// auto-scroll never shove neighboring lines around.
+extension EnvironmentValues {
+    /// False while Now Playing keeps the lyrics alive behind the Song tab:
+    /// display links pause, and the sheet re-anchors (without animating)
+    /// when it's shown again — so switching tabs doesn't rebuild it and
+    /// scroll it from the top.
+    @Entry var lyricsVisible: Bool = true
+}
+
 struct LyricsView: View {
     let song: Song
+    @Environment(\.lyricsVisible) private var isVisible
 
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var player: PlayerEngine
@@ -53,6 +62,8 @@ struct LyricsView: View {
     /// Karaoke mode is on: the sung line fills word by word instead of
     /// fading each word in.
     @State private var karaokeSweep = false
+    /// When someone is singing, per song (karaoke's separated vocals).
+    @State private var vocalActivity: [String: [VocalSegment]] = [:]
 
     private enum LineState {
         case past, active, upcoming
@@ -133,6 +144,11 @@ struct LyricsView: View {
                 snapToPlayerNow()
             }
         }
+        .onChange(of: isVisible) { _, visible in
+            // Kept alive behind the Song tab: jump (no animation) to where
+            // the song is now, before the sheet fades in.
+            if visible { snapToPlayerNow() }
+        }
         // Belt-and-suspenders with scenePhase — some iOS versions deliver
         // willEnterForeground before `.active`, and karaoke must not wait.
         .onReceive(NotificationCenter.default.publisher(
@@ -146,7 +162,7 @@ struct LyricsView: View {
             TimelineView(
                 .animation(
                     minimumInterval: 1.0 / 60.0,
-                    paused: scenePhase == .background
+                    paused: scenePhase == .background || !isVisible
                         || (!player.isPlaying && !player.isSeekInFlight))
             ) { timeline in
                 Color.clear
@@ -279,9 +295,15 @@ struct LyricsView: View {
             ScrollView(showsIndicators: false) {
                 // Eager VStack (not Lazy) keeps measured heights stable for smooth scrollTo.
                 VStack(spacing: 0) {
+                    let voiceEnds = karaokeSweep && document.synced
+                        ? lineVoiceEnds(document)
+                        : [:]
                     let gaps = karaokeSweep && document.synced
                         ? Dictionary(
-                            LRCParser.breaks(lines: document.lines).map { ($0.afterIndex, $0) },
+                            LRCParser.breaks(
+                                lines: document.lines,
+                                finishedMs: voiceEnds.isEmpty ? nil : { voiceEnds[$0] }
+                            ).map { ($0.afterIndex, $0) },
                             uniquingKeysWith: { first, _ in first })
                         : [:]
                     if let intro = gaps[-1] {
@@ -298,7 +320,9 @@ struct LyricsView: View {
                             userOffsetMs: userOffsetMs,
                             routeLagMs: routeLagMs,
                             focusDuration: lineFocusDuration,
-                            sweep: karaokeSweep
+                            sweep: karaokeSweep,
+                            voiceEndMs: voiceEnds[index],
+                            lineCapMs: nextStartMs(after: index, in: document)
                         )
                         .id(line.id)
                         .padding(.vertical, 10)
@@ -325,6 +349,7 @@ struct LyricsView: View {
                 .frame(maxWidth: .infinity)
             }
             .onReceive(session.singAlong.$isEnabled) { karaokeSweep = $0 }
+            .onReceive(session.singAlong.$activity) { vocalActivity = $0 }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
@@ -609,6 +634,27 @@ struct LyricsView: View {
         }
     }
 
+    /// Per line, when the voice singing its last word stops (lyrics
+    /// timebase), from the separated vocals. Empty without a timeline.
+    private func lineVoiceEnds(_ document: LyricsDocument) -> [Int: Int] {
+        guard let segments = vocalActivity[song.id], !segments.isEmpty else { return [:] }
+        // Lyrics light when presentation + nudge reaches a stamp, so a stamp
+        // is heard at (stamp - nudge) on the audio's timeline.
+        let nudge = userOffsetMs + routeLagMs
+        var out: [Int: Int] = [:]
+        for (index, line) in document.lines.enumerated() {
+            guard let last = line.lastSungWord,
+                  let end = LyricsClock.voiceEndMs(afterMs: last.startMs - nudge, in: segments)
+            else { continue }
+            out[index] = end + nudge
+        }
+        return out
+    }
+
+    private func nextStartMs(after index: Int, in document: LyricsDocument) -> Int? {
+        document.lines[(index + 1)...].first(where: { $0.startMs != nil })?.startMs
+    }
+
     private func lineState(index: Int, active: Int, synced: Bool) -> LineState {
         guard synced else { return .upcoming }
         if index < active { return .past }
@@ -792,6 +838,7 @@ struct LyricsView: View {
         @EnvironmentObject private var player: PlayerEngine
         @Environment(\.scenePhase) private var scenePhase
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.lyricsVisible) private var isVisible
 
         /// Fade-out before the next line starts.
         private static let outroMs = 450.0
@@ -802,7 +849,7 @@ struct LyricsView: View {
                     TimelineView(
                         .animation(
                             minimumInterval: 1.0 / 30.0,
-                            paused: scenePhase == .background || !player.isPlaying)
+                            paused: scenePhase == .background || !isVisible || !player.isPlaying)
                     ) { context in
                         dots(atMs: LyricsClock.syncMilliseconds(
                             presentationSeconds: player.karaokeElapsed(),
@@ -853,9 +900,14 @@ struct LyricsView: View {
         var focusDuration: Double = 0.28
         /// Fill each word left to right over its sung time (karaoke mode).
         var sweep: Bool = false
+        /// When the voice actually stops after the last word, if measured.
+        var voiceEndMs: Int? = nil
+        /// The next line's start — the last word never fills past it.
+        var lineCapMs: Int? = nil
 
         @EnvironmentObject private var player: PlayerEngine
         @Environment(\.scenePhase) private var scenePhase
+        @Environment(\.lyricsVisible) private var isVisible
 
         /// Same size for every line — only opacity / scale change, so neighbors don't jump.
         /// Uncapped so AX3 and AX5 are actually different sizes.
@@ -897,7 +949,7 @@ struct LyricsView: View {
                     TimelineView(
                         .animation(
                             minimumInterval: 1.0 / 60.0,
-                            paused: scenePhase == .background
+                            paused: scenePhase == .background || !isVisible
                                 || (!player.isPlaying && !player.isSeekInFlight))
                     ) { _ in
                         let atMs = LyricsClock.syncMilliseconds(
@@ -965,7 +1017,9 @@ struct LyricsView: View {
                 } else {
                     let progress = LyricsClock.wordSweep(
                         elapsedMs: word.elapsed(atMs: atMs),
-                        durationMs: LyricsClock.sweepDurationMs(words: words, index: index))
+                        durationMs: LyricsClock.sweepDurationMs(
+                            words: words, index: index,
+                            voiceEndMs: voiceEndMs, lineCapMs: lineCapMs))
                     piece = piece
                         .foregroundColor(.white)
                         .customAttribute(KaraokeSweepProgress(value: progress))
