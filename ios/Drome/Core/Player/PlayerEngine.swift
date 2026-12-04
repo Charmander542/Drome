@@ -3654,6 +3654,16 @@ final class PlayerEngine: ObservableObject {
                 DromeDiagnostics.logPlayer(
                     "routeChange reason=\(String(describing: reason)) outputs=\(Self.routeSummary)")
                 if reason == .oldDeviceUnavailable {
+                    let previous = (notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey]
+                        as? AVAudioSessionRouteDescription)?.outputs.map(\.portType.rawValue) ?? []
+                    let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+                    if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: previous, currentOutputs: now) {
+                        DromeDiagnostics.logPlayer(
+                            "headphones gone (\(previous.joined(separator: ",")) → \(now.joined(separator: ","))) → pause")
+                        self.resumeAfterInterruption = false
+                        self.pause()
+                        return
+                    }
                     // Only pause when we lost the *output* route entirely (e.g.
                     // headphones unplugged with no fallback speaker yet). Bluetooth
                     // handoffs often fire this then immediately re-route — don't

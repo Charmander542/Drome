@@ -357,6 +357,28 @@ enum PlaybackResilienceTests {
         expect(!PlaybackResilience.isPausedWantingRefusal("paused-wanting-underrun"), "underrun is a network problem")
         expect(PlaybackResilience.forcePlayVerifySeconds >= 0.8, "force-play is judged after AVPlayer settles")
 
+        print("=== headphones removed ===")
+        expect(
+            PlaybackResilience.shouldPauseWhenRouteLost(
+                previousOutputs: ["BluetoothA2DPOutput"], currentOutputs: ["Speaker"]),
+            "AirPods → phone speaker pauses")
+        expect(
+            PlaybackResilience.shouldPauseWhenRouteLost(
+                previousOutputs: ["Headphones"], currentOutputs: []),
+            "wired unplugged with no output yet pauses")
+        expect(
+            PlaybackResilience.shouldPauseWhenRouteLost(
+                previousOutputs: ["CarAudio"], currentOutputs: ["Speaker"]),
+            "leaving the car doesn't blast the speaker")
+        expect(
+            !PlaybackResilience.shouldPauseWhenRouteLost(
+                previousOutputs: ["BluetoothA2DPOutput"], currentOutputs: ["Headphones"]),
+            "hand-off to other headphones keeps playing")
+        expect(
+            !PlaybackResilience.shouldPauseWhenRouteLost(
+                previousOutputs: ["Speaker"], currentOutputs: ["Receiver"]),
+            "speaker-only changes don't pause")
+
         print("=== karaoke instrumental fallback ===")
         expect(
             !PlaybackResilience.shouldAbandonSingAlong(

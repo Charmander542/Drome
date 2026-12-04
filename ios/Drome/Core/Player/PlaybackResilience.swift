@@ -3,6 +3,24 @@ import Foundation
 /// Pure decision helpers for stall / silence recovery / stream selection.
 /// Kept free of AVFoundation so unit tests can compile this file alone.
 enum PlaybackResilience {
+    /// Outputs only the listener hears (or that they chose on purpose):
+    /// headphones, Bluetooth, a car, USB audio, AirPlay. `AVAudioSession.Port`
+    /// raw values, so this stays testable without AVFoundation.
+    static let personalOutputPorts: Set<String> = [
+        "Headphones", "BluetoothA2DPOutput", "BluetoothLE", "BluetoothHFP",
+        "USBAudio", "CarAudio", "AirPlay",
+    ]
+
+    /// Headphones (etc.) went away and only the phone's own speaker is left:
+    /// pause for real, like Apple Music. Otherwise music meant for AirPods
+    /// sits "wanting to play", and the next reseat — opening the app — starts
+    /// it out of the speaker. A hand-off to other headphones doesn't pause.
+    static func shouldPauseWhenRouteLost(previousOutputs: [String], currentOutputs: [String]) -> Bool {
+        let hadPersonal = previousOutputs.contains(where: personalOutputPorts.contains)
+        let hasPersonal = currentOutputs.contains(where: personalOutputPorts.contains)
+        return hadPersonal && !hasPersonal
+    }
+
     /// Reasons that must pierce post-rebuild quiet periods.
     /// Note: `network-regained` is intentionally NOT hard — flaky Tailscale
     /// regain storms were burning the rebuild circuit breaker and skipping tracks.
