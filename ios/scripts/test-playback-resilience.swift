@@ -345,9 +345,14 @@ enum PlaybackResilienceTests {
             PlaybackResilience.pausedWantingRebuildStep(attempt: 2) == .rebuildCompressedDry,
             "2nd rebuild also drops the EQ tap")
         expect(
-            PlaybackResilience.pausedWantingRebuildStep(
-                attempt: PlaybackResilience.maxRebuildsPerTrack + 1) == .skipTrack,
-            "after the last rebuild, skip instead of force-playing forever")
+            PlaybackResilience.pausedWantingRebuildStep(attempt: 3) == .skipTrack,
+            "after two different rebuilds, give up instead of force-playing forever")
+        expect(
+            !PlaybackResilience.shouldPauseInsteadOfSkipping(consecutiveUnplayableSkips: 0),
+            "first refused track is skipped")
+        expect(
+            PlaybackResilience.shouldPauseInsteadOfSkipping(consecutiveUnplayableSkips: 1),
+            "second refused track in a row pauses (don't burn the queue)")
         expect(PlaybackResilience.isPausedWantingRefusal("paused-wanting-retry"), "retry is a refusal")
         expect(!PlaybackResilience.isPausedWantingRefusal("paused-wanting-underrun"), "underrun is a network problem")
         expect(PlaybackResilience.forcePlayVerifySeconds >= 0.8, "force-play is judged after AVPlayer settles")

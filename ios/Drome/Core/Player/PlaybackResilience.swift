@@ -119,9 +119,20 @@ enum PlaybackResilience {
         case skipTrack
     }
 
-    static func pausedWantingRebuildStep(attempt: Int, maxRebuilds: Int = maxRebuildsPerTrack) -> PausedWantingStep {
+    /// Rebuilds before giving up on a refused track: one MP3, one MP3 without
+    /// EQ. A third would repeat the second.
+    static let maxPausedWantingRebuilds = 2
+
+    static func pausedWantingRebuildStep(attempt: Int, maxRebuilds: Int = maxPausedWantingRebuilds) -> PausedWantingStep {
         if attempt > maxRebuilds { return .skipTrack }
         return attempt <= 1 ? .rebuildCompressed : .rebuildCompressedDry
+    }
+
+    /// After giving up on a refused track: skip once, but if the previous
+    /// track was also refused (nothing has played since), the cause isn't
+    /// the track — pause rather than silently skip through the queue.
+    static func shouldPauseInsteadOfSkipping(consecutiveUnplayableSkips: Int) -> Bool {
+        consecutiveUnplayableSkips >= 1
     }
 
     /// Healthy-buffer paused-wanting (AVPlayer refuses to run a ready item),

@@ -125,6 +125,10 @@ final class PlayerEngine: ObservableObject {
     private var skipEqualizerForTrack = false
     /// Last `setActive` failure, so a stuck loop logs it once, not every tick.
     private var lastAudioSessionActivationError: String?
+    /// Last "forceEngage refused" detail, so repeats don't flood the report.
+    private var lastForceEngageRefusal: String?
+    /// Tracks given up on in a row with nothing playing in between.
+    private var consecutiveUnplayableSkips = 0
     /// Prevents didPlayToEndTime + currentItem KVO from both advancing the queue.
     private var isHandlingTrackEnd = false
     #if !os(tvOS)
@@ -1009,13 +1013,15 @@ final class PlayerEngine: ObservableObject {
                 "\($0.errorDomain)#\($0.errorStatusCode) \($0.errorComment ?? "")"
             } ?? "nil"
             let session = AVAudioSession.sharedInstance()
-            DromeDiagnostics.logPlayer(
-                "forceEngage \(reason) refused: rate=\(String(format: "%.2f", self.player.rate)) "
-                + "tcs=\(self.player.timeControlStatus.rawValue) waiting=\(waiting) "
+            let detail = "tcs=\(self.player.timeControlStatus.rawValue) waiting=\(waiting) "
                 + "playerErr=\(playerErr) itemErr=\(itemErr) errorLog=\(lastLog) "
                 + "otherAudio=\(session.isOtherAudioPlaying) "
                 + "silenceHint=\(session.secondaryAudioShouldBeSilencedHint) "
-                + "eq=\(item.audioMix != nil) sessionErr=\(self.lastAudioSessionActivationError ?? "nil")")
+                + "eq=\(item.audioMix != nil) sessionErr=\(self.lastAudioSessionActivationError ?? "nil")"
+            guard detail != self.lastForceEngageRefusal else { return }
+            self.lastForceEngageRefusal = detail
+            DromeDiagnostics.logPlayer(
+                "forceEngage \(reason) refused: rate=\(String(format: "%.2f", self.player.rate)) \(detail)")
         }
     }
     #endif
@@ -4987,6 +4993,7 @@ final class PlayerEngine: ObservableObject {
             stallForcedResilient = false
             stallRebuildCountForTrack = 0
             skipEqualizerForTrack = false
+            lastForceEngageRefusal = nil
             lastObservedPlayhead = -1
             lastPlayheadAdvanceAt = Date()
             recoveryQuietUntil = .distantPast
@@ -5018,6 +5025,8 @@ final class PlayerEngine: ObservableObject {
         if PlaybackResilience.playheadAdvanced(previous: lastObservedPlayhead, next: seconds) {
             if player.timeControlStatus == .playing, player.rate > 0.01 {
                 lastPlayheadAdvanceAt = Date()
+                // Something really played, so the next refusal is track-specific again.
+                if seconds > 2, consecutiveUnplayableSkips > 0 { consecutiveUnplayableSkips = 0 }
             }
             lastObservedPlayhead = seconds
         } else if abs(seconds - lastObservedPlayhead) > 1.5 {
@@ -5209,6 +5218,17 @@ final class PlayerEngine: ObservableObject {
                     pause()
                     return
                 }
+                // The last track was refused too: the cause isn't the track.
+                if PlaybackResilience.shouldPauseInsteadOfSkipping(
+                    consecutiveUnplayableSkips: consecutiveUnplayableSkips)
+                {
+                    DromeDiagnostics.logIncident(
+                        "unplayable:\(reason) again on the next track → pause", player: self)
+                    consecutiveUnplayableSkips = 0
+                    pause()
+                    return
+                }
+                consecutiveUnplayableSkips += 1
                 DromeDiagnostics.logIncident(
                     "unplayable:\(reason) after \(stallRebuildCountForTrack - 1) rebuilds → skip",
                     player: self)
