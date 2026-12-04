@@ -259,6 +259,11 @@ func (s *lyricsSyncer) backfillLibrary(ctx context.Context) (int, error) {
 }
 
 func (s *lyricsSyncer) syncAudioFile(ctx context.Context, audioPath, title, artist, album string, durationSec int) (bool, error) {
+	// Karaoke releases: LRCLIB has nothing under the karaoke producer, so
+	// borrow the original recording's lyrics by the credited artist.
+	if info, ok := detectKaraoke(title, artist, album); ok {
+		return s.syncKaraokeFile(ctx, audioPath, info)
+	}
 	lrcPath := lrcPathForAudio(audioPath)
 	existing := ""
 	if raw, err := os.ReadFile(lrcPath); err == nil {
