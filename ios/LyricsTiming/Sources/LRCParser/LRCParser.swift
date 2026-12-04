@@ -740,6 +740,41 @@ enum LyricsClock {
         let progress = min(1, Double(shifted) / Double(wordArrivalMs))
         return unsungOpacity + (sungOpacity - unsungOpacity) * progress
     }
+
+    // MARK: Karaoke sweep
+
+    /// Shortest / longest time one word's fill may take. Very short words
+    /// would flash; a held note can sweep slowly but not forever.
+    static let sweepMinMs = 120
+    static let sweepMaxMs = 4000
+    /// Sweep for a word with no next cue (last in the line, no end stamp).
+    static let sweepFallbackMs = 600
+
+    /// How long word `index` of `words` takes to fill: its own end stamp,
+    /// else up to the next word's start, clamped to sane bounds.
+    static func sweepDurationMs(words: [LRCParser.Word], index: Int) -> Int {
+        guard words.indices.contains(index) else { return sweepFallbackMs }
+        let word = words[index]
+        let end: Int?
+        if let own = word.endMs, own > word.startMs {
+            end = own
+        } else if let next = words[(index + 1)...].first(where: { !$0.marker }),
+                  next.startMs > word.startMs {
+            end = next.startMs
+        } else {
+            end = nil
+        }
+        guard let end else { return sweepFallbackMs }
+        return min(max(end - word.startMs, sweepMinMs), sweepMaxMs)
+    }
+
+    /// 0…1 fill of a word `elapsedMs` after its cue (`Word.elapsed`), over
+    /// `durationMs`. Starts `wordLeadMs` early like the fade-in does.
+    static func wordSweep(elapsedMs: Int, durationMs: Int) -> Double {
+        let shifted = elapsedMs + wordLeadMs
+        if shifted <= 0 { return 0 }
+        return min(1, Double(shifted) / Double(max(durationMs, 1)))
+    }
 }
 
 /// Karaoke playhead after resume — trust `AVPlayer.currentTime`, not UI observers.

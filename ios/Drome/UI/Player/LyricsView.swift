@@ -50,6 +50,9 @@ struct LyricsView: View {
     @State private var snapPending = false
     /// Stamp/source fingerprint the stored nudge was loaded for.
     @State private var offsetStampKey: String = ""
+    /// Karaoke mode is on: the sung line fills word by word instead of
+    /// fading each word in.
+    @State private var karaokeSweep = false
 
     private enum LineState {
         case past, active, upcoming
@@ -276,13 +279,26 @@ struct LyricsView: View {
             ScrollView(showsIndicators: false) {
                 // Eager VStack (not Lazy) keeps measured heights stable for smooth scrollTo.
                 VStack(spacing: 0) {
+                    let gaps = karaokeSweep && document.synced
+                        ? Dictionary(
+                            LRCParser.breaks(lines: document.lines).map { ($0.afterIndex, $0) },
+                            uniquingKeysWith: { first, _ in first })
+                        : [:]
+                    if let intro = gaps[-1] {
+                        BreakDots(
+                            gap: intro,
+                            isNear: activeIndex == 0,
+                            userOffsetMs: userOffsetMs,
+                            routeLagMs: routeLagMs)
+                    }
                     ForEach(Array(document.lines.enumerated()), id: \.element.id) { index, line in
                         KaraokeLine(
                             line: line,
                             state: lineState(index: index, active: activeIndex, synced: document.synced),
                             userOffsetMs: userOffsetMs,
                             routeLagMs: routeLagMs,
-                            focusDuration: lineFocusDuration
+                            focusDuration: lineFocusDuration,
+                            sweep: karaokeSweep
                         )
                         .id(line.id)
                         .padding(.vertical, 10)
@@ -294,6 +310,13 @@ struct LyricsView: View {
                                 seekToLine(line, index: index)
                             }
                         }
+                        if let gap = gaps[index] {
+                            BreakDots(
+                                gap: gap,
+                                isNear: activeIndex == index || activeIndex == index + 1,
+                                userOffsetMs: userOffsetMs,
+                                routeLagMs: routeLagMs)
+                        }
                     }
                 }
                 .padding(.horizontal, 22)
@@ -301,6 +324,7 @@ struct LyricsView: View {
                 .padding(.bottom, 160)
                 .frame(maxWidth: .infinity)
             }
+            .onReceive(session.singAlong.$isEnabled) { karaokeSweep = $0 }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
@@ -752,6 +776,73 @@ struct LyricsView: View {
         }
     }
 
+    // MARK: - Break
+
+    /// Karaoke: three dots in an instrumental break. They light one by one
+    /// across the break, breathe while it lasts, and fade out just before
+    /// the next line so you know the singing is coming back. Always takes
+    /// the same height so the sheet doesn't shift when a break starts.
+    private struct BreakDots: View {
+        let gap: LRCParser.Break
+        /// Only the break next to the sung line runs the display link.
+        let isNear: Bool
+        let userOffsetMs: Int
+        let routeLagMs: Int
+
+        @EnvironmentObject private var player: PlayerEngine
+        @Environment(\.scenePhase) private var scenePhase
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        /// Fade-out before the next line starts.
+        private static let outroMs = 450.0
+
+        var body: some View {
+            Group {
+                if isNear {
+                    TimelineView(
+                        .animation(
+                            minimumInterval: 1.0 / 30.0,
+                            paused: scenePhase == .background || !player.isPlaying)
+                    ) { context in
+                        dots(atMs: LyricsClock.syncMilliseconds(
+                            presentationSeconds: player.karaokeElapsed(),
+                            userOffsetMs: userOffsetMs,
+                            routeLagMs: routeLagMs),
+                             date: context.date)
+                    }
+                } else {
+                    dots(atMs: nil, date: .distantPast)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 30)
+            .padding(.vertical, 4)
+            .accessibilityHidden(true)
+        }
+
+        private func dots(atMs: Int?, date: Date) -> some View {
+            let length = Double(max(gap.endMs - gap.startMs, 1))
+            let inBreak = atMs.map { $0 >= gap.startMs && $0 < gap.endMs } ?? false
+            let progress = atMs.map { min(max(Double($0 - gap.startMs) / length, 0), 1) } ?? 0
+            let remaining = atMs.map { Double(gap.endMs - $0) } ?? 0
+            // 1 → 0 over the last moments of the break.
+            let outro = inBreak ? min(max(remaining / Self.outroMs, 0), 1) : 1
+            let phase = date.timeIntervalSinceReferenceDate
+            let breathe = inBreak && !reduceMotion ? 1 + 0.12 * sin(phase * 2 * .pi / 2.2) : 1
+            return HStack(spacing: 9) {
+                ForEach(0..<3, id: \.self) { i in
+                    let lit = inBreak ? min(max(progress * 3 - Double(i), 0), 1) : 0
+                    Circle()
+                        .fill(Color.white.opacity(0.22 + 0.78 * lit))
+                        .frame(width: 11, height: 11)
+                }
+            }
+            .scaleEffect(breathe * (0.6 + 0.4 * outro), anchor: .leading)
+            .opacity(inBreak ? outro : 0.35)
+            .padding(.leading, 2)
+        }
+    }
+
     // MARK: - Line
 
     private struct KaraokeLine: View {
@@ -760,6 +851,8 @@ struct LyricsView: View {
         let userOffsetMs: Int
         var routeLagMs: Int = 0
         var focusDuration: Double = 0.28
+        /// Fill each word left to right over its sung time (karaoke mode).
+        var sweep: Bool = false
 
         @EnvironmentObject private var player: PlayerEngine
         @Environment(\.scenePhase) private var scenePhase
@@ -807,12 +900,22 @@ struct LyricsView: View {
                             paused: scenePhase == .background
                                 || (!player.isPlaying && !player.isSeekInFlight))
                     ) { _ in
-                        wordRun(atMs: LyricsClock.syncMilliseconds(
+                        let atMs = LyricsClock.syncMilliseconds(
                             presentationSeconds: player.karaokeElapsed(),
                             userOffsetMs: userOffsetMs,
-                            routeLagMs: routeLagMs))
-                            .multilineTextAlignment(textAlignment)
-                            .transaction { $0.animation = nil }
+                            routeLagMs: routeLagMs)
+                        if sweep {
+                            sweepRun(atMs: atMs)
+                                .textRenderer(KaraokeSweepRenderer(
+                                    unlitOpacity: LyricsClock.unsungOpacity,
+                                    feather: baseSize * 0.6))
+                                .multilineTextAlignment(textAlignment)
+                                .transaction { $0.animation = nil }
+                        } else {
+                            wordRun(atMs: atMs)
+                                .multilineTextAlignment(textAlignment)
+                                .transaction { $0.animation = nil }
+                        }
                     }
                 } else {
                     // Same word layout as the active run so focus handoff doesn't
@@ -841,6 +944,33 @@ struct LyricsView: View {
                         weight: word.marker ? .semibold : .semibold))
                     .foregroundColor(Color.white.opacity(opacity))
                 return partial + piece
+            }
+        }
+
+        /// Karaoke: every word is drawn full white and tagged with how far
+        /// through it the singer is; `KaraokeSweepRenderer` draws the unsung
+        /// part dim and the sung part bright with a soft edge between.
+        /// Same glyphs and spacing as `wordRun`, so wrapping doesn't change.
+        private func sweepRun(atMs: Int) -> Text {
+            let words = line.words
+            return words.enumerated().reduce(Text("")) { partial, item in
+                let (index, word) = item
+                let gap = Text(index == 0 ? "" : " ")
+                    .font(.system(size: baseSize, weight: .semibold))
+                var piece = Text(word.text)
+                    .font(.system(size: word.marker ? markerSize : baseSize, weight: .semibold))
+                if word.marker {
+                    let opacity = LyricsClock.wordOpacity(elapsedMs: word.elapsed(atMs: atMs))
+                    piece = piece.foregroundColor(Color.white.opacity(opacity))
+                } else {
+                    let progress = LyricsClock.wordSweep(
+                        elapsedMs: word.elapsed(atMs: atMs),
+                        durationMs: LyricsClock.sweepDurationMs(words: words, index: index))
+                    piece = piece
+                        .foregroundColor(.white)
+                        .customAttribute(KaraokeSweepProgress(value: progress))
+                }
+                return partial + gap + piece
             }
         }
 
@@ -923,6 +1053,56 @@ private struct LyricsSyncChromeScroller: ViewModifier {
             .dromeIgnoreMiniPlayerScrollMargin()
         } else {
             content
+        }
+    }
+}
+
+/// How far through a word the singer is (0…1), attached to that word's
+/// glyphs for `KaraokeSweepRenderer`.
+private struct KaraokeSweepProgress: TextAttribute {
+    var value: Double
+}
+
+/// Draws tagged words dim, then the sung part bright through a gradient
+/// mask whose edge moves left to right, so each word fills as it's sung
+/// and the soft edge carries on into the next. Untagged runs draw as-is.
+private struct KaraokeSweepRenderer: TextRenderer {
+    var unlitOpacity: Double
+    /// Width of the soft edge, in points.
+    var feather: CGFloat
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                guard let progress = run[KaraokeSweepProgress.self]?.value else {
+                    context.draw(run)
+                    continue
+                }
+                if progress >= 1 {
+                    context.draw(run)
+                    continue
+                }
+                var dim = context
+                dim.opacity = unlitOpacity
+                dim.draw(run)
+                guard progress > 0 else { continue }
+
+                let bounds = run.typographicBounds.rect
+                // Edge travels from just before the word to just past it, so
+                // 0 shows nothing lit and 1 is fully lit with no fade left.
+                let edge = bounds.minX - feather
+                    + (bounds.width + 2 * feather) * CGFloat(progress)
+                var lit = context
+                lit.clipToLayer { mask in
+                    mask.fill(
+                        Path(bounds.insetBy(dx: -feather, dy: -feather)),
+                        with: .linearGradient(
+                            Gradient(colors: [.black, .clear]),
+                            startPoint: CGPoint(x: edge - feather, y: bounds.midY),
+                            endPoint: CGPoint(x: edge + feather, y: bounds.midY)))
+                }
+                lit.draw(run)
+            }
         }
     }
 }

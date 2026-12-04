@@ -543,6 +543,44 @@ enum LRCParser {
         return index + 1
     }
 
+    /// A stretch with no singing: the intro, or between two lines.
+    struct Break: Equatable {
+        /// The line the break follows; -1 for the intro before the first line.
+        var afterIndex: Int
+        var startMs: Int
+        var endMs: Int
+    }
+
+    /// Instrumental breaks of at least `minMs`, from when a line has been
+    /// sung (`lineFinishMs`) to the next line's stamp.
+    /// Blank stamped lines (common LRC break markers) don't count as singing.
+    static func breaks(lines: [Line], minMs: Int = 4_000) -> [Break] {
+        let sung = lines.indices.filter {
+            lines[$0].startMs != nil
+                && !lines[$0].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let firstIndex = sung.first, let first = lines[firstIndex].startMs else { return [] }
+        var out: [Break] = []
+        if first >= minMs {
+            out.append(Break(afterIndex: -1, startMs: 0, endMs: first))
+        }
+        let pace = paceMsPerChar(of: lines)
+        for (n, index) in sung.enumerated() where n + 1 < sung.count {
+            guard let next = lines[sung[n + 1]].startMs else { continue }
+            let finished: Int?
+            if repeated(lines[index].text) == nil,
+               let last = lines[index].words.last,
+               lines[index].words.contains(where: \.measured) {
+                finished = last.startMs + 600
+            } else {
+                finished = lineEndMs(lines: lines, index: index, paceMs: pace)
+            }
+            guard let finished, next - finished >= minMs else { continue }
+            out.append(Break(afterIndex: index, startMs: finished, endMs: next))
+        }
+        return out
+    }
+
     /// Heard stamp + Aura mid-break focus — one index for scroll and line chrome.
     static func currentLineIndex(lines: [Line], atMs elapsedMs: Int) -> Int {
         let last = activeLineIndex(lines: lines, atMs: elapsedMs)
@@ -739,6 +777,41 @@ enum LyricsClock {
         if wordArrivalMs <= 0 { return sungOpacity }
         let progress = min(1, Double(shifted) / Double(wordArrivalMs))
         return unsungOpacity + (sungOpacity - unsungOpacity) * progress
+    }
+
+    // MARK: Karaoke sweep
+
+    /// Shortest / longest time one word's fill may take. Very short words
+    /// would flash; a held note can sweep slowly but not forever.
+    static let sweepMinMs = 120
+    static let sweepMaxMs = 4000
+    /// Sweep for a word with no next cue (last in the line, no end stamp).
+    static let sweepFallbackMs = 600
+
+    /// How long word `index` of `words` takes to fill: its own end stamp,
+    /// else up to the next word's start, clamped to sane bounds.
+    static func sweepDurationMs(words: [LRCParser.Word], index: Int) -> Int {
+        guard words.indices.contains(index) else { return sweepFallbackMs }
+        let word = words[index]
+        let end: Int?
+        if let own = word.endMs, own > word.startMs {
+            end = own
+        } else if let next = words[(index + 1)...].first(where: { !$0.marker }),
+                  next.startMs > word.startMs {
+            end = next.startMs
+        } else {
+            end = nil
+        }
+        guard let end else { return sweepFallbackMs }
+        return min(max(end - word.startMs, sweepMinMs), sweepMaxMs)
+    }
+
+    /// 0…1 fill of a word `elapsedMs` after its cue (`Word.elapsed`), over
+    /// `durationMs`. Starts `wordLeadMs` early like the fade-in does.
+    static func wordSweep(elapsedMs: Int, durationMs: Int) -> Double {
+        let shifted = elapsedMs + wordLeadMs
+        if shifted <= 0 { return 0 }
+        return min(1, Double(shifted) / Double(max(durationMs, 1)))
     }
 }
 

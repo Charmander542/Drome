@@ -450,4 +450,26 @@ final class LRCParserTimingTests: XCTestCase {
         XCTAssertEqual(parsed.lines[0].startMs, 12_090)
         XCTAssertEqual(parsed.lines[1].startMs, 19_750)
     }
+
+    func testKaraokeSweepDurationUsesEndThenNextWord() {
+        let words = [
+            LRCParser.Word(text: "held", startMs: 1000, endMs: 2500),
+            LRCParser.Word(text: "quick", startMs: 2600),
+            LRCParser.Word(text: "x2", startMs: 2650, marker: true),
+            LRCParser.Word(text: "last", startMs: 3000),
+        ]
+        XCTAssertEqual(LyricsClock.sweepDurationMs(words: words, index: 0), 1500)
+        // Skips the "x2" marker; 400 ms to "last".
+        XCTAssertEqual(LyricsClock.sweepDurationMs(words: words, index: 1), 400)
+        XCTAssertEqual(LyricsClock.sweepDurationMs(words: words, index: 3), LyricsClock.sweepFallbackMs)
+        let tight = [LRCParser.Word(text: "a", startMs: 0), LRCParser.Word(text: "b", startMs: 30)]
+        XCTAssertEqual(LyricsClock.sweepDurationMs(words: tight, index: 0), LyricsClock.sweepMinMs)
+    }
+
+    func testKaraokeSweepProgress() {
+        let lead = LyricsClock.wordLeadMs
+        XCTAssertEqual(LyricsClock.wordSweep(elapsedMs: -lead - 10, durationMs: 400), 0)
+        XCTAssertEqual(LyricsClock.wordSweep(elapsedMs: 200 - lead, durationMs: 400), 0.5, accuracy: 0.001)
+        XCTAssertEqual(LyricsClock.wordSweep(elapsedMs: 5000, durationMs: 400), 1)
+    }
 }
