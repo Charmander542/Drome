@@ -120,6 +120,11 @@ final class PlayerEngine: ObservableObject {
     private var rebuildWatchdogTask: Task<Void, Never>?
     /// Consecutive watchdog fires; a paused player only retries once.
     private var rebuildWatchdogFires = 0
+    /// Insert dry (no EQ tap) for the rest of this track — a late step of the
+    /// paused-wanting ladder, in case the tap is what AVPlayer rejects.
+    private var skipEqualizerForTrack = false
+    /// Last `setActive` failure, so a stuck loop logs it once, not every tick.
+    private var lastAudioSessionActivationError: String?
     /// Prevents didPlayToEndTime + currentItem KVO from both advancing the queue.
     private var isHandlingTrackEnd = false
     #if !os(tvOS)
@@ -984,9 +989,34 @@ final class PlayerEngine: ObservableObject {
                 "forceEngage \(reason) rate=\(String(format: "%.2f", player.rate)) tcs=\(player.timeControlStatus.rawValue)")
             if !isPlaying { isPlaying = true }
             pushNowPlayingInfo()
+            logForceEngageOutcome(reason: reason, item: item)
             return
         }
         playCurrentWhenReady()
+    }
+
+    /// The rate read right after `playImmediately` is always 1.0. Look again
+    /// once AVPlayer has settled and, if it refused, log why.
+    private func logForceEngageOutcome(reason: String, item: AVPlayerItem) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard let self, self.player.currentItem === item else { return }
+            guard self.player.timeControlStatus != .playing || self.player.rate < 0.01 else { return }
+            let waiting = self.player.reasonForWaitingToPlay?.rawValue ?? "nil"
+            let playerErr = self.player.error.map { "\(($0 as NSError).domain)#\(($0 as NSError).code)" } ?? "nil"
+            let itemErr = item.error.map { "\(($0 as NSError).domain)#\(($0 as NSError).code)" } ?? "nil"
+            let lastLog = item.errorLog()?.events.last.map {
+                "\($0.errorDomain)#\($0.errorStatusCode) \($0.errorComment ?? "")"
+            } ?? "nil"
+            let session = AVAudioSession.sharedInstance()
+            DromeDiagnostics.logPlayer(
+                "forceEngage \(reason) refused: rate=\(String(format: "%.2f", self.player.rate)) "
+                + "tcs=\(self.player.timeControlStatus.rawValue) waiting=\(waiting) "
+                + "playerErr=\(playerErr) itemErr=\(itemErr) errorLog=\(lastLog) "
+                + "otherAudio=\(session.isOtherAudioPlaying) "
+                + "silenceHint=\(session.secondaryAudioShouldBeSilencedHint) "
+                + "eq=\(item.audioMix != nil) sessionErr=\(self.lastAudioSessionActivationError ?? "nil")")
+        }
     }
     #endif
 
@@ -3170,7 +3200,9 @@ final class PlayerEngine: ObservableObject {
                 }
                 return
             }
-            await self.attachEqualizer(to: playerItem)
+            if !self.skipEqualizerForTrack {
+                await self.attachEqualizer(to: playerItem)
+            }
             guard self.rebuildWindowGeneration == windowGeneration,
                   self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
@@ -4424,7 +4456,7 @@ final class PlayerEngine: ObservableObject {
         let mustForce = force || stuckOnSpokenAudio
         // Re-setCategory on every stall recover used to glitch Bluetooth A2DP.
         if !mustForce, Date().timeIntervalSince(lastAudioSessionConfigAt) < 1.0 {
-            try? session.setActive(true, options: [])
+            activateSessionLoggingFailure(session)
             return
         }
         lastAudioSessionConfigAt = Date()
@@ -4444,7 +4476,24 @@ final class PlayerEngine: ObservableObject {
                 options: [.allowBluetoothA2DP])
             #endif
         }
-        try? session.setActive(true, options: [])
+        activateSessionLoggingFailure(session)
+    }
+
+    /// `setActive` failing (another app holds a non-mixable session, a call,
+    /// Siri) leaves AVPlayer refusing play with rate snapping back to 0 —
+    /// log it instead of swallowing it, without repeating the same error.
+    private func activateSessionLoggingFailure(_ session: AVAudioSession) {
+        do {
+            try session.setActive(true, options: [])
+            lastAudioSessionActivationError = nil
+        } catch {
+            let summary = "\((error as NSError).domain)#\((error as NSError).code) \(error.localizedDescription)"
+            if summary != lastAudioSessionActivationError {
+                lastAudioSessionActivationError = summary
+                DromeDiagnostics.logPlayer(
+                    "audioSession setActive failed: \(summary) otherAudio=\(session.isOtherAudioPlaying)")
+            }
+        }
     }
 
     private func activateAudioSession() {
@@ -4863,16 +4912,31 @@ final class PlayerEngine: ObservableObject {
                     bufferEmpty: item?.isPlaybackBufferEmpty == true,
                     itemFailed: item?.status == .failed)
                 guard stillStuck else { return }
-                // One last force-play before tearing the queue down.
+                // One last force-play before tearing the queue down. Judge it
+                // after AVPlayer settles: playImmediately sets rate=1 at once
+                // and AVPlayer drops it back to 0 a beat later, so a same-tick
+                // rate check always "passed" and this never rebuilt.
                 if reason.contains("paused-wanting"),
                    item?.status == .readyToPlay,
                    item?.isPlaybackBufferEmpty == false {
                     self.forceEngagePlayback(reason: "\(reason)-pre-rebuild")
-                    if self.player.rate > 0.01
-                        || self.player.timeControlStatus == .playing
-                        || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
-                        return
+                    let songID = self.current?.song.id
+                    self.stallRebuildTask = Task { [weak self] in
+                        let ns = UInt64(PlaybackResilience.forcePlayVerifySeconds * 1_000_000_000)
+                        try? await Task.sleep(nanoseconds: ns)
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            guard let self else { return }
+                            self.stallRebuildTask = nil
+                            guard self.wantsToPlay, !self.isRebuilding,
+                                  self.current?.song.id == songID else { return }
+                            let running = self.player.timeControlStatus == .playing
+                                && self.player.rate > 0.01
+                            if running, self.playheadRecentlyAdvanced(within: 1.0) { return }
+                            self.rebuildFromCacheOrStream(position: position, reason: "\(reason)-retry")
+                        }
                     }
+                    return
                 }
                 self.rebuildFromCacheOrStream(position: position, reason: "\(reason)-retry")
             }
@@ -4922,6 +4986,7 @@ final class PlayerEngine: ObservableObject {
         if resetForcedResilient {
             stallForcedResilient = false
             stallRebuildCountForTrack = 0
+            skipEqualizerForTrack = false
             lastObservedPlayhead = -1
             lastPlayheadAdvanceAt = Date()
             recoveryQuietUntil = .distantPast
@@ -5122,6 +5187,35 @@ final class PlayerEngine: ObservableObject {
             return
         }
         stallRebuildCountForTrack += 1
+        // AVPlayer refusing a ready, buffered item: change something each
+        // time, then move on — never force-play the same item forever.
+        if PlaybackResilience.isPausedWantingRefusal(reason) {
+            switch PlaybackResilience.pausedWantingRebuildStep(attempt: stallRebuildCountForTrack) {
+            case .rebuildCompressed:
+                break // stallForcedResilient below picks the MP3 transcode
+            case .rebuildCompressedDry:
+                if !skipEqualizerForTrack {
+                    DromeDiagnostics.logPlayer("paused-wanting ladder → rebuild without EQ")
+                }
+                skipEqualizerForTrack = true
+            case .skipTrack:
+                clearStallRecoveryState(resetForcedResilient: false)
+                // A session we can't activate fails every track the same way —
+                // skipping would silently burn through the queue. Pause instead.
+                if let sessionError = lastAudioSessionActivationError {
+                    DromeDiagnostics.logIncident(
+                        "unplayable:\(reason) audio session unavailable (\(sessionError)) → pause",
+                        player: self)
+                    pause()
+                    return
+                }
+                DromeDiagnostics.logIncident(
+                    "unplayable:\(reason) after \(stallRebuildCountForTrack - 1) rebuilds → skip",
+                    player: self)
+                advanceAfterCurrentEnds(playImmediately: wantsToPlay)
+                return
+            }
+        }
         if stallRebuildCountForTrack > PlaybackResilience.maxRebuildsPerTrack {
             DromeDiagnostics.logIncident(
                 "circuit-break:\(reason) after \(stallRebuildCountForTrack) → slow-connection",

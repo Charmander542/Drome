@@ -338,6 +338,21 @@ enum PlaybackResilienceTests {
                 > PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: false),
             "local EQ attach gets more headroom than remote")
 
+        print("=== paused-wanting ladder (Candy Cane Lane, 2026-12-03) ===")
+        expect(
+            PlaybackResilience.pausedWantingRebuildStep(attempt: 1) == .rebuildCompressed,
+            "1st rebuild switches to the MP3 transcode")
+        expect(
+            PlaybackResilience.pausedWantingRebuildStep(attempt: 2) == .rebuildCompressedDry,
+            "2nd rebuild also drops the EQ tap")
+        expect(
+            PlaybackResilience.pausedWantingRebuildStep(
+                attempt: PlaybackResilience.maxRebuildsPerTrack + 1) == .skipTrack,
+            "after the last rebuild, skip instead of force-playing forever")
+        expect(PlaybackResilience.isPausedWantingRefusal("paused-wanting-retry"), "retry is a refusal")
+        expect(!PlaybackResilience.isPausedWantingRefusal("paused-wanting-underrun"), "underrun is a network problem")
+        expect(PlaybackResilience.forcePlayVerifySeconds >= 0.8, "force-play is judged after AVPlayer settles")
+
         print("=== rebuild watchdog ===")
         expect(
             PlaybackResilience.rebuildWatchdogSeconds

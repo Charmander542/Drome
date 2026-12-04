@@ -103,6 +103,33 @@ enum PlaybackResilience {
     /// How many force-play attempts before a paused-wanting episode may rebuild.
     static let maxPausedWantingForcePlays = 2
 
+    /// Seconds to wait after a force-play before judging it. `playImmediately`
+    /// sets rate=1 synchronously and AVPlayer drops it back to 0 a moment
+    /// later, so checking the rate straight away always looked like success
+    /// (Candy Cane Lane, 2026-12-03: force-played every second, never rebuilt).
+    static let forcePlayVerifySeconds: TimeInterval = 1.2
+
+    /// What a paused-wanting rebuild should change. AVPlayer refusing a ready,
+    /// fully buffered item fails the same way every time, so each step must
+    /// differ: first the server MP3 transcode, then also drop the EQ tap, then
+    /// give up on the track rather than force-play forever.
+    enum PausedWantingStep: Equatable {
+        case rebuildCompressed
+        case rebuildCompressedDry
+        case skipTrack
+    }
+
+    static func pausedWantingRebuildStep(attempt: Int, maxRebuilds: Int = maxRebuildsPerTrack) -> PausedWantingStep {
+        if attempt > maxRebuilds { return .skipTrack }
+        return attempt <= 1 ? .rebuildCompressed : .rebuildCompressedDry
+    }
+
+    /// Healthy-buffer paused-wanting (AVPlayer refuses to run a ready item),
+    /// as opposed to an underrun, which is a network problem.
+    static func isPausedWantingRefusal(_ reason: String) -> Bool {
+        reason.contains("paused-wanting") && !reason.contains("underrun")
+    }
+
     /// Empty buffer / playhead past loaded ranges is an HTTP underrun — force
     /// playImmediately cannot refill a dead pipe (Saturn report: playhead 121s
     /// with loadedRanges ending at 91s and bufEmpty=true).
