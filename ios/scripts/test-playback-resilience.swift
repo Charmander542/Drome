@@ -379,6 +379,28 @@ enum PlaybackResilienceTests {
                 previousOutputs: ["Speaker"], currentOutputs: ["Receiver"]),
             "speaker-only changes don't pause")
 
+        print("=== interruptions from other apps ===")
+        expect(
+            !PlaybackResilience.shouldResumeAfterInterruption(
+                duration: 240, involvedCall: false, appActive: false, routeDisconnected: false),
+            "YouTube for 4 minutes in the background → stays paused")
+        expect(
+            PlaybackResilience.shouldResumeAfterInterruption(
+                duration: 3, involvedCall: false, appActive: false, routeDisconnected: false),
+            "Siri blip resumes")
+        expect(
+            PlaybackResilience.shouldResumeAfterInterruption(
+                duration: 600, involvedCall: true, appActive: false, routeDisconnected: false),
+            "phone call resumes after hanging up")
+        expect(
+            PlaybackResilience.shouldResumeAfterInterruption(
+                duration: 60, involvedCall: false, appActive: true, routeDisconnected: false),
+            "interruption ending while Drome is on screen resumes")
+        expect(
+            PlaybackResilience.shouldResumeAfterInterruption(
+                duration: 60, involvedCall: false, appActive: false, routeDisconnected: true),
+            "AirPods route flap still resumes")
+
         print("=== karaoke instrumental fallback ===")
         expect(
             !PlaybackResilience.shouldAbandonSingAlong(

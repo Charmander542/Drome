@@ -5,6 +5,9 @@ import MediaPlayer
 import QuartzCore
 import UIKit
 import GroupActivities
+#if os(iOS)
+import CallKit
+#endif
 
 /// The playback engine. Owns an AVQueuePlayer used as a sliding window
 /// (current + next two items preloaded) so track transitions are gapless,
@@ -97,6 +100,12 @@ final class PlayerEngine: ObservableObject {
     private var resumeAfterInterruption = false
     /// Output ports when the current interruption began.
     private var interruptedOutputs: [String] = []
+    private var interruptionBeganAt: Date?
+    private var interruptionInvolvedCall = false
+    private var interruptionRouteDisconnected = false
+    #if os(iOS)
+    private let callObserver = CXCallObserver()
+    #endif
     private var lastMeterRenderedMs: UInt64?
     private var tapIdleTicks = 0
     private var silentOutputLoggedSongID: String?
@@ -2787,6 +2796,29 @@ final class PlayerEngine: ObservableObject {
         #endif
     }
 
+    private var activeCallPresent: Bool {
+        #if os(iOS)
+        return callObserver.calls.contains { !$0.hasEnded }
+        #else
+        return false
+        #endif
+    }
+
+    /// Another app (YouTube…) held the audio long enough that starting again
+    /// when it lets go would be a surprise. Stay paused until the user plays.
+    private func anotherAppTookOver(endedOnScreen: Bool) -> Bool {
+        #if os(iOS)
+        guard let began = interruptionBeganAt else { return false }
+        return !PlaybackResilience.shouldResumeAfterInterruption(
+            duration: Date().timeIntervalSince(began),
+            involvedCall: interruptionInvolvedCall || activeCallPresent,
+            appActive: endedOnScreen,
+            routeDisconnected: interruptionRouteDisconnected)
+        #else
+        return false
+        #endif
+    }
+
     /// Prefer compressed MP3 when on cellular, or when streaming from a
     /// Tailscale / non-LAN host with resilient mode on. Raw FLAC over a flaky
     /// VPN is what made "music dies after a network hop" feel permanent.
@@ -4784,6 +4816,15 @@ final class PlayerEngine: ObservableObject {
             resumeAfterInterruption = wantsToPlay || isPlaying
             if !audioSessionInterrupted {
                 interruptedOutputs = Self.currentOutputPorts
+                interruptionBeganAt = Date()
+                interruptionInvolvedCall = false
+                interruptionRouteDisconnected = false
+            }
+            if activeCallPresent { interruptionInvolvedCall = true }
+            if #available(iOS 17.0, tvOS 17.0, *),
+               let raw = info[AVAudioSessionInterruptionReasonKey] as? UInt,
+               AVAudioSession.InterruptionReason(rawValue: raw) == .routeDisconnected {
+                interruptionRouteDisconnected = true
             }
             audioSessionInterrupted = true
             DromeDiagnostics.logPlayer(
@@ -4811,11 +4852,13 @@ final class PlayerEngine: ObservableObject {
                 && AudioFocus.shared.isOwner(.music)
                 && current != nil
             let headphonesLeft = headphonesLeftDuringInterruption()
+            let tookOver = anotherAppTookOver(
+                endedOnScreen: UIApplication.shared.applicationState == .active)
             resumeAfterInterruption = false
             audioSessionInterrupted = false
             DromeDiagnostics.logPlayer(
-                "interruption ended shouldResume=\(shouldResume) canResume=\(canResume) headphonesLeft=\(headphonesLeft)")
-            if headphonesLeft {
+                "interruption ended shouldResume=\(shouldResume) canResume=\(canResume) headphonesLeft=\(headphonesLeft) otherApp=\(tookOver)")
+            if headphonesLeft || tookOver {
                 if wantsToPlay { pause() }
             } else if canResume {
                 resume()
@@ -4836,9 +4879,11 @@ final class PlayerEngine: ObservableObject {
         guard wasInterrupted || resumeAfterInterruption else { return }
         audioSessionInterrupted = false
         resumeAfterInterruption = false
-        if headphonesLeftDuringInterruption() {
+        // Opening Drome is not a request to play: the foreground reseat
+        // counts as "ended off screen" so the user presses Play themselves.
+        if headphonesLeftDuringInterruption() || anotherAppTookOver(endedOnScreen: false) {
             DromeDiagnostics.logPlayer(
-                "interruption cleared (\(reason)) but headphones left → stay paused")
+                "interruption cleared (\(reason)) but headphones left / another app took over → stay paused")
             if wantsToPlay { pause() }
             return
         }

@@ -21,6 +21,23 @@ enum PlaybackResilience {
         return hadPersonal && !hasPersonal
     }
 
+    /// Interruptions shorter than this (Siri, a timer chime) still resume.
+    static let shortInterruptionSeconds: TimeInterval = 8
+
+    /// After another app (YouTube, a video in Safari…) took the audio, stay
+    /// paused instead of starting again the moment it lets go. Phone calls,
+    /// short blips, AirPods route flaps, and interruptions that end while
+    /// Drome is on screen still resume.
+    static func shouldResumeAfterInterruption(
+        duration: TimeInterval,
+        involvedCall: Bool,
+        appActive: Bool,
+        routeDisconnected: Bool
+    ) -> Bool {
+        if involvedCall || appActive || routeDisconnected { return true }
+        return duration < shortInterruptionSeconds
+    }
+
     /// Reasons that must pierce post-rebuild quiet periods.
     /// Note: `network-regained` is intentionally NOT hard — flaky Tailscale
     /// regain storms were burning the rebuild circuit breaker and skipping tracks.
