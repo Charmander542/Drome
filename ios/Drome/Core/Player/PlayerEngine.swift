@@ -97,6 +97,9 @@ final class PlayerEngine: ObservableObject {
     private var resumeAfterInterruption = false
     /// Output ports when the current interruption began.
     private var interruptedOutputs: [String] = []
+    private var lastMeterRenderedMs: UInt64?
+    private var tapIdleTicks = 0
+    private var silentOutputLoggedSongID: String?
     /// True between interruption `.began` and `.ended` / route restore.
     /// Blocks stall recovery kicks during phone calls; AirPods flaps often
     /// never deliver `.ended`, so route/foreground clears this too.
@@ -484,6 +487,9 @@ final class PlayerEngine: ObservableObject {
             "  stall rebuilds=\(stallRebuildCountForTrack) softSeek=\(stallSoftSeekCount) forcedResilient=\(stallForcedResilient) quiet=\(isInRecoveryQuietPeriod) silentTicks=\(silentBufferTicks)")
         lines.append(
             "  stallStarted=\(stallStartedAt.map { String(format: "%.1fsAgo", Date().timeIntervalSince($0)) } ?? "nil") lastRecover=\(String(format: "%.1fsAgo", Date().timeIntervalSince(lastStallRecoveryAt)))")
+        let meter = EqualizerProcessor.shared.meter
+        lines.append(
+            "  output tap=\(player.currentItem?.audioMix != nil) silentRun=\(meter.silentRunMs)ms rendered=\(meter.renderedMs / 1000)s srcErrors=\(meter.sourceErrors)")
         if let song, let cached = streamCache.cachedURL(
             for: song.id,
             minimumBytes: Self.minimumStreamCacheBytes(for: song)) {
@@ -5245,7 +5251,45 @@ final class PlayerEngine: ObservableObject {
                 }
                 self.notePlayheadProgress(seconds)
                 self.checkPlaybackHealth()
+                self.checkOutputSilence()
             }
+    }
+
+    /// Diagnostics only: AVPlayer can report rate=1 with a moving playhead
+    /// while nothing reaches the speaker. Log it once per track so the next
+    /// report says whether the samples were silent or the tap stopped running.
+    private func checkOutputSilence() {
+        guard player.timeControlStatus == .playing,
+              let item = player.currentItem, item.audioMix != nil,
+              let songID = current?.song.id
+        else {
+            lastMeterRenderedMs = nil
+            return
+        }
+        let meter = EqualizerProcessor.shared.meter
+        defer { lastMeterRenderedMs = meter.renderedMs }
+        guard silentOutputLoggedSongID != songID else { return }
+        let elapsed = player.currentTime().seconds
+        guard elapsed.isFinite, elapsed > 8 else {
+            tapIdleTicks = 0
+            return
+        }
+        if let last = lastMeterRenderedMs, meter.renderedMs == last {
+            tapIdleTicks += 1
+        } else {
+            tapIdleTicks = 0
+        }
+        let source = (item.asset as? AVURLAsset).map { DromeDiagnostics.redactedURL($0.url) } ?? "?"
+        if tapIdleTicks >= 8 {
+            silentOutputLoggedSongID = songID
+            DromeDiagnostics.logIncident(
+                "output tap idle 4s while playing srcErrors=\(meter.sourceErrors) source=\(source)", player: self)
+        } else if meter.silentRunMs >= 6000 {
+            silentOutputLoggedSongID = songID
+            DromeDiagnostics.logIncident(
+                "output silent \(meter.silentRunMs / 1000)s while playing srcErrors=\(meter.sourceErrors) source=\(source)",
+                player: self)
+        }
     }
 
     /// Detect truly stuck playback. Never use `isPlaybackLikelyToKeepUp` alone.

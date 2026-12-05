@@ -514,6 +514,33 @@ final class EqualizerProcessor {
     private let gainSlot1: UnsafeMutablePointer<Float>
     private let publishedSlot = Atomic<Int>(0)
     private let generation = Atomic<UInt64>(0)
+    /// Output meter (written on the audio thread). Lets the engine notice
+    /// "playhead moving, speaker silent" instead of trusting AVPlayer's rate.
+    private let silentRunMs = Atomic<UInt64>(0)
+    private let renderedMs = Atomic<UInt64>(0)
+    private let sourceErrors = Atomic<UInt64>(0)
+
+    /// Milliseconds of consecutive digital silence the tap has rendered,
+    /// total milliseconds rendered, and failed source pulls.
+    var meter: (silentRunMs: UInt64, renderedMs: UInt64, sourceErrors: UInt64) {
+        (silentRunMs.load(ordering: .relaxed),
+         renderedMs.load(ordering: .relaxed),
+         sourceErrors.load(ordering: .relaxed))
+    }
+
+    func noteRendered(frames: Int, sampleRate: Float, peak: Float) {
+        let ms = UInt64(max(0, Double(frames) * 1000 / Double(max(sampleRate, 1))))
+        _ = renderedMs.wrappingAdd(ms, ordering: .relaxed)
+        if peak < 0.0001 {
+            _ = silentRunMs.wrappingAdd(ms, ordering: .relaxed)
+        } else {
+            silentRunMs.store(0, ordering: .relaxed)
+        }
+    }
+
+    func noteSourceError() {
+        _ = sourceErrors.wrappingAdd(1, ordering: .relaxed)
+    }
 
     private init() {
         bandCount = bandFrequencies.count
@@ -663,10 +690,13 @@ final class EqualizerProcessor {
                     nil,
                     numberFramesOut)
                 flagsOut.pointee = localFlags
-                guard status == noErr else { return }
-
                 let storagePtr = MTAudioProcessingTapGetStorage(tap)
                 let storage = Unmanaged<TapStorage>.fromOpaque(storagePtr).takeUnretainedValue()
+                guard status == noErr else {
+                    storage.noteSourceError()
+                    return
+                }
+
                 storage.process(bufferList: bufferListInOut, frameCount: Int(numberFramesOut.pointee))
                 _ = flags
             }
@@ -798,7 +828,29 @@ private final class TapStorage {
         wet = 0
     }
 
+    func noteSourceError() {
+        processor?.noteSourceError()
+    }
+
+    private func peak(of bufferList: UnsafeMutablePointer<AudioBufferList>) -> Float {
+        var peak: Float = 0
+        for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
+            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            let n = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            // Every 4th sample is plenty to tell silence from music.
+            var i = 0
+            while i < n {
+                peak = max(peak, abs(data[i]))
+                i += 4
+            }
+        }
+        return peak
+    }
+
     func process(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
+        if frameCount > 0, let processor {
+            processor.noteRendered(frames: frameCount, sampleRate: sampleRate, peak: peak(of: bufferList))
+        }
         guard frameCount > 0,
               let processor,
               let smoothedGains,
