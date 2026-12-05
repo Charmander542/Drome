@@ -31,7 +31,11 @@ final class AppEnvironment: ObservableObject {
         SharePlayRuntime.shared.startListening()
         // Pause whichever engine is audible when the timer fires.
         sleepTimer.bind(
-            pauseMusic: { [weak self] in self?.session?.player.pause() },
+            pauseMusic: { [weak self] in
+                self?.session?.player.pause()
+                self?.session?.audiobookPlayer.pause()
+                self?.session?.radio.pause()
+            },
             pausePodcast: { [weak self] in self?.podcastPlayer.pause() })
         #if os(iOS)
         // XCUITest: unsigned sim builds can't use the App Group keychain, so
@@ -57,6 +61,8 @@ final class AppEnvironment: ObservableObject {
             // (or CarPlay disconnect) can resume the same track.
             DromeDiagnostics.logPlayer("podcast will start → pause music")
             self?.session?.player.pause()
+            self?.session?.audiobookPlayer.stop()
+            self?.session?.radio.stop()
         }
         podcastPlayer.onEpisodeEnded = { [weak self] in
             _ = self?.sleepTimer.consumeNaturalTrackEnd()
@@ -152,6 +158,8 @@ final class AppEnvironment: ObservableObject {
             session.player.onWillStartPlayback = { [weak self] in
                 // Only tear down a live podcast session. stop() is now a no-op
                 // when idle, but skip the log spam on every music resume/skip.
+                self?.session?.audiobookPlayer.stop()
+                self?.session?.radio.stop()
                 guard let podcast = self?.podcastPlayer,
                       podcast.currentEpisode != nil || podcast.isPlaying else { return }
                 DromeDiagnostics.logPlayer("music will start → stop podcast")
@@ -161,7 +169,29 @@ final class AppEnvironment: ObservableObject {
             session.player.onTrackStarted = { [weak self] song in
                 AudioFocus.shared.claim(.music)
                 self?.podcastPlayer.stop()
+                self?.session?.audiobookPlayer.stop()
+                self?.session?.radio.stop()
                 previous?(song)
+            }
+            // Books and radio pause music and unload the other spoken engines.
+            session.audiobookPlayer.onWillStartPlayback = { [weak self, weak session] in
+                DromeDiagnostics.logPlayer("audiobook will start → pause music")
+                session?.player.pause()
+                session?.radio.stop()
+                if let podcast = self?.podcastPlayer, podcast.currentEpisode != nil {
+                    podcast.stop()
+                }
+            }
+            session.audiobookPlayer.shouldPauseAtChapterEnd = { [weak self] in
+                self?.sleepTimer.consumeNaturalTrackEnd() ?? false
+            }
+            session.radio.onWillStartPlayback = { [weak self, weak session] in
+                DromeDiagnostics.logPlayer("radio will start → pause music")
+                session?.player.pause()
+                session?.audiobookPlayer.stop()
+                if let podcast = self?.podcastPlayer, podcast.currentEpisode != nil {
+                    podcast.stop()
+                }
             }
             session.player.shouldPauseAtNaturalTrackEnd = { [weak self] in
                 self?.sleepTimer.consumeNaturalTrackEnd() ?? false
@@ -442,6 +472,11 @@ final class AppSession: ObservableObject, Identifiable {
     let artistImages: ArtistImageStore
     let connectivity: ConnectivityMonitor
     let connect: ConnectController?
+    /// Audiobooks from the Navidrome "Audiobooks" library (or genre).
+    let audiobooks: AudiobookLibrary
+    let audiobookPlayer: AudiobookPlayer
+    /// Navidrome internet radio stations.
+    let radio: RadioPlayer
     /// Karaoke mode (instrumentals from the companion). In memory only.
     private(set) lazy var singAlong = SingAlongController(session: self)
     /// Cached Connect HTTP client; recreating URLSession on every access leaks sessions.
@@ -594,6 +629,13 @@ final class AppSession: ObservableObject, Identifiable {
         ratings.rotation = rotation
         downloads = DownloadManager(client: client, database: database, serverKey: account.serverKey)
         player = PlayerEngine(client: client, ratings: ratings, rotation: rotation, downloads: downloads)
+        // Before Home's first requests: applies the saved music-library scope.
+        audiobooks = AudiobookLibrary(client: client, serverKey: account.serverKey)
+        audiobookPlayer = AudiobookPlayer(
+            library: audiobooks,
+            client: client,
+            localFileURL: { [downloads] songID in downloads.localURL(songId: songID) })
+        radio = RadioPlayer(client: client, serverKey: account.serverKey)
         if let wishlistURL = account.wishlistURL {
             let built = Self.makeConnectClient(account: account, client: client, baseURL: wishlistURL)
             cachedConnectClient = built
@@ -873,6 +915,8 @@ final class AppSession: ObservableObject, Identifiable {
         WidgetCommandBridge.stopObserving()
         #endif
         connect?.stop()
+        audiobookPlayer.shutdown()
+        radio.shutdown()
         player.shutdown()
         lyricsIndexer.stop()
         downloads.invalidate()

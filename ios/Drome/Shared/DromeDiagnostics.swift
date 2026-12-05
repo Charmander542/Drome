@@ -289,6 +289,8 @@ extension AudioFocus {
         case .none: return "none"
         case .music: return "music"
         case .podcast: return "podcast"
+        case .audiobook: return "audiobook"
+        case .radio: return "radio"
         }
     }
 
@@ -297,6 +299,8 @@ extension AudioFocus {
         case .none: return "none"
         case .music: return "music"
         case .podcast: return "podcast"
+        case .audiobook: return "audiobook"
+        case .radio: return "radio"
         }
     }
 }

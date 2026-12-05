@@ -12,6 +12,8 @@ enum AudioFocusOwner: Equatable {
     case none
     case music
     case podcast
+    case audiobook
+    case radio
 }
 
 @MainActor
@@ -73,8 +75,7 @@ final class AudioFocus {
     /// Whether `source` may handle Play / toggle while focus is vacant or owned.
     func allowsRemotePlayback(for source: AudioFocusOwner) -> Bool {
         switch owner {
-        case .music: return source == .music
-        case .podcast: return source == .podcast
+        case .music, .podcast, .audiobook, .radio: return source == owner
         case .none:
             if lastOwner == .none { return true }
             return lastOwner == source
@@ -101,6 +102,7 @@ final class AudioFocus {
             center.skipBackwardCommand.isEnabled = false
             center.skipForwardCommand.preferredIntervals = []
             center.skipBackwardCommand.preferredIntervals = []
+            center.changePlaybackRateCommand.isEnabled = false
         case .podcast:
             center.playCommand.isEnabled = true
             center.pauseCommand.isEnabled = true
@@ -115,6 +117,35 @@ final class AudioFocus {
             center.skipBackwardCommand.isEnabled = true
             center.skipForwardCommand.preferredIntervals = [30]
             center.skipBackwardCommand.preferredIntervals = [30]
+            center.changePlaybackRateCommand.isEnabled = false
+        case .audiobook:
+            // Same surface as podcasts, with the listener's own skip lengths
+            // and the speed control on the lock screen / CarPlay.
+            let intervals = AudiobookSkipPreferences.current
+            center.playCommand.isEnabled = true
+            center.pauseCommand.isEnabled = true
+            center.togglePlayPauseCommand.isEnabled = true
+            center.nextTrackCommand.isEnabled = true
+            center.previousTrackCommand.isEnabled = true
+            center.changePlaybackPositionCommand.isEnabled = true
+            center.skipForwardCommand.isEnabled = true
+            center.skipBackwardCommand.isEnabled = true
+            center.skipForwardCommand.preferredIntervals = [NSNumber(value: intervals.forward)]
+            center.skipBackwardCommand.preferredIntervals = [NSNumber(value: intervals.back)]
+            center.changePlaybackRateCommand.isEnabled = true
+            center.changePlaybackRateCommand.supportedPlaybackRates =
+                AudiobookPlayer.speedPresets.map { NSNumber(value: $0) }
+        case .radio:
+            // Live: play / pause only — nothing to seek or skip.
+            center.playCommand.isEnabled = true
+            center.pauseCommand.isEnabled = true
+            center.togglePlayPauseCommand.isEnabled = true
+            center.nextTrackCommand.isEnabled = false
+            center.previousTrackCommand.isEnabled = false
+            center.changePlaybackPositionCommand.isEnabled = false
+            center.skipForwardCommand.isEnabled = false
+            center.skipBackwardCommand.isEnabled = false
+            center.changePlaybackRateCommand.isEnabled = false
         case .none:
             // Keep play/pause available so a stale Now Playing tile can resume
             // whichever engine still has content; leave skips/next off.
@@ -126,6 +157,7 @@ final class AudioFocus {
             center.skipForwardCommand.isEnabled = false
             center.skipBackwardCommand.isEnabled = false
             center.changePlaybackPositionCommand.isEnabled = false
+            center.changePlaybackRateCommand.isEnabled = false
         }
         #endif
     }
@@ -135,6 +167,19 @@ final class AudioFocus {
         case .none: return "none"
         case .music: return "music"
         case .podcast: return "podcast"
+        case .audiobook: return "audiobook"
+        case .radio: return "radio"
         }
+    }
+}
+
+/// Skip lengths the lock screen offers for audiobooks (read from the same
+/// defaults `AudiobookPlayer` writes, so no player reference is needed).
+enum AudiobookSkipPreferences {
+    static var current: (back: Double, forward: Double) {
+        let defaults = UserDefaults.standard
+        let back = defaults.object(forKey: "audiobook.skipBack") as? Double ?? 15
+        let forward = defaults.object(forKey: "audiobook.skipForward") as? Double ?? 30
+        return (back, forward)
     }
 }

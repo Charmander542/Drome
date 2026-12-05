@@ -1,0 +1,414 @@
+import AVFoundation
+import Combine
+import Foundation
+import MediaPlayer
+import UIKit
+#if os(iOS)
+import CallKit
+#endif
+
+/// Internet radio from Navidrome's station list (`getInternetRadioStations`).
+///
+/// Live streams don't seek or resume mid-stream: pausing drops the
+/// connection and Play reconnects at the live edge, like a real radio. Shows
+/// the song title stations send in their stream (ICY "StreamTitle").
+@MainActor
+final class RadioPlayer: NSObject, ObservableObject {
+    @Published private(set) var stations: [InternetRadioStation] = []
+    @Published private(set) var isLoadingStations = false
+    @Published private(set) var stationsError: String?
+    @Published private(set) var current: InternetRadioStation?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isBuffering = false
+    /// "Artist - Title" from the stream, when the station sends it.
+    @Published private(set) var streamTitle: String?
+    @Published var errorMessage: String?
+    @Published private(set) var recentIDs: [String] = []
+
+    var onWillStartPlayback: (() -> Void)?
+
+    private let client: SubsonicClient
+    private let player = AVPlayer()
+    private var observers: [NSKeyValueObservation] = []
+    private var tokens: [NSObjectProtocol] = []
+    private var itemObservers: [NSKeyValueObservation] = []
+    private var metadataOutput: AVPlayerItemMetadataOutput?
+    private var wantsToPlay = false
+    private var retryCount = 0
+    private var retryTask: Task<Void, Never>?
+    private var generation = 0
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var interruptionBeganAt: Date?
+    private var interruptionInvolvedCall = false
+    private var resumeAfterInterruption = false
+    private let recentsKey: String
+    #if os(iOS)
+    private let callObserver = CXCallObserver()
+    #endif
+
+    init(client: SubsonicClient, serverKey: String) {
+        self.client = client
+        recentsKey = "radio.recent.\(serverKey)"
+        recentIDs = UserDefaults.standard.stringArray(forKey: recentsKey) ?? []
+        super.init()
+        player.automaticallyWaitsToMinimizeStalling = true
+        setupObservers()
+    }
+
+    // MARK: Stations
+
+    func refreshStations() async {
+        isLoadingStations = true
+        defer { isLoadingStations = false }
+        do {
+            stations = try await client.internetRadioStations()
+                .filter { $0.streamURL != nil }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            stationsError = nil
+        } catch {
+            stationsError = error.localizedDescription
+        }
+    }
+
+    var recentStations: [InternetRadioStation] {
+        let byID = Dictionary(stations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return recentIDs.compactMap { byID[$0] }
+    }
+
+    func addStation(name: String, streamURL: String, homePage: String?) async throws {
+        try await client.createInternetRadioStation(name: name, streamURL: streamURL, homePageURL: homePage)
+        await refreshStations()
+    }
+
+    func deleteStation(_ station: InternetRadioStation) async throws {
+        if current?.id == station.id { stop() }
+        try await client.deleteInternetRadioStation(id: station.id)
+        await refreshStations()
+    }
+
+    // MARK: Transport
+
+    func play(_ station: InternetRadioStation) {
+        guard let url = station.streamURL else {
+            errorMessage = "This station has no stream address."
+            return
+        }
+        generation += 1
+        let gen = generation
+        retryTask?.cancel()
+        retryCount = 0
+        current = station
+        streamTitle = nil
+        errorMessage = nil
+        wantsToPlay = true
+        isBuffering = true
+        noteRecent(station)
+        AudioFocus.shared.claim(.radio)
+        onWillStartPlayback?()
+        activateAudioSession()
+        setupRemoteCommands()
+        updateNowPlaying()
+        Task { @MainActor [weak self] in
+            let resolved = await Self.resolvePlaylist(url)
+            guard let self, gen == self.generation else { return }
+            self.startStream(resolved)
+        }
+    }
+
+    func playPause() {
+        if wantsToPlay { pause() } else { resume() }
+    }
+
+    func resume() {
+        guard let current else { return }
+        play(current)
+    }
+
+    /// Live radio: drop the connection so Play rejoins at "now".
+    func pause() {
+        wantsToPlay = false
+        retryTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isPlaying = false
+        isBuffering = false
+        updateNowPlaying()
+    }
+
+    func stop() {
+        guard current != nil || player.currentItem != nil else {
+            AudioFocus.shared.release(.radio)
+            AudioFocus.shared.forgetLastOwner(.radio)
+            return
+        }
+        generation += 1
+        pause()
+        current = nil
+        streamTitle = nil
+        AudioFocus.shared.release(.radio)
+        AudioFocus.shared.forgetLastOwner(.radio)
+        if AudioFocus.shared.owner == .none {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
+    }
+
+    // MARK: Stream
+
+    private func startStream(_ url: URL) {
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 8
+        let output = AVPlayerItemMetadataOutput(identifiers: nil)
+        output.setDelegate(self, queue: .main)
+        item.add(output)
+        metadataOutput = output
+        itemObservers = [
+            item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, item === self.player.currentItem else { return }
+                    if item.status == .failed {
+                        self.handleFailure(item.error?.localizedDescription ?? "Stream failed")
+                    }
+                }
+            },
+        ]
+        player.replaceCurrentItem(with: item)
+        player.play()
+        DromeDiagnostics.log("radio «\(current?.name ?? "?")» \(url.host ?? "?")")
+    }
+
+    private func handleFailure(_ message: String) {
+        guard wantsToPlay, let current else { return }
+        DromeDiagnostics.log("radio failed: \(message) retry=\(retryCount)")
+        guard retryCount < 3 else {
+            errorMessage = "Can't reach \(current.name) right now."
+            pause()
+            return
+        }
+        retryCount += 1
+        let delay = UInt64(retryCount * 2) * 1_000_000_000
+        let gen = generation
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self, !Task.isCancelled, gen == self.generation, self.wantsToPlay,
+                  let url = self.current?.streamURL else { return }
+            let resolved = await Self.resolvePlaylist(url)
+            guard gen == self.generation else { return }
+            self.startStream(resolved)
+        }
+    }
+
+    /// Station links are often .pls / .m3u playlists that AVPlayer can't open.
+    nonisolated static func resolvePlaylist(_ url: URL) async -> URL {
+        let ext = url.pathExtension.lowercased()
+        guard ext == "pls" || ext == "m3u" else { return url }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+        else { return url }
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            var candidate = line
+            if ext == "pls" {
+                guard line.lowercased().hasPrefix("file"), let eq = line.firstIndex(of: "=") else { continue }
+                candidate = String(line[line.index(after: eq)...])
+            } else if line.hasPrefix("#") || line.isEmpty {
+                continue
+            }
+            if let found = URL(string: candidate.trimmingCharacters(in: .whitespaces)),
+               found.scheme?.hasPrefix("http") == true {
+                return found
+            }
+        }
+        return url
+    }
+
+    private func noteRecent(_ station: InternetRadioStation) {
+        var list = recentIDs.filter { $0 != station.id }
+        list.insert(station.id, at: 0)
+        recentIDs = Array(list.prefix(8))
+        UserDefaults.standard.set(recentIDs, forKey: recentsKey)
+    }
+
+    // MARK: Observers
+
+    private func setupObservers() {
+        observers.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isPlaying = status == .playing
+                self.isBuffering = self.wantsToPlay && status == .waitingToPlayAtSpecifiedRate
+                if status == .playing { self.retryCount = 0 }
+                self.updateNowPlaying()
+            }
+        })
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                guard let self, item === self.player.currentItem else { return }
+                self.handleFailure("stream dropped")
+            }
+        })
+        tokens.append(center.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                // A live stream "ending" means the server hung up — reconnect.
+                guard let self, item === self.player.currentItem else { return }
+                self.handleFailure("stream ended")
+            }
+        })
+        #if os(iOS)
+        tokens.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(), queue: .main
+        ) { [weak self] note in
+            let info = note.userInfo
+            MainActor.assumeIsolated { self?.handleInterruption(info) }
+        })
+        tokens.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(), queue: .main
+        ) { [weak self] note in
+            let info = note.userInfo
+            MainActor.assumeIsolated { self?.handleRouteChange(info) }
+        })
+        #endif
+    }
+
+    #if os(iOS)
+    private func handleInterruption(_ info: [AnyHashable: Any]?) {
+        guard let info,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            guard wantsToPlay else { return }
+            resumeAfterInterruption = true
+            interruptionBeganAt = Date()
+            interruptionInvolvedCall = !callObserver.calls.isEmpty
+            pause()
+        case .ended:
+            let options = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
+            let duration = interruptionBeganAt.map { Date().timeIntervalSince($0) } ?? 0
+            let allowed = PlaybackResilience.shouldResumeAfterInterruption(
+                duration: duration,
+                involvedCall: interruptionInvolvedCall || !callObserver.calls.isEmpty,
+                appActive: UIApplication.shared.applicationState == .active,
+                routeDisconnected: false)
+            let resume = resumeAfterInterruption && options.contains(.shouldResume)
+                && allowed && AudioFocus.shared.isOwner(.radio)
+            resumeAfterInterruption = false
+            interruptionBeganAt = nil
+            if resume { self.resume() }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(_ info: [AnyHashable: Any]?) {
+        guard let info,
+              let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable,
+              let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        else { return }
+        let before = previous.outputs.map(\.portType.rawValue)
+        let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+        if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: before, currentOutputs: now),
+           wantsToPlay {
+            pause()
+        }
+    }
+    #endif
+
+    private func activateAudioSession() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true, options: [])
+        #endif
+    }
+
+    // MARK: Now Playing
+
+    private func updateNowPlaying() {
+        #if os(iOS)
+        guard AudioFocus.shared.isOwner(.radio), let current else { return }
+        var info: [String: Any] = [:]
+        if let streamTitle, !streamTitle.isEmpty {
+            info[MPMediaItemPropertyTitle] = streamTitle
+            info[MPMediaItemPropertyArtist] = current.name
+        } else {
+            info[MPMediaItemPropertyTitle] = current.name
+            info[MPMediaItemPropertyArtist] = "Live radio"
+        }
+        info[MPNowPlayingInfoPropertyIsLiveStream] = true
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        #endif
+    }
+
+    private func setupRemoteCommands() {
+        #if os(iOS)
+        guard remoteTargets.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        func add(_ command: MPRemoteCommand, owner: Bool, _ work: @escaping @MainActor (RadioPlayer) -> Void) {
+            let token = command.addTarget { [weak self] _ in
+                let allowed = owner
+                    ? AudioFocus.shared.isOwner(.radio)
+                    : AudioFocus.shared.allowsRemotePlayback(for: .radio)
+                guard allowed, let self else { return .commandFailed }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { work(self) }
+                } else {
+                    Task { @MainActor in work(self) }
+                }
+                return .success
+            }
+            remoteTargets.append((command, token))
+        }
+        add(center.playCommand, owner: false) { $0.resume() }
+        add(center.pauseCommand, owner: true) { $0.pause() }
+        add(center.togglePlayPauseCommand, owner: false) { $0.playPause() }
+        AudioFocus.shared.applyRemoteCommandSurface()
+        #endif
+    }
+
+    func shutdown() {
+        stop()
+        for (command, token) in remoteTargets { command.removeTarget(token) }
+        remoteTargets.removeAll()
+        tokens.forEach(NotificationCenter.default.removeObserver)
+        tokens.removeAll()
+        observers.removeAll()
+    }
+}
+
+extension RadioPlayer: AVPlayerItemMetadataOutputPushDelegate {
+    nonisolated func metadataOutput(
+        _ output: AVPlayerItemMetadataOutput,
+        didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup],
+        from track: AVPlayerItemTrack?
+    ) {
+        let items = groups.flatMap(\.items)
+        Task { @MainActor [weak self] in
+            var title: String?
+            for item in items {
+                let isTitle = item.commonKey == .commonKeyTitle
+                    || item.identifier == .icyMetadataStreamTitle
+                guard isTitle, let value = try? await item.load(.stringValue) else { continue }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { title = trimmed }
+            }
+            guard let self, let title, title != self.streamTitle else { return }
+            self.streamTitle = title
+            self.updateNowPlaying()
+        }
+    }
+}

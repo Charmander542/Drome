@@ -23,6 +23,30 @@ final class SubsonicClient {
     private let nativeTokenLock = NSLock()
     private var cachedNativeToken: String?
     private var cachedNativeTokenAt: Date?
+    private let scopeLock = NSLock()
+    private var scopedMusicFolderID: String?
+
+    /// When the server keeps audiobooks in their own Navidrome library, music
+    /// calls are pinned to the music library so books never show up in Home,
+    /// shuffle, search or mixes. `nil` means "every library" (the default).
+    var musicScopeFolderID: String? {
+        get {
+            scopeLock.lock()
+            defer { scopeLock.unlock() }
+            return scopedMusicFolderID
+        }
+        set {
+            scopeLock.lock()
+            scopedMusicFolderID = newValue
+            scopeLock.unlock()
+        }
+    }
+
+    /// `musicFolderId` query item for music-only calls (empty when unscoped).
+    func musicScopeItems() -> [URLQueryItem] {
+        guard let id = musicScopeFolderID else { return [] }
+        return [URLQueryItem(name: "musicFolderId", value: id)]
+    }
 
     init(account: Account, password: String) {
         self.account = account
@@ -176,7 +200,8 @@ final class SubsonicClient {
     // MARK: - Library browsing
 
     func artists() async throws -> [ArtistIndex] {
-        try await request(ArtistsPayload.self, endpoint: "getArtists").artists.index ?? []
+        try await request(ArtistsPayload.self, endpoint: "getArtists",
+                          parameters: musicScopeItems()).artists.index ?? []
     }
 
     func artist(id: String) async throws -> ArtistWithAlbums {
@@ -205,6 +230,7 @@ final class SubsonicClient {
 
     func albumList(type: AlbumListType, size: Int = 40, offset: Int = 0,
                    genre: String? = nil,
+                   musicFolderID: String? = nil,
                    timeout: TimeInterval? = nil) async throws -> [Album] {
         var params = [
             URLQueryItem(name: "type", value: type.rawValue),
@@ -213,6 +239,11 @@ final class SubsonicClient {
         ]
         if let genre {
             params.append(URLQueryItem(name: "genre", value: genre))
+        }
+        if let musicFolderID {
+            params.append(URLQueryItem(name: "musicFolderId", value: musicFolderID))
+        } else {
+            params += musicScopeItems()
         }
         return try await request(AlbumList2Payload.self, endpoint: "getAlbumList2",
                                  parameters: params, timeout: timeout).albumList2.album ?? []
@@ -227,7 +258,7 @@ final class SubsonicClient {
             URLQueryItem(name: "genre", value: genre),
             URLQueryItem(name: "count", value: String(count)),
             URLQueryItem(name: "offset", value: String(offset)),
-        ]).songsByGenre.songs
+        ] + musicScopeItems()).songsByGenre.songs
     }
 
     func randomSongs(size: Int = 50, genre: String? = nil) async throws -> [Song] {
@@ -235,6 +266,7 @@ final class SubsonicClient {
         if let genre {
             params.append(URLQueryItem(name: "genre", value: genre))
         }
+        params += musicScopeItems()
         return try await request(RandomSongsPayload.self, endpoint: "getRandomSongs",
                                  parameters: params).randomSongs.songs
     }
@@ -267,6 +299,7 @@ final class SubsonicClient {
         if songOffset > 0 {
             params.append(URLQueryItem(name: "songOffset", value: String(songOffset)))
         }
+        params += musicScopeItems()
         return try await request(Search3Payload.self, endpoint: "search3",
                                  parameters: params).searchResult3
     }
@@ -323,7 +356,8 @@ final class SubsonicClient {
     // MARK: - Ratings, stars & scrobbling
 
     func starred() async throws -> Starred2Payload.Starred2 {
-        try await request(Starred2Payload.self, endpoint: "getStarred2").starred2
+        try await request(Starred2Payload.self, endpoint: "getStarred2",
+                          parameters: musicScopeItems()).starred2
     }
 
     /// rating: 1...5, or 0 to clear.
@@ -427,6 +461,11 @@ final class SubsonicClient {
             URLQueryItem(name: "_sort", value: "title"),
             URLQueryItem(name: "_order", value: "ASC"),
         ]
+        if let scope = musicScopeFolderID {
+            // Navidrome 0.58+ native filter — keeps audiobook files out of
+            // the offline song mirror.
+            components.queryItems?.append(URLQueryItem(name: "library_id", value: scope))
+        }
         guard let url = components.url else { throw SubsonicError.invalidURL }
 
         var request = URLRequest(url: url)

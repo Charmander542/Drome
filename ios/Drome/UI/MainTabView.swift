@@ -7,11 +7,15 @@ struct MainTabView: View {
     @EnvironmentObject private var connectivity: ConnectivityMonitor
     @EnvironmentObject private var podcastManager: PodcastManager
     @EnvironmentObject private var podcastPlayer: PodcastPlayer
+    @EnvironmentObject private var audiobookPlayer: AudiobookPlayer
+    @EnvironmentObject private var radio: RadioPlayer
     @ObservedObject private var accentStore = AccentStore.shared
     @Environment(\.dromeAccent) private var dromeAccent
     @State private var router = AppNavigationRouter()
     @State private var showNowPlaying = false
     @State private var showPodcastNowPlaying = false
+    @State private var showAudiobookNowPlaying = false
+    @State private var showRadioNowPlaying = false
     @State private var keyboardVisible = false
     /// Measured height of the floating mini player. Falls back to the 76pt
     /// constant until the first layout pass.
@@ -32,7 +36,9 @@ struct MainTabView: View {
     private var activeMiniPlayer: MiniPlayerKind {
         MiniPlayerKind.resolve(
             hasMusicCurrent: player.current != nil,
-            hasPodcastEpisode: podcastPlayer.currentEpisode != nil)
+            hasPodcastEpisode: podcastPlayer.currentEpisode != nil,
+            hasAudiobook: audiobookPlayer.loaded != nil,
+            hasRadio: radio.current != nil)
     }
 
     private var switchPromptBinding: Binding<Bool> {
@@ -45,7 +51,23 @@ struct MainTabView: View {
     }
 
     private var isNowPlayingPresented: Bool {
-        showNowPlaying || showPodcastNowPlaying
+        showNowPlaying || showPodcastNowPlaying || showAudiobookNowPlaying
+    }
+
+    /// Opens the full player for whichever engine owns the mini slot.
+    private func openActiveNowPlaying() {
+        withAnimation(.easeOut(duration: 0.32)) {
+            showNowPlaying = false
+            showPodcastNowPlaying = false
+            showAudiobookNowPlaying = false
+            switch activeMiniPlayer {
+            case .music: showNowPlaying = true
+            case .podcast: showPodcastNowPlaying = true
+            case .audiobook: showAudiobookNowPlaying = true
+            case .radio: showRadioNowPlaying = true
+            case .none: break
+            }
+        }
     }
 
     var body: some View {
@@ -132,7 +154,25 @@ struct MainTabView: View {
                 .transition(.asymmetric(
                     insertion: .move(edge: .bottom),
                     removal: .identity))
+            } else if showAudiobookNowPlaying {
+                AudiobookNowPlayingView {
+                    var txn = Transaction()
+                    txn.disablesAnimations = true
+                    withTransaction(txn) { showAudiobookNowPlaying = false }
+                }
+                // Shadow music's PlaybackClock with the book clock in this subtree.
+                .environmentObject(audiobookPlayer.clock)
+                .compositingGroup()
+                .ignoresSafeArea()
+                .accessibilityAddTraits(.isModal)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .bottom),
+                    removal: .identity))
             }
+        }
+        .sheet(isPresented: $showRadioNowPlaying) {
+            RadioNowPlayingView()
+                .presentationDragIndicator(.hidden)
         }
         // No keyboard-driven layout animation — height collapse is instant above.
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: activeMiniPlayer)
@@ -162,16 +202,20 @@ struct MainTabView: View {
             withTransaction(txn) { keyboardVisible = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenNowPlaying)) { _ in
-            if player.current != nil {
-                withAnimation(.easeOut(duration: 0.32)) {
-                    showPodcastNowPlaying = false
-                    showNowPlaying = true
+            if activeMiniPlayer == .music || activeMiniPlayer == .podcast {
+                if player.current != nil {
+                    withAnimation(.easeOut(duration: 0.32)) {
+                        showPodcastNowPlaying = false
+                        showNowPlaying = true
+                    }
+                } else if podcastPlayer.currentEpisode != nil {
+                    withAnimation(.easeOut(duration: 0.32)) {
+                        showNowPlaying = false
+                        showPodcastNowPlaying = true
+                    }
                 }
-            } else if podcastPlayer.currentEpisode != nil {
-                withAnimation(.easeOut(duration: 0.32)) {
-                    showNowPlaying = false
-                    showPodcastNowPlaying = true
-                }
+            } else {
+                openActiveNowPlaying()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenLibraryDestination)) { _ in
@@ -182,6 +226,7 @@ struct MainTabView: View {
             withTransaction(txn) {
                 showNowPlaying = false
                 showPodcastNowPlaying = false
+                showAudiobookNowPlaying = false
             }
             if let destination = LibraryRouteBridge.consume() {
                 router.openLibraryDestination(destination)
@@ -198,6 +243,9 @@ struct MainTabView: View {
         // the tabs were already visible. Leave the mini player; tap to open.
         .onChange(of: podcastPlayer.currentEpisode?.id) { _, newID in
             if newID == nil { showPodcastNowPlaying = false }
+        }
+        .onChange(of: audiobookPlayer.loaded?.book.id) { _, newID in
+            if newID == nil { showAudiobookNowPlaying = false }
         }
         .onChange(of: player.current?.id) { _, newID in
             if newID == nil { showNowPlaying = false }
@@ -288,7 +336,7 @@ struct MainTabView: View {
                 popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.podcasts.rawValue],
                 isSelected: selectedTab == .podcasts
             ) {
-                PodcastsView()
+                ListenView()
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)
             }
@@ -320,6 +368,14 @@ struct MainTabView: View {
             .accessibilityIdentifier("podcast-mini-player")
             .animation(.spring(response: 0.35, dampingFraction: 0.85),
                        value: podcastPlayer.currentEpisode?.id)
+        case .audiobook:
+            AudiobookMiniPlayerBar { openActiveNowPlaying() }
+                .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                           value: audiobookPlayer.loaded?.book.id)
+        case .radio:
+            RadioMiniPlayerBar { openActiveNowPlaying() }
+                .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                           value: radio.current?.id)
         case .none:
             EmptyView()
         }
@@ -389,7 +445,7 @@ struct MainTabView: View {
             solidTabItem(tab: .home, title: "Home", systemImage: "house.fill")
             solidTabItem(tab: .search, title: "Search", systemImage: "magnifyingglass")
             solidTabItem(tab: .library, title: "Your Library", systemImage: "rectangle.stack.fill")
-            solidTabItem(tab: .podcasts, title: "Podcasts", systemImage: "headphones")
+            solidTabItem(tab: .podcasts, title: "Listen", systemImage: "headphones")
         }
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -479,9 +535,19 @@ enum MiniPlayerKind: Equatable {
     case none
     case music
     case podcast
+    case audiobook
+    case radio
 
-    static func resolve(hasMusicCurrent: Bool, hasPodcastEpisode: Bool) -> MiniPlayerKind {
-        // Podcast session replaces music chrome while an episode is loaded.
+    static func resolve(
+        hasMusicCurrent: Bool,
+        hasPodcastEpisode: Bool,
+        hasAudiobook: Bool = false,
+        hasRadio: Bool = false
+    ) -> MiniPlayerKind {
+        // Spoken / live sessions replace music chrome while loaded. Starting
+        // any of them unloads the others, so at most one is set at a time.
+        if hasRadio { return .radio }
+        if hasAudiobook { return .audiobook }
         if hasPodcastEpisode { return .podcast }
         if hasMusicCurrent { return .music }
         return .none

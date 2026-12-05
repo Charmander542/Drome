@@ -1,0 +1,230 @@
+import SwiftUI
+
+/// Mini player for audiobooks — same pill as the music / podcast minis.
+struct AudiobookMiniPlayerBar: View {
+    var onOpen: () -> Void
+
+    @EnvironmentObject private var player: AudiobookPlayer
+    @EnvironmentObject private var session: AppSession
+
+    var body: some View {
+        if let loaded = player.loaded {
+            MiniPill(
+                title: player.currentChapter?.title ?? loaded.book.title,
+                subtitle: loaded.book.title,
+                artworkURL: session.client.coverArtURL(id: loaded.book.coverArt, size: 200),
+                placeholder: "book.closed.fill",
+                isPlaying: player.isPlaying,
+                isLoading: player.isLoading,
+                secondarySymbol: skipSymbol,
+                secondaryLabel: "Forward \(Int(player.skipForwardSeconds)) seconds",
+                live: false,
+                onOpen: onOpen,
+                onPlayPause: { player.playPause() },
+                onSecondary: { player.skipForward() },
+                clock: player.clock)
+                .accessibilityIdentifier("audiobook-mini-player")
+        }
+    }
+
+    private var skipSymbol: String {
+        let n = Int(player.skipForwardSeconds)
+        return [5, 10, 15, 30, 45, 60, 75, 90].contains(n) ? "goforward.\(n)" : "goforward"
+    }
+}
+
+/// Mini player for live radio.
+struct RadioMiniPlayerBar: View {
+    var onOpen: () -> Void
+
+    @EnvironmentObject private var radio: RadioPlayer
+
+    var body: some View {
+        if let station = radio.current {
+            MiniPill(
+                title: radio.streamTitle ?? station.name,
+                subtitle: radio.streamTitle == nil ? "Live radio" : station.name,
+                artworkURL: nil,
+                placeholder: "dot.radiowaves.left.and.right",
+                monogram: station.monogram,
+                isPlaying: radio.isPlaying,
+                isLoading: radio.isBuffering,
+                secondarySymbol: "stop.fill",
+                secondaryLabel: "Stop radio",
+                live: true,
+                onOpen: onOpen,
+                onPlayPause: { radio.playPause() },
+                onSecondary: { radio.stop() },
+                clock: nil)
+                .accessibilityIdentifier("radio-mini-player")
+        }
+    }
+}
+
+/// Shared mini pill chrome (matches `PodcastMiniPlayerBar`).
+private struct MiniPill: View {
+    let title: String
+    let subtitle: String
+    let artworkURL: URL?
+    let placeholder: String
+    var monogram: String? = nil
+    let isPlaying: Bool
+    let isLoading: Bool
+    let secondarySymbol: String
+    let secondaryLabel: String
+    let live: Bool
+    let onOpen: () -> Void
+    let onPlayPause: () -> Void
+    let onSecondary: () -> Void
+    let clock: PlaybackClock?
+
+    @Environment(\.dromeAccent) private var accent
+
+    var body: some View {
+        AccessibilityCappedMetric(base: 48) { side in
+            HStack(spacing: 12) {
+                Button(action: onOpen) {
+                    HStack(spacing: 12) {
+                        art(side: side)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                if live { LiveBadge() }
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.white.opacity(0.65))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open now playing")
+
+                Button(action: onPlayPause) {
+                    Group {
+                        if isLoading && !isPlaying {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.body.weight(.bold))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "Pause" : "Play")
+
+                Button(action: onSecondary) {
+                    Image(systemName: secondarySymbol)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(secondaryLabel)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 6)
+            .padding(.vertical, 8)
+            .background {
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(DromeTheme.elevated)
+                    if let clock {
+                        MiniProgressLine(clock: clock)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    @ViewBuilder
+    private func art(side: CGFloat) -> some View {
+        if let monogram {
+            StationTile(monogram: monogram, cornerRadius: 6)
+                .frame(width: side, height: side)
+        } else {
+            RemoteImage(url: artworkURL, placeholderSymbol: placeholder, holdImageWhileLoading: true)
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+    }
+}
+
+private struct MiniProgressLine: View {
+    @ObservedObject var clock: PlaybackClock
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !clock.isPlaying)) { context in
+            GeometryReader { geo in
+                let total = clock.duration
+                let fraction = total > 0 ? min(1, max(0, clock.displayElapsed(at: context.date) / total)) : 0
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.white.opacity(0.14))
+                    Rectangle().fill(Color.white.opacity(0.92)).frame(width: geo.size.width * fraction)
+                }
+            }
+        }
+        .frame(height: 2)
+        .opacity(clock.duration > 0 ? 1 : 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Red "LIVE" pill.
+struct LiveBadge: View {
+    var body: some View {
+        Text("LIVE")
+            .font(.system(size: 9, weight: .heavy))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.red))
+            .accessibilityLabel("Live")
+    }
+}
+
+/// Generated station artwork: monogram on an accent gradient.
+struct StationTile: View {
+    let monogram: String
+    var cornerRadius: CGFloat = DromeTheme.Radius.sm
+    @Environment(\.dromeAccent) private var accent
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(
+                    colors: [accent.opacity(0.95), accent.opacity(0.45), Color.black.opacity(0.85)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing)
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: geo.size.width * 0.5, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.08))
+                    .offset(x: geo.size.width * 0.18, y: geo.size.height * 0.18)
+                Text(monogram)
+                    .font(.system(size: geo.size.width * 0.34, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                    .padding(geo.size.width * 0.1)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}

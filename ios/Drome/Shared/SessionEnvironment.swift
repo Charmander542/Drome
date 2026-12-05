@@ -23,5 +23,8 @@ extension View {
             .environmentObject(session.downloads)
             .environmentObject(session.lyricsIndexer)
             .environmentObject(session.connectivity)
+            .environmentObject(session.audiobooks)
+            .environmentObject(session.audiobookPlayer)
+            .environmentObject(session.radio)
     }
 }

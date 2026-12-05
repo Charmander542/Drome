@@ -11,6 +11,8 @@ struct SleepTimerSheet: View {
 
     var onSet: ((Int) -> Void)?
     var onCleared: (() -> Void)?
+    /// "End of chapter" for audiobooks.
+    var endOfTrackTitle: String = "End of track"
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: 10),
@@ -35,7 +37,7 @@ struct SleepTimerSheet: View {
                 }
 
                 fullWidthChip(
-                    title: "End of track",
+                    title: endOfTrackTitle,
                     selected: sleepTimer.isEndOfTrack,
                     systemImage: "forward.end"
                 ) {
