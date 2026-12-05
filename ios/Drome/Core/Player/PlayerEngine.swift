@@ -95,6 +95,8 @@ final class PlayerEngine: ObservableObject {
     /// Captured across AVAudioSession interruptions so only the engine that
     /// was actually playing resumes after Bluetooth connect/disconnect.
     private var resumeAfterInterruption = false
+    /// Output ports when the current interruption began.
+    private var interruptedOutputs: [String] = []
     /// True between interruption `.began` and `.ended` / route restore.
     /// Blocks stall recovery kicks during phone calls; AirPods flaps often
     /// never deliver `.ended`, so route/foreground clears this too.
@@ -2763,6 +2765,22 @@ final class PlayerEngine: ObservableObject {
             .joined(separator: ",")
     }
 
+    private static var currentOutputPorts: [String] {
+        AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+    }
+
+    /// An interruption that began on headphones must not end on the phone
+    /// speaker: the AirPods left while we were paused, so stay paused.
+    private func headphonesLeftDuringInterruption() -> Bool {
+        #if os(iOS)
+        return PlaybackResilience.shouldPauseWhenRouteLost(
+            previousOutputs: interruptedOutputs,
+            currentOutputs: Self.currentOutputPorts)
+        #else
+        return false
+        #endif
+    }
+
     /// Prefer compressed MP3 when on cellular, or when streaming from a
     /// Tailscale / non-LAN host with resilient mode on. Raw FLAC over a flaky
     /// VPN is what made "music dies after a network hop" feel permanent.
@@ -3651,19 +3669,26 @@ final class PlayerEngine: ObservableObject {
                 guard let self else { return }
                 let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                     .flatMap(AVAudioSession.RouteChangeReason.init)
+                let previous = (notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey]
+                    as? AVAudioSessionRouteDescription)?.outputs.map(\.portType.rawValue) ?? []
+                let now = Self.currentOutputPorts
                 DromeDiagnostics.logPlayer(
-                    "routeChange reason=\(String(describing: reason)) outputs=\(Self.routeSummary)")
+                    "routeChange reason=\(reason.map { String($0.rawValue) } ?? "nil") "
+                        + "previous=\(previous.joined(separator: ",")) outputs=\(Self.routeSummary)")
+                // Any reason, not just oldDeviceUnavailable: AirPods taken out
+                // also arrive as override / config changes, and a missed pause
+                // here meant the next reseat played out of the phone speaker.
+                #if os(iOS)
+                if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: previous, currentOutputs: now),
+                   self.wantsToPlay || self.isPlaying || self.resumeAfterInterruption
+                {
+                    DromeDiagnostics.logPlayer(
+                        "headphones gone (\(previous.joined(separator: ",")) → \(now.joined(separator: ","))) → pause")
+                    self.pause()
+                    return
+                }
+                #endif
                 if reason == .oldDeviceUnavailable {
-                    let previous = (notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey]
-                        as? AVAudioSessionRouteDescription)?.outputs.map(\.portType.rawValue) ?? []
-                    let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
-                    if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: previous, currentOutputs: now) {
-                        DromeDiagnostics.logPlayer(
-                            "headphones gone (\(previous.joined(separator: ",")) → \(now.joined(separator: ","))) → pause")
-                        self.resumeAfterInterruption = false
-                        self.pause()
-                        return
-                    }
                     // Only pause when we lost the *output* route entirely (e.g.
                     // headphones unplugged with no fallback speaker yet). Bluetooth
                     // handoffs often fire this then immediately re-route — don't
@@ -4751,6 +4776,9 @@ final class PlayerEngine: ObservableObject {
             // forever after AirPods route flaps that never delivered .ended /
             // .shouldResume (live report 2026-12-02).
             resumeAfterInterruption = wantsToPlay || isPlaying
+            if !audioSessionInterrupted {
+                interruptedOutputs = Self.currentOutputPorts
+            }
             audioSessionInterrupted = true
             DromeDiagnostics.logPlayer(
                 "interruption began resumeAfter=\(resumeAfterInterruption) \(diagnosticStateLine())")
@@ -4776,11 +4804,14 @@ final class PlayerEngine: ObservableObject {
                 && (shouldResume || resumeAfterInterruption)
                 && AudioFocus.shared.isOwner(.music)
                 && current != nil
+            let headphonesLeft = headphonesLeftDuringInterruption()
             resumeAfterInterruption = false
             audioSessionInterrupted = false
             DromeDiagnostics.logPlayer(
-                "interruption ended shouldResume=\(shouldResume) canResume=\(canResume)")
-            if canResume {
+                "interruption ended shouldResume=\(shouldResume) canResume=\(canResume) headphonesLeft=\(headphonesLeft)")
+            if headphonesLeft {
+                if wantsToPlay { pause() }
+            } else if canResume {
                 resume()
             }
         @unknown default:
@@ -4799,6 +4830,12 @@ final class PlayerEngine: ObservableObject {
         guard wasInterrupted || resumeAfterInterruption else { return }
         audioSessionInterrupted = false
         resumeAfterInterruption = false
+        if headphonesLeftDuringInterruption() {
+            DromeDiagnostics.logPlayer(
+                "interruption cleared (\(reason)) but headphones left → stay paused")
+            if wantsToPlay { pause() }
+            return
+        }
         guard shouldResume, current != nil, AudioFocus.shared.isOwner(.music) else { return }
         DromeDiagnostics.logPlayer("interruption cleared (\(reason)) → resume")
         if !wantsToPlay { setPlaybackIntent(true) }
@@ -4929,6 +4966,9 @@ final class PlayerEngine: ObservableObject {
     private func performStallRecovery(reason: String) {
         guard wantsToPlay, let current, !isRebuilding else { return }
         let hard = isHardFailureReason(reason)
+        // Recovery scheduled before an interruption began must not fire into
+        // it (live report 2026-12-04: force-played onto the speaker mid-flap).
+        if audioSessionInterrupted, !hard, !reason.contains("underrun") { return }
         let piercesQuiet = PlaybackResilience.piercesRecoveryQuiet(reason)
         if isInRecoveryQuietPeriod, !piercesQuiet { return }
 
