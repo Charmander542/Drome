@@ -29,12 +29,15 @@ RUN apt-get update \
 
 COPY patches/patch_spotiflac_amazon_finalize.py /tmp/patch_spotiflac_amazon_finalize.py
 RUN python3 /tmp/patch_spotiflac_amazon_finalize.py && rm -f /tmp/patch_spotiflac_amazon_finalize.py
+COPY patches/patch_mornye_library_stem_match.py /tmp/patch_mornye_library_stem_match.py
+RUN python3 /tmp/patch_mornye_library_stem_match.py && rm -f /tmp/patch_mornye_library_stem_match.py
 
 COPY --from=build /out/drome-server /usr/local/bin/drome-server
 COPY download-entry.sh /usr/local/bin/drome-download
 COPY entrypoint.sh /usr/local/bin/drome-entrypoint
 COPY retag.py /usr/local/bin/drome-retag
 COPY place_recording_copy.py /usr/local/bin/drome-place-recording
+COPY books_tag.py /usr/local/bin/drome-books-tag
 COPY genre_tag.py /usr/local/bin/drome-genre-tag
 COPY list-playlist.py /usr/local/bin/drome-list-playlist
 COPY scripts/cleanup_library.py /usr/local/bin/drome-cleanup-library
@@ -47,7 +50,7 @@ COPY scripts/requirements-lyrics-align.txt /tmp/requirements-lyrics-align.txt
 RUN pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir -r /tmp/requirements-lyrics-align.txt \
  && rm -f /tmp/requirements-lyrics-align.txt
-RUN chmod 755 /usr/local/bin/drome-download /usr/local/bin/drome-entrypoint /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-genre-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac \
+RUN chmod 755 /usr/local/bin/drome-download /usr/local/bin/drome-entrypoint /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-books-tag /usr/local/bin/drome-genre-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac \
  && sed -i '1s|^#!.*|#!/usr/bin/env python3|' /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-genre-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac
 
 USER drome

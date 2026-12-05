@@ -37,6 +37,7 @@ struct AudiobooksView: View {
                 }
 
                 if library.books.isEmpty {
+                    EbookShelfRail()
                     if library.isRefreshing || library.source == .unknown {
                         ProgressView()
                             .frame(maxWidth: .infinity)
@@ -49,6 +50,9 @@ struct AudiobooksView: View {
                     if query.isEmpty, !resume.isEmpty {
                         continueSection(resume)
                     }
+                    if query.isEmpty {
+                        EbookShelfRail()
+                    }
                     allBooksSection
                 }
             }
@@ -59,6 +63,15 @@ struct AudiobooksView: View {
         .navigationTitle("Audiobooks")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    BookFinderView()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Find books to download")
+                .accessibilityIdentifier("drome.books.find")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("Sort", selection: $sortRaw) {
@@ -292,6 +305,17 @@ struct AudiobooksView: View {
                     .foregroundStyle(.red.opacity(0.85))
                     .padding(.horizontal, 32)
             }
+            NavigationLink {
+                BookFinderView()
+            } label: {
+                Label("Find Books", systemImage: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DromeTheme.contrastingInk(on: accent))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(accent))
+            }
+            .buttonStyle(.plain)
             Button {
                 Task { await library.refresh() }
             } label: {

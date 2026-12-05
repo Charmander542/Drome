@@ -98,6 +98,11 @@ func main() {
 		lyricsSync: lyricsSync,
 		singalong:  newSingalongQueue(singalongConfigFromEnv(cfg.DBPath), cfg.NavidromeURL),
 	}
+	if bc := booksConfigFromEnv(); bc.enabled() {
+		srv.books = newBooksService(bc, store, worker.triggerScan)
+	} else if bc.Dir != "" {
+		log.Printf("books: DROME_BOOKS_DIR %s is not a directory — book downloads disabled", bc.Dir)
+	}
 	planner := newOutsidePlanner(cfg.OutsidePlan, srv)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -112,6 +117,7 @@ func main() {
 	}()
 	go lyricsSync.runAlignWorker(ctx)
 	go srv.singalong.run(ctx)
+	go srv.books.run(ctx)
 
 	httpSrv := &http.Server{Addr: cfg.ListenAddr, Handler: srv.routes()}
 	go func() {

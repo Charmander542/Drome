@@ -41,15 +41,18 @@ try:
     )
 except ImportError:
     # Installed as /usr/local/bin/drome-place-recording next to drome-retag.
+    import importlib.machinery
     import importlib.util
 
     retag_path = Path("/usr/local/bin/drome-retag")
     if not retag_path.is_file():
         raise
-    spec = importlib.util.spec_from_file_location("drome_retag", retag_path)
+    # spec_from_file_location returns None for an extensionless script, so
+    # name the source loader explicitly.
+    loader = importlib.machinery.SourceFileLoader("drome_retag", str(retag_path))
+    spec = importlib.util.spec_from_loader("drome_retag", loader)
     mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
+    loader.exec_module(mod)
     AUDIO_EXTS = mod.AUDIO_EXTS
     folder_identity = mod.folder_identity
     is_placeholder = mod.is_placeholder

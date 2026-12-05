@@ -196,6 +196,8 @@
 				UI/Listen/AudiobookDetailView.swift,
 				UI/Listen/AudiobookNowPlayingView.swift,
 				UI/Listen/AudiobooksView.swift,
+				UI/Listen/BookFinderView.swift,
+				UI/Listen/BookReleasesView.swift,
 				UI/Listen/ListenMiniPlayers.swift,
 				UI/Listen/ListenView.swift,
 				UI/Listen/RadioView.swift,

@@ -22,6 +22,7 @@ type server struct {
 	lyrics     *lyricsIndex
 	lyricsSync *lyricsSyncer
 	singalong  *singalongQueue // nil when DROME_SINGALONG=false
+	books      *booksService   // book search + downloads (nil-safe)
 
 	// Last profiles write per lowercased username (see noteProfile).
 	profileTouched sync.Map
@@ -56,6 +57,7 @@ func (s *server) routes() http.Handler {
 	s.registerHandoffRoutes(mux)
 	s.registerHousemateRoutes(mux)
 	s.registerSingalongRoutes(mux)
+	s.registerBookRoutes(mux)
 	return logRequests(mux)
 }
 

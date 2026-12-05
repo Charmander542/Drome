@@ -75,12 +75,36 @@ services:
       DROME_SINGALONG_CACHE_MB: ${DROME_SINGALONG_CACHE_MB:-8192}
       # Torch threads for separation (default: all cores).
       DROME_SINGALONG_THREADS: ${DROME_SINGALONG_THREADS:-}
+      # Books: search (Hardcover / Open Library / Google Books), find releases
+      # (Prowlarr / Jackett / Torznab / qBittorrent search plugins), download
+      # with qBittorrent on the host, import into the Navidrome "Audiobooks"
+      # library as Author/Title/ (audiobook files and/or the EPUB sidecar).
+      DROME_BOOKS_DIR: /audiobooks
+      # The same folder as qBittorrent (running on the host) sees it.
+      DROME_BOOKS_HOST_DIR: ${DROME_BOOKS_HOST_DIR:-/srv/storage/Media/Audiobooks}
+      DROME_BOOKS_LANGUAGE: ${DROME_BOOKS_LANGUAGE:-en}
+      DROME_QBIT_URL: ${DROME_QBIT_URL:-http://host.docker.internal:8080}
+      DROME_QBIT_USER: ${DROME_QBIT_USER:-}
+      DROME_QBIT_PASS: ${DROME_QBIT_PASS:-}
+      DROME_QBIT_CATEGORY: ${DROME_QBIT_CATEGORY:-drome-books}
+      DROME_BOOKS_QBIT_SEARCH: ${DROME_BOOKS_QBIT_SEARCH:-true}
+      DROME_PROWLARR_URL: ${DROME_PROWLARR_URL:-}
+      DROME_PROWLARR_API_KEY: ${DROME_PROWLARR_API_KEY:-}
+      DROME_JACKETT_URL: ${DROME_JACKETT_URL:-}
+      DROME_JACKETT_API_KEY: ${DROME_JACKETT_API_KEY:-}
+      # "Name|https://host/api|apikey;Other|https://…/api|key"
+      DROME_TORZNAB_FEEDS: ${DROME_TORZNAB_FEEDS:-}
+      DROME_HARDCOVER_TOKEN: ${DROME_HARDCOVER_TOKEN:-}
+      DROME_GOOGLE_BOOKS_API_KEY: ${DROME_GOOGLE_BOOKS_API_KEY:-}
     volumes:
       - ./data/drome-server:/data
       # Persist Mornye extensions + signed sessions across recreates.
       # Host path kept as spotiflac/ for existing installs; container uses ~/.mornye.
       - ./data/drome-server/spotiflac:/home/drome/.mornye
       - /srv/storage/Media/Music:/music
+      # Navidrome's Audiobooks library; downloads stage in its hidden .incoming/
+      # (same filesystem, so finished torrents are hardlinked, not copied).
+      - /srv/storage/Media/Audiobooks:/audiobooks
     networks:
       - navidrome_default
     extra_hosts:
@@ -105,6 +129,28 @@ services:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - navidrome_default
+
+  # Jackett — Torznab proxy for book/audiobook torrent indexers.
+  # Web UI: http://localhost:9117 — add indexers there, then copy the API key below.
+  jackett:
+    image: lscr.io/linuxserver/jackett:latest
+    container_name: jackett
+    restart: unless-stopped
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/Los_Angeles
+      - AUTO_UPDATE=true
+    volumes:
+      - ./data/jackett:/config
+      - /home/cvh/Downloads:/downloads
+    ports:
+      - "9117:9117"
+    networks:
+      - navidrome_default
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
 
 networks:
   navidrome_default:

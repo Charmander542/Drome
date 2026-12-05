@@ -748,3 +748,118 @@ struct DromeWishlistClient {
     }
 
 }
+
+// MARK: - Books (search, releases, qBittorrent downloads, EPUB shelf)
+
+extension DromeWishlistClient {
+    func booksStatus() async throws -> BooksStatus {
+        try await send(BooksStatus.self, path: "/books/status", method: "GET", timeout: 12)
+    }
+
+    func searchBooks(query: String, kind: BookKind) async throws -> (results: [BookMeta], issues: [BookSearchIssue]) {
+        struct Response: Decodable {
+            var results: [BookMeta]
+            var errors: [BookSearchIssue]?
+        }
+        let response = try await send(
+            Response.self, path: "/books/search", method: "GET",
+            extraQuery: [
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "kind", value: kind.rawValue),
+            ],
+            timeout: 25)
+        return (response.results, response.errors ?? [])
+    }
+
+    func bookReleases(for book: BookMeta, kind: BookKind) async throws -> (releases: [BookRelease], issues: [BookSearchIssue]) {
+        struct Body: Encodable {
+            var book: BookMeta
+            var kind: String
+        }
+        struct Response: Decodable {
+            var releases: [BookRelease]
+            var errors: [BookSearchIssue]?
+        }
+        // Indexers and qBittorrent plugins can take a while; the server caps it at 40s.
+        let response = try await send(
+            Response.self, path: "/books/releases", method: "POST",
+            body: Body(book: book, kind: kind.rawValue), timeout: 50)
+        return (response.releases, response.errors ?? [])
+    }
+
+    func downloadBook(_ book: BookMeta, kind: BookKind, releaseId: String) async throws -> BookDownload {
+        struct Body: Encodable {
+            var book: BookMeta
+            var kind: String
+            var releaseId: String
+        }
+        return try await send(
+            BookDownload.self, path: "/books/downloads", method: "POST",
+            body: Body(book: book, kind: kind.rawValue, releaseId: releaseId))
+    }
+
+    func bookDownloads() async throws -> [BookDownload] {
+        struct Response: Decodable { var downloads: [BookDownload] }
+        return try await send(Response.self, path: "/books/downloads", method: "GET").downloads
+    }
+
+    func cancelBookDownload(id: Int64) async throws {
+        _ = try await sendRaw(path: "/books/downloads/\(id)", method: "DELETE")
+    }
+
+    func retryBookDownload(id: Int64) async throws -> BookDownload {
+        try await send(BookDownload.self, path: "/books/downloads/\(id)/retry", method: "POST")
+    }
+
+    func bookShelf() async throws -> [ShelfBook] {
+        struct Response: Decodable { var books: [ShelfBook] }
+        return try await send(Response.self, path: "/books/shelf", method: "GET").books
+    }
+
+    /// The EPUB sidecar for an audiobook, matched by title/author like lyrics.
+    func shelfMatch(title: String, author: String) async throws -> ShelfBook? {
+        struct Response: Decodable {
+            var found: Bool
+            var book: ShelfBook?
+        }
+        let response = try await send(
+            Response.self, path: "/books/shelf/match", method: "GET",
+            extraQuery: [
+                URLQueryItem(name: "title", value: title),
+                URLQueryItem(name: "author", value: author),
+            ])
+        return response.found ? response.book : nil
+    }
+
+    /// Authenticated file URL (auth rides in the query like Subsonic streams).
+    func shelfFileURL(id: String) -> URL? {
+        try? url("/books/shelf/\(Self.pathSafe(id))/file")
+    }
+
+    func shelfCoverURL(id: String) -> URL? {
+        try? url("/books/shelf/\(Self.pathSafe(id))/cover")
+    }
+
+    /// Downloads the ebook into a temp file named after the book, ready to
+    /// hand to Apple Books / Files via the share sheet.
+    func downloadShelfFile(_ book: ShelfBook) async throws -> URL {
+        guard let remote = shelfFileURL(id: book.id) else { throw WishlistError.notConfigured }
+        var request = URLRequest(url: remote)
+        request.timeoutInterval = 120
+        let (tmp, response) = try await session.download(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw WishlistError.server("Couldn't download the book (HTTP \(status)).")
+        }
+        let safe = book.title
+            .components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>"))
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DromeBooks", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent((safe.isEmpty ? "Book" : safe) + "." + book.format)
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
+    }
+}

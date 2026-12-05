@@ -12,6 +12,10 @@ struct AudiobookDetailView: View {
     @State private var loaded: LoadedAudiobook?
     @State private var loadError: String?
     @State private var showAllChapters = false
+    /// The EPUB sidecar in this book's folder, if the companion has one.
+    @State private var ebook: ShelfBook?
+    @State private var openingEbook = false
+    @State private var ebookError: String?
 
     private var isCurrent: Bool { player.loaded?.book.id == book.id }
 
@@ -63,6 +67,7 @@ struct AudiobookDetailView: View {
             }
         }
         .task(id: book.id) { await load() }
+        .task(id: book.id) { await loadEbook() }
     }
 
     // MARK: Header
@@ -131,6 +136,33 @@ struct AudiobookDetailView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("drome.audiobook.play")
 
+            if let ebook {
+                Button {
+                    openEbook(ebook)
+                } label: {
+                    HStack(spacing: 10) {
+                        if openingEbook {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "book.pages")
+                        }
+                        Text("Read \(ebook.format.uppercased())")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .disabled(openingEbook)
+                .accessibilityIdentifier("drome.audiobook.readEbook")
+                if let ebookError {
+                    Text(ebookError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+
             if let progress, started {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressCapsule(fraction: progress.fraction, tint: accent)
@@ -163,6 +195,27 @@ struct AudiobookDetailView: View {
             } label: {
                 Label("Download for Offline", systemImage: "arrow.down.circle")
             }
+        }
+    }
+
+    // MARK: EPUB sidecar
+
+    private func loadEbook() async {
+        guard let client = session.wishlist else { return }
+        ebook = try? await client.shelfMatch(title: book.title, author: book.author ?? "")
+    }
+
+    private func openEbook(_ item: ShelfBook) {
+        guard let client = session.wishlist else { return }
+        openingEbook = true
+        ebookError = nil
+        Task {
+            do {
+                try await EbookOpener.open(item, client: client)
+            } catch {
+                ebookError = error.localizedDescription
+            }
+            openingEbook = false
         }
     }
 

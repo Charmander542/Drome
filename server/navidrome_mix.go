@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -83,7 +84,68 @@ func bytesTrim(b []byte) []byte {
 	return b[i:j]
 }
 
+// libraryLooksLikeAudiobooks mirrors the iOS rule (ListenModels.swift) for
+// spotting a separate Navidrome audiobook library.
+func libraryLooksLikeAudiobooks(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lower, "audiobook") ||
+		strings.Contains(lower, "audio book") ||
+		lower == "books" ||
+		strings.HasSuffix(lower, " books") ||
+		strings.Contains(lower, "spoken")
+}
+
+// musicOnlyFolderIDs returns the library IDs to scope music pools to when an
+// audiobook library exists, so chapters never land in mixes. Nil means "no
+// audiobook library (or lookup failed) — don't scope".
+func (v *navidromeVerifier) musicOnlyFolderIDs(ctx context.Context, creds subsonicCreds) []string {
+	raw, err := v.subsonicGET(ctx, "getMusicFolders", creds, nil)
+	if err != nil {
+		return nil
+	}
+	var body struct {
+		MusicFolders struct {
+			MusicFolder []struct {
+				ID   flexString `json:"id"`
+				Name string     `json:"name"`
+			} `json:"musicFolder"`
+		} `json:"musicFolders"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return nil
+	}
+	var music []string
+	hasBooks := false
+	for _, f := range body.MusicFolders.MusicFolder {
+		if libraryLooksLikeAudiobooks(f.Name) {
+			hasBooks = true
+			continue
+		}
+		if id := f.ID.String(); id != "" {
+			music = append(music, id)
+		}
+	}
+	if !hasBooks || len(music) == 0 {
+		return nil
+	}
+	return music
+}
+
+func withMusicFolders(extra url.Values, folders []string) url.Values {
+	if len(folders) == 0 {
+		return extra
+	}
+	if extra == nil {
+		extra = url.Values{}
+	}
+	for _, id := range folders {
+		extra.Add("musicFolderId", id)
+	}
+	return extra
+}
+
 func (v *navidromeVerifier) mixSnapshot(ctx context.Context, creds subsonicCreds) []mixTrack {
+	folders := v.musicOnlyFolderIDs(ctx, creds)
 	var (
 		mu    sync.Mutex
 		songs []mixTrack
@@ -120,22 +182,22 @@ func (v *navidromeVerifier) mixSnapshot(ctx context.Context, creds subsonicCreds
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		add(v.getStarredSongs(ctx, creds), true)
+		add(v.getStarredSongs(ctx, creds, folders), true)
 	}()
 	go func() {
 		defer wg.Done()
-		add(v.getRandomSongs(ctx, creds, 280), false)
+		add(v.getRandomSongs(ctx, creds, 280, folders), false)
 	}()
 	go func() {
 		defer wg.Done()
-		add(v.frequentAlbumSongs(ctx, creds, 8), false)
+		add(v.frequentAlbumSongs(ctx, creds, 8, folders), false)
 	}()
 	wg.Wait()
 	return songs
 }
 
-func (v *navidromeVerifier) getStarredSongs(ctx context.Context, creds subsonicCreds) []ndSong {
-	raw, err := v.subsonicGET(ctx, "getStarred2", creds, nil)
+func (v *navidromeVerifier) getStarredSongs(ctx context.Context, creds subsonicCreds, folders []string) []ndSong {
+	raw, err := v.subsonicGET(ctx, "getStarred2", creds, withMusicFolders(nil, folders))
 	if err != nil {
 		return nil
 	}
@@ -150,10 +212,10 @@ func (v *navidromeVerifier) getStarredSongs(ctx context.Context, creds subsonicC
 	return body.Starred2.Song
 }
 
-func (v *navidromeVerifier) getRandomSongs(ctx context.Context, creds subsonicCreds, size int) []ndSong {
+func (v *navidromeVerifier) getRandomSongs(ctx context.Context, creds subsonicCreds, size int, folders []string) []ndSong {
 	extra := url.Values{}
 	extra.Set("size", strconv.Itoa(size))
-	raw, err := v.subsonicGET(ctx, "getRandomSongs", creds, extra)
+	raw, err := v.subsonicGET(ctx, "getRandomSongs", creds, withMusicFolders(extra, folders))
 	if err != nil {
 		return nil
 	}
@@ -168,11 +230,11 @@ func (v *navidromeVerifier) getRandomSongs(ctx context.Context, creds subsonicCr
 	return body.RandomSongs.Song
 }
 
-func (v *navidromeVerifier) frequentAlbumSongs(ctx context.Context, creds subsonicCreds, albumLimit int) []ndSong {
+func (v *navidromeVerifier) frequentAlbumSongs(ctx context.Context, creds subsonicCreds, albumLimit int, folders []string) []ndSong {
 	extra := url.Values{}
 	extra.Set("type", "frequent")
 	extra.Set("size", strconv.Itoa(albumLimit))
-	raw, err := v.subsonicGET(ctx, "getAlbumList2", creds, extra)
+	raw, err := v.subsonicGET(ctx, "getAlbumList2", creds, withMusicFolders(extra, folders))
 	if err != nil {
 		return nil
 	}
