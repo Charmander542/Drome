@@ -140,6 +140,16 @@ struct HomeView: View {
             guard phase == .active else { return }
             Task { await handoffs.refresh(session.wishlist, sessionKey: session.account.userKey) }
             Task { await housemates.refresh(session) }
+            // "New in your library" used to load once per launch; songs added
+            // while the app stayed alive never showed up. The 60s cache
+            // throttle in loadHome keeps this cheap.
+            Task { await loadHome(force: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeLibraryIndexUpdated)) { note in
+            // Navidrome finished a scan with new music — refetch newest now.
+            let key = note.userInfo?["serverKey"] as? String
+            guard key == nil || key == session.account.serverKey else { return }
+            Task { await loadHome(force: true) }
         }
         .onChange(of: tabPopToRootTrigger) { _, trigger in
             guard trigger > 0 else { return }
