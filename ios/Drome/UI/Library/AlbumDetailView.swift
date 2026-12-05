@@ -241,13 +241,8 @@ struct AlbumDetailView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                HStack(spacing: 6) {
-                    if let rating = album.userRating, rating > 0 {
-                        RatingBadge(rating: rating, size: 11)
-                    }
-                    StarRatingControl(rating: album.userRating ?? 0, size: 18) { newRating in
-                        Task { await rateAlbum(album, rating: newRating) }
-                    }
+                StarRatingControl(rating: album.userRating ?? 0, size: 18) { newRating in
+                    Task { await rateAlbum(album, rating: newRating) }
                 }
                 .padding(.top, 2)
             }
