@@ -202,6 +202,14 @@ enum DromeDiagnostics {
             .map { "\($0.portType.rawValue):\($0.portName)" }
             .joined(separator: ",")
         lines.append("audio category=\(session.category.rawValue) mode=\(session.mode.rawValue) outputs=[\(outs)]")
+        // "Playing but I hear nothing" with real samples flowing: is the
+        // phone's own volume at zero, or is something else holding the audio?
+        lines.append(
+            String(format: "audio deviceVolume=%.2f otherAudio=%@ silenceHint=%@ sampleRate=%.0f",
+                   session.outputVolume,
+                   session.isOtherAudioPlaying ? "true" : "false",
+                   session.secondaryAudioShouldBeSilencedHint ? "true" : "false",
+                   session.sampleRate))
         lines.append("audioFocus=\(AudioFocus.shared.ownerLabel) lastFocus=\(AudioFocus.shared.lastOwnerLabel)")
         lines.append(
             "prefs compressCellular=\(PlaybackPreferences.compressOnCellular) resilientRemote=\(PlaybackPreferences.resilientRemoteStreaming) cellularBitRate=\(PlaybackPreferences.cellularMaxBitRate) remoteBitRate=\(PlaybackPreferences.remoteMaxBitRate) remoteCoverMax=\(PlaybackPreferences.remoteCoverMaxSize)"
