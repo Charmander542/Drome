@@ -630,10 +630,11 @@ struct SearchView: View {
         .contentMargins(.top, Self.resultsTopSpacing, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.never)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { oldY, newY in
-            // Ignore tiny layout settles; only real user scrolls dismiss the keyboard.
-            guard abs(newY - oldY) > 8 else { return }
-            dismissSearchKeyboardOnScroll()
+        // Only a finger drag hides the keyboard. Offset changes also come from
+        // results shrinking while typing (scrolled down → offset snaps back),
+        // which used to drop the keyboard after one character.
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { dismissSearchKeyboardOnScroll() }
         }
         .overlay {
             if !trimmed.isEmpty && libraryEmpty && isSearching {
@@ -755,9 +756,11 @@ struct SearchView: View {
             .contentMargins(.top, Self.resultsTopSpacing, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.never)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { oldY, newY in
-                guard abs(newY - oldY) > 8 else { return }
-                dismissSearchKeyboardOnScroll()
+            // Only a finger drag hides the keyboard. Offset changes also come from
+            // results shrinking while typing (scrolled down → offset snaps back),
+            // which used to drop the keyboard after one character.
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { dismissSearchKeyboardOnScroll() }
             }
             .overlay {
                 if trimmed.isEmpty && !ax {
@@ -830,9 +833,11 @@ struct SearchView: View {
         .contentMargins(.top, Self.resultsTopSpacing, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.never)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { oldY, newY in
-            guard abs(newY - oldY) > 8 else { return }
-            dismissSearchKeyboardOnScroll()
+        // Only a finger drag hides the keyboard. Offset changes also come from
+        // results shrinking while typing (scrolled down → offset snaps back),
+        // which used to drop the keyboard after one character.
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { dismissSearchKeyboardOnScroll() }
         }
         .overlay {
             if trimmed.isEmpty && !ax {
