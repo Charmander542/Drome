@@ -307,6 +307,13 @@ final class PlayerEngine: ObservableObject {
     private var pendingSharePlaySnapshot: SharePlaySnapshot?
     /// True once we've applied a remote jam snapshot (or we seeded one as host).
     private var sharePlayDidSync = false
+    /// This phone's id inside the current jam (tie-break for equal revisions).
+    private var sharePlayOrigin = UUID().uuidString
+    /// Highest snapshot revision seen or sent in this jam.
+    private var sharePlayRevision = 0
+    /// Right after applying someone else's change our own queue is still
+    /// settling (rebuild, track lookups). Only a real song change goes out.
+    private var sharePlayEchoUntil = Date.distantPast
     /// True while AVPlayer is mid tear-down / buffer-wait — Connect/SharePlay must wait.
     private var isPlayerTransitioning: Bool {
         isRebuilding || isHandlingTrackEnd || rebuildDepth > 0 || itemReadyCancellable != nil
@@ -356,6 +363,7 @@ final class PlayerEngine: ObservableObject {
         configureAudioSession()
         configureRemoteCommands()
         observePlayer()
+        observeCoordinatedRateChanges()
         observeAppLifecycle()
         observeNetworkStreamChanges()
         #if !os(tvOS)
@@ -4976,6 +4984,7 @@ final class PlayerEngine: ObservableObject {
 
     private func scheduleStallRecovery(reason: String, force: Bool = false) {
         guard wantsToPlay, current != nil, !isRebuilding else { return }
+        if waitingForJam, !isHardFailureReason(reason) { return }
         // Don't fight a real phone-call interruption; route/foreground clears
         // audioSessionInterrupted when AirPods omit interruption.ended.
         if audioSessionInterrupted, !reason.contains("underrun") { return }
@@ -5020,6 +5029,7 @@ final class PlayerEngine: ObservableObject {
         // Recovery scheduled before an interruption began must not fire into
         // it (live report 2026-12-04: force-played onto the speaker mid-flap).
         if audioSessionInterrupted, !hard, !reason.contains("underrun") { return }
+        if waitingForJam, !hard { return }
         let piercesQuiet = PlaybackResilience.piercesRecoveryQuiet(reason)
         if isInRecoveryQuietPeriod, !piercesQuiet { return }
 
@@ -5340,6 +5350,10 @@ final class PlayerEngine: ObservableObject {
     /// Detect truly stuck playback. Never use `isPlaybackLikelyToKeepUp` alone.
     private func checkPlaybackHealth() {
         guard wantsToPlay, !isRebuilding, let item = player.currentItem else {
+            silentBufferTicks = 0
+            return
+        }
+        if waitingForJam {
             silentBufferTicks = 0
             return
         }
@@ -5760,6 +5774,7 @@ final class PlayerEngine: ObservableObject {
         sharePlayActive = false
         sharePlayParticipantCount = 0
         sharePlayDidSync = false
+        sharePlayRevision = 0
         lastSharePlaySnapshot = nil
         pendingSharePlaySnapshot = nil
         configureAudioSession()
@@ -5772,6 +5787,9 @@ final class PlayerEngine: ObservableObject {
 
         sharePlaySession = session
         sharePlayDidSync = false
+        sharePlayOrigin = UUID().uuidString
+        sharePlayRevision = 0
+        lastSharePlaySnapshot = nil
         let messenger = GroupSessionMessenger(session: session)
         sharePlayMessenger = messenger
 
@@ -5882,11 +5900,30 @@ final class PlayerEngine: ObservableObject {
 
     private func broadcastSharePlay(force: Bool) {
         guard sharePlayActive, !applyingSharePlay, let messenger = sharePlayMessenger else { return }
-        guard let snapshot = makeSharePlaySnapshot() else { return }
-        if !force, snapshot == lastSharePlaySnapshot { return }
+        guard var snapshot = makeSharePlaySnapshot() else { return }
+        if let last = lastSharePlaySnapshot {
+            let sameTrack = Self.sharePlayContentID(for: last.current)
+                == Self.sharePlayContentID(for: snapshot.current)
+            // Still settling after someone else's change: our rebuild and
+            // track lookups would otherwise bounce their state straight back.
+            if !force, sameTrack, Date() < sharePlayEchoUntil { return }
+            // Play/pause rides on AVPlayer's coordinator; only a song or
+            // queue change needs a message.
+            if !force, sameTrack, snapshot.upcoming == last.upcoming { return }
+            if snapshot == last || (sameTrack && snapshot.upcoming == last.upcoming) {
+                // Re-send (catch-up) without inventing a newer change.
+                snapshot.revision = last.revision
+                snapshot.origin = last.origin
+            }
+        }
+        if snapshot.revision == 0 {
+            sharePlayRevision += 1
+            snapshot.revision = sharePlayRevision
+            snapshot.origin = sharePlayOrigin
+        }
         lastSharePlaySnapshot = snapshot
         DromeDiagnostics.logPlayer(
-            "sharePlay broadcast «\(snapshot.current.title)» playing=\(snapshot.isPlaying) upcoming=\(snapshot.upcoming.count)")
+            "sharePlay broadcast «\(snapshot.current.title)» playing=\(snapshot.isPlaying) upcoming=\(snapshot.upcoming.count) rev=\(snapshot.revision)")
         Task {
             try? await messenger.send(snapshot)
         }
@@ -5926,22 +5963,19 @@ final class PlayerEngine: ObservableObject {
             pendingSharePlaySnapshot = snapshot
             return
         }
-        if let last = lastSharePlaySnapshot, snapshot.sentAt + 0.05 < last.sentAt {
+        if let last = lastSharePlaySnapshot, !snapshot.supersedes(last) {
+            DromeDiagnostics.logPlayer(
+                "sharePlay ignore stale «\(snapshot.current.title)» rev=\(snapshot.revision) ≤ \(last.revision)")
             return
         }
+        sharePlayRevision = max(sharePlayRevision, snapshot.revision)
+        let firstSync = !sharePlayDidSync
         if snapshot == lastSharePlaySnapshot {
             lastSharePlaySnapshot = snapshot
             sharePlayDidSync = true
-            // Same track — still honor play/pause if we somehow drifted.
-            if snapshot.isPlaying != wantsToPlay {
-                if snapshot.isPlaying {
-                    resume(bypassConnectGate: true)
-                } else {
-                    pause()
-                }
-            }
             return
         }
+        sharePlayEchoUntil = Date().addingTimeInterval(4)
 
         applyingSharePlay = true
         defer {
@@ -5962,8 +5996,9 @@ final class PlayerEngine: ObservableObject {
         if currentMatches {
             lastSharePlaySnapshot = snapshot
             sharePlayDidSync = true
-            // Don't block play/pause on resolving the whole upcoming list.
-            if snapshot.isPlaying != wantsToPlay {
+            // Once in sync, AVPlayer's coordinator carries play/pause; doing
+            // it here too made the two phones fight over the state.
+            if firstSync, snapshot.isPlaying != wantsToPlay {
                 if snapshot.isPlaying {
                     resume(bypassConnectGate: true)
                 } else {
@@ -5980,6 +6015,7 @@ final class PlayerEngine: ObservableObject {
                 self.userQueue = upcomingSongs.map { QueueItem(song: $0) }
                 self.contextQueue.removeAll()
                 self.resyncUpcomingWindow()
+                self.rebaselineSharePlay()
             }
             return
         }
@@ -6028,7 +6064,47 @@ final class PlayerEngine: ObservableObject {
             self.fullContextSongs = [currentSong] + upcomingSongs
             self.originalContextOrder = upcomingSongs.map { QueueItem(song: $0) }
             self.resyncUpcomingWindow()
+            self.rebaselineSharePlay()
         }
+    }
+
+    /// After adopting someone else's queue, treat what we ended up with
+    /// (minus songs this library doesn't have) as the shared state, so the
+    /// difference isn't broadcast back as a new change.
+    private func rebaselineSharePlay() {
+        guard let last = lastSharePlaySnapshot, var local = makeSharePlaySnapshot() else { return }
+        guard Self.sharePlayContentID(for: local.current) == Self.sharePlayContentID(for: last.current)
+        else { return }
+        local.revision = last.revision
+        local.origin = last.origin
+        local.isPlaying = last.isPlaying
+        lastSharePlaySnapshot = local
+    }
+
+    /// Someone else in the jam pressed play/pause (the coordinator changed our
+    /// rate for them). Follow it in our own intent, otherwise the stall
+    /// watchdog sees "wants to play but paused" and un-pauses everyone.
+    private func observeCoordinatedRateChanges() {
+        NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                // The engine swaps AVQueuePlayers; only listen to the live one.
+                guard let self, self.sharePlayActive, (note.object as AnyObject?) === self.player else { return }
+                guard note.userInfo?[AVPlayer.rateDidChangeOriginatingParticipantKey] != nil else { return }
+                let playing = self.player.rate > 0
+                guard playing != self.wantsToPlay else { return }
+                DromeDiagnostics.logPlayer("sharePlay group \(playing ? "play" : "pause") from another phone")
+                self.setPlaybackIntent(playing)
+                self.persistSessionSoon()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// The coordinator is holding playback until everyone has buffered the
+    /// same spot. That's not a stall; recovering from it restarts the song
+    /// for the whole group.
+    private var waitingForJam: Bool {
+        sharePlayActive && player.reasonForWaitingToPlay == .waitingForCoordinatedPlayback
     }
 
     private func startSharePlayQueue(

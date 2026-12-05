@@ -42,12 +42,26 @@ struct SharePlaySnapshot: Codable, Equatable {
     var upcoming: [SharePlayTrack]
     var sentAt: TimeInterval
     var isPlaying: Bool
+    /// Logical clock: every real change bumps it past the highest seen, so
+    /// phones agree on the newest state without trusting each other's clocks.
+    var revision: Int
+    /// Random per-session id of the phone that made this change (tie-break).
+    var origin: String
 
-    init(current: SharePlayTrack, upcoming: [SharePlayTrack], sentAt: TimeInterval = Date().timeIntervalSince1970, isPlaying: Bool = true) {
+    init(
+        current: SharePlayTrack,
+        upcoming: [SharePlayTrack],
+        sentAt: TimeInterval = Date().timeIntervalSince1970,
+        isPlaying: Bool = true,
+        revision: Int = 0,
+        origin: String = ""
+    ) {
         self.current = current
         self.upcoming = upcoming
         self.sentAt = sentAt
         self.isPlaying = isPlaying
+        self.revision = revision
+        self.origin = origin
     }
 
     init(from decoder: Decoder) throws {
@@ -56,6 +70,16 @@ struct SharePlaySnapshot: Codable, Equatable {
         upcoming = try container.decode([SharePlayTrack].self, forKey: .upcoming)
         sentAt = try container.decodeIfPresent(TimeInterval.self, forKey: .sentAt) ?? 0
         isPlaying = try container.decodeIfPresent(Bool.self, forKey: .isPlaying) ?? true
+        revision = try container.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+        origin = try container.decodeIfPresent(String.self, forKey: .origin) ?? ""
+    }
+
+    /// True when `self` should replace `other` as the shared state.
+    func supersedes(_ other: SharePlaySnapshot) -> Bool {
+        // Pre-3.0 phones send revision 0: keep the old last-writer-wins.
+        if revision == 0 || other.revision == 0 { return true }
+        if revision != other.revision { return revision > other.revision }
+        return origin > other.origin
     }
 
     static func == (lhs: SharePlaySnapshot, rhs: SharePlaySnapshot) -> Bool {
