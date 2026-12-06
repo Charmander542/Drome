@@ -80,10 +80,13 @@ final class SingAlongController: ObservableObject {
     private var currentObserver: AnyCancellable?
     private var abandonObserver: AnyCancellable?
     private var serverAvailable: Bool?
-    /// The song karaoke was turned on for — the only one it asks the
-    /// companion to separate. Later songs stay karaoke only if they're
-    /// already done; otherwise karaoke turns itself off.
-    private var startSongID: String?
+    /// Songs karaoke has asked the companion to separate this session: the
+    /// one it was turned on for plus the next `lookahead` in the queue. A
+    /// song outside this set (you jumped somewhere new) stays karaoke only
+    /// if it's already done; otherwise karaoke turns itself off.
+    private var requestedSongIDs: Set<String> = []
+    /// How many upcoming songs to queue for separation while karaoke is on.
+    static let lookahead = 5
     /// Clears the "karaoke turned off" note after a few seconds.
     private var noticeTask: Task<Void, Never>?
     private var followingSongID: String?
@@ -194,7 +197,7 @@ final class SingAlongController: ObservableObject {
         phase = .checking
         lingerObserver = nil
         noticeTask?.cancel()
-        startSongID = player.current?.song.id
+        requestedSongIDs = Set([player.current?.song.id].compactMap { $0 })
         if serverAvailable == false { serverAvailable = nil } // maybe set up since
         DromeDiagnostics.logPlayer("karaoke mode on")
         currentObserver = player.$current
@@ -229,7 +232,7 @@ final class SingAlongController: ObservableObject {
         followingSongID = nil
         currentObserver = nil
         abandonObserver = nil
-        startSongID = nil
+        requestedSongIDs.removeAll()
 
         let playing = player.current?.song.id
         var keep: String?
@@ -284,7 +287,7 @@ final class SingAlongController: ObservableObject {
             followTask = nil
             return
         }
-        if startSongID == nil { startSongID = song.id } // turned on with nothing playing
+        if requestedSongIDs.isEmpty { requestedSongIDs.insert(song.id) } // turned on with nothing playing
         followTask = Task { [weak self] in
             await self?.follow(song)
         }
@@ -317,9 +320,9 @@ final class SingAlongController: ObservableObject {
 
         var failures = 0
         var status: SingAlongStatus?
-        if song.id != startSongID {
-            // A later song: only carry on if its karaoke version already
-            // exists — don't start a separation nobody asked for.
+        if !requestedSongIDs.contains(song.id) {
+            // A song we never queued: only carry on if its karaoke version
+            // already exists — don't start a separation nobody asked for.
             let reply = try? await client.singAlongStatus(songId: song.id)
             guard !Task.isCancelled, isEnabled, player.current?.song.id == song.id else { return }
             guard reply?.state == "ready" else {
@@ -331,11 +334,15 @@ final class SingAlongController: ObservableObject {
             status = reply
         } else {
             do {
+                // Queued earlier as a prefetch (or the first song): bump it
+                // to the front now that it's playing.
                 status = try await client.requestSingAlong(songId: song.id, now: true)
             } catch {
                 failures += 1
             }
         }
+        // Line up the next few behind this one so karaoke keeps going.
+        await prefetchUpcoming(client: client)
         while !Task.isCancelled, isEnabled, player.current?.song.id == song.id {
             if let reply = status {
                 switch reply.state {
@@ -346,14 +353,14 @@ final class SingAlongController: ObservableObject {
                     if reply.original != true || reply.activity != true {
                         awaitExtras(song.id, client: client)
                     }
-                    await prepareNext(client: client)
+                    await awaitNext(song, client: client)
                     return
                 case "queued", "processing":
                     phase = .preparing(progress: reply.progress, ahead: reply.ahead ?? 0)
                 case "failed":
                     DromeDiagnostics.logPlayer("karaoke \(song.id) failed: \(reply.error ?? "?")")
                     phase = .songFailed("Couldn't remove the vocals from this song.")
-                    await prepareNext(client: client)
+                    await awaitNext(song, client: client)
                     return
                 case "unavailable":
                     serverAvailable = false
@@ -381,19 +388,54 @@ final class SingAlongController: ObservableObject {
         }
     }
 
-    /// If the next song already has a karaoke version, hand it to the engine
-    /// so it starts as karaoke instead of switching a moment in. Never asks
-    /// for one to be made (see `startSongID`).
-    private func prepareNext(client: DromeWishlistClient) async {
+    /// Ask the companion to separate the next `lookahead` songs (at the back
+    /// of its queue, behind whatever is playing anywhere).
+    private func prefetchUpcoming(client: DromeWishlistClient) async {
+        let upcoming = (player.userQueue + player.contextQueue)
+            .map(\.song)
+            .filter { $0.preview?.isEmpty ?? true }
+            .prefix(Self.lookahead)
+        for next in upcoming where !requestedSongIDs.contains(next.id) {
+            guard !Task.isCancelled, isEnabled else { return }
+            requestedSongIDs.insert(next.id)
+            _ = try? await client.requestSingAlong(songId: next.id, now: false)
+        }
+    }
+
+    /// While `song` plays, keep checking whether the next one has finished
+    /// separating, and hand it to the engine as soon as it has so it starts
+    /// as karaoke instead of switching a moment in.
+    private func awaitNext(_ song: Song, client: DromeWishlistClient) async {
+        while !Task.isCancelled, isEnabled, player.current?.song.id == song.id {
+            if await prepareNext(client: client) { return }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    /// True when there's nothing more to wait for: the next song is ready
+    /// (and handed over), failed, or was never queued.
+    private func prepareNext(client: DromeWishlistClient) async -> Bool {
         guard let next = (player.userQueue.first ?? player.contextQueue.first)?.song,
-              next.preview?.isEmpty ?? true,
-              let status = try? await client.singAlongStatus(songId: next.id),
-              status.state == "ready",
-              !Task.isCancelled, isEnabled,
+              next.preview?.isEmpty ?? true
+        else { return true }
+        guard let status = try? await client.singAlongStatus(songId: next.id) else { return false }
+        guard !Task.isCancelled, isEnabled,
               (player.userQueue.first ?? player.contextQueue.first)?.song.id == next.id
-        else { return }
-        noteReady(next.id, status: status, client: client)
-        player.setSingAlongSource(sourceURL(for: next.id, client: client), for: next.id)
+        else { return true }
+        switch status.state {
+        case "ready":
+            noteReady(next.id, status: status, client: client)
+            player.setSingAlongSource(sourceURL(for: next.id, client: client), for: next.id)
+            return true
+        case "queued", "processing":
+            return false
+        case "none" where requestedSongIDs.contains(next.id):
+            // Dropped from a full queue — ask again.
+            _ = try? await client.requestSingAlong(songId: next.id, now: false)
+            return false
+        default:
+            return true
+        }
     }
 
     private func stop(because reason: String) {
