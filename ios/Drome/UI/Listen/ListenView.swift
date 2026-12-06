@@ -26,13 +26,23 @@ struct ListenView: View {
         }
     }
 
+    @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var podcastManager: PodcastManager
     @EnvironmentObject private var podcastPlayer: PodcastPlayer
     @Environment(\.dromeAccent) private var accent
     @AppStorage("listen.section") private var storedSection = Section.podcasts.rawValue
 
+    /// Books come from the companion (wishlist) server, so the section is
+    /// hidden without one.
+    private var sections: [Section] {
+        session.account.wishlistURL == nil
+            ? Section.allCases.filter { $0 != .books }
+            : Section.allCases
+    }
+
     private var section: Section {
-        Section(rawValue: storedSection) ?? .podcasts
+        let stored = Section(rawValue: storedSection) ?? .podcasts
+        return sections.contains(stored) ? stored : .podcasts
     }
 
     var body: some View {
@@ -60,7 +70,7 @@ struct ListenView: View {
 
     private var switcher: some View {
         HStack(spacing: 8) {
-            ForEach(Section.allCases) { item in
+            ForEach(sections) { item in
                 let selected = item == section
                 Button {
                     var txn = Transaction()
