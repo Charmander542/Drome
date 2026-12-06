@@ -267,6 +267,9 @@ final class PlayerEngine: ObservableObject {
     private var stallSoftSeekCount = 0
     /// Force-play attempts for paused-wanting before allowing a rebuild.
     private var pausedWantingForcePlayCount = 0
+    /// `stallRebuildTask` currently holds a gentle paused-wanting retry (not
+    /// the rebuild escalation), so the escalation may replace it.
+    private var pausedWantingRetryPending = false
     /// Rebuilds attempted for the current track — circuit-breaks infinite thrash.
     private var stallRebuildCountForTrack = 0
     /// Counts consecutive "playing but playhead stuck + empty buffer" ticks.
@@ -5107,6 +5110,11 @@ final class PlayerEngine: ObservableObject {
                     : "paused-wanting-underrun"
                 DromeDiagnostics.logPlayer(
                     "\(recoveryReason) bufEmpty=\(item.isPlaybackBufferEmpty) → buffer recovery")
+            } else if pausedWantingForcePlayCount >= PlaybackResilience.maxPausedWantingForcePlays {
+                // Force-plays already failed on this item; another one only
+                // masks the stall from the escalation. Let it rebuild.
+                armStallRebuildEscalation(position: position, reason: reason)
+                return
             } else {
                 pausedWantingForcePlayCount += 1
                 // Short quiet only — paused-wanting pierces quiet, but keep a beat
@@ -5153,9 +5161,18 @@ final class PlayerEngine: ObservableObject {
 
     /// Follow-up rebuild if a soft seek didn't unstick playback.
     private func armStallRebuildEscalation(position: TimeInterval, reason: String) {
+        if pausedWantingRetryPending {
+            stallRebuildTask?.cancel()
+            stallRebuildTask = nil
+            pausedWantingRetryPending = false
+        }
         guard stallRebuildTask == nil else { return }
+        // Paused-wanting gets here only after force-plays already failed, so
+        // don't sit silent for the full soft-seek grace period too.
+        let pausedWanting = reason.contains("paused-wanting")
+        let delayNs: UInt64 = pausedWanting ? 1_500_000_000 : 3_000_000_000
         stallRebuildTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
@@ -5180,11 +5197,14 @@ final class PlayerEngine: ObservableObject {
                 // progress", aborting this rebuild while AV stayed paused with
                 // an empty buffer (background stall sat silent for minutes).
                 let item = self.player.currentItem
+                // Paused-wanting: AVPlayer briefly reports rate=1 after each
+                // refused force-play, so judge by the playhead instead.
                 let stillStuck = PlaybackResilience.stallEscalationStillNeeded(
                     timeControlPlaying: self.player.timeControlStatus == .playing,
                     rate: Double(self.player.rate),
                     bufferEmpty: item?.isPlaybackBufferEmpty == true,
                     itemFailed: item?.status == .failed)
+                    || (pausedWanting && !self.playheadRecentlyAdvanced(within: 1.5))
                 guard stillStuck else { return }
                 // One last force-play before tearing the queue down. Judge it
                 // after AVPlayer settles: playImmediately sets rate=1 at once
@@ -5220,6 +5240,7 @@ final class PlayerEngine: ObservableObject {
     /// Re-kick paused-wanting without a destructive rebuild while force-plays remain.
     private func armPausedWantingRetry(position: TimeInterval) {
         guard stallRebuildTask == nil else { return }
+        pausedWantingRetryPending = true
         stallRebuildTask = Task { [weak self] in
             // Wait past the short post-force quiet so the retry is not a no-op.
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -5227,6 +5248,7 @@ final class PlayerEngine: ObservableObject {
             await MainActor.run {
                 guard let self else { return }
                 self.stallRebuildTask = nil
+                self.pausedWantingRetryPending = false
                 guard self.wantsToPlay, !self.isRebuilding else { return }
                 guard !self.playheadRecentlyAdvanced(within: 1.5) else { return }
                 let stillPaused = self.player.timeControlStatus == .paused
@@ -5243,6 +5265,7 @@ final class PlayerEngine: ObservableObject {
         stallRecoveryTask = nil
         stallRebuildTask?.cancel()
         stallRebuildTask = nil
+        pausedWantingRetryPending = false
         // Soft clears (playhead advanced / healthy) must not cancel an in-flight
         // mid-track resume seek — that stranded recovery at 0:00. Track changes
         // pass resetForcedResilient and tear everything down.
@@ -5416,12 +5439,11 @@ final class PlayerEngine: ObservableObject {
                     loadedRanges: ranges)
                 let reason = underrun ? "paused-wanting-underrun" : "paused-wanting"
                 DromeDiagnostics.logIncident("health-\(reason)", player: self)
-                if underrun {
-                    scheduleStallRecovery(reason: reason, force: true)
-                } else {
-                    forceEngagePlayback(reason: reason)
-                    scheduleStallRecovery(reason: reason, force: true)
-                }
+                // Recovery does the (counted) force-play. A direct one here
+                // flipped rate back to 1 just as the rebuild escalation
+                // looked, so it kept standing down and a refused song sat
+                // silent at 0:00 for 10+ s (live report 2026-12-06, «7 rings»).
+                scheduleStallRecovery(reason: reason, force: true)
             }
             return
         }
@@ -5573,6 +5595,7 @@ final class PlayerEngine: ObservableObject {
         stallRecoveryTask = nil
         stallRebuildTask?.cancel()
         stallRebuildTask = nil
+        pausedWantingRetryPending = false
         deferredRecoverySeekTask?.cancel()
         deferredRecoverySeekTask = nil
         stallSoftSeekCount = 0
