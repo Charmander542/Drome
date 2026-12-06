@@ -125,6 +125,11 @@ final class RadioPlayer: NSObject, ObservableObject {
     }
 
     /// Live radio: drop the connection so Play rejoins at "now".
+    /// Sleep-timer fade (1 = normal volume).
+    func setSleepFadeGain(_ gain: Float) {
+        player.volume = max(0, min(1, gain))
+    }
+
     func pause() {
         wantsToPlay = false
         retryTask?.cancel()

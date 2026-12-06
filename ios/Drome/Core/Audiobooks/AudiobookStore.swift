@@ -12,6 +12,9 @@ final class AudiobookStore {
         var chapters: [String: [Int: [AudiobookChapter]]] = [:]
         var books: [Audiobook] = []
         var lastPlayedBookID: String?
+        /// bookID → playback speed chosen for that book. Optional so files
+        /// written before it existed still decode.
+        var speeds: [String: Double]?
     }
 
     private var snapshot = Snapshot()
@@ -61,6 +64,18 @@ final class AudiobookStore {
     func clearProgress(for bookID: String) {
         snapshot.progress[bookID] = nil
         if snapshot.lastPlayedBookID == bookID { snapshot.lastPlayedBookID = nil }
+        scheduleSave()
+    }
+
+    // MARK: Speed
+
+    func speed(for bookID: String) -> Double? {
+        snapshot.speeds?[bookID]
+    }
+
+    func setSpeed(_ speed: Double, for bookID: String) {
+        guard snapshot.speeds?[bookID] != speed else { return }
+        snapshot.speeds = (snapshot.speeds ?? [:]).merging([bookID: speed]) { $1 }
         scheduleSave()
     }
 

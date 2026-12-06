@@ -13,6 +13,15 @@ struct SleepTimerSheet: View {
     var onCleared: (() -> Void)?
     /// "End of chapter" for audiobooks.
     var endOfTrackTitle: String = "End of track"
+    /// Audiobooks: offer the automatic bedtime timer.
+    var showsBedtime = false
+
+    @State private var fadeOut = SleepTimerPreferences.fadeOut
+    @State private var shakeToExtend = SleepTimerPreferences.shakeToExtend
+    @State private var bedtime = SleepTimerPreferences.bedtimeEnabled
+    @State private var bedtimeStart = SleepTimerPreferences.bedtimeStartHour
+    @State private var bedtimeEnd = SleepTimerPreferences.bedtimeEndHour
+    @State private var bedtimeMinutes = SleepTimerPreferences.bedtimeMinutes
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: 10),
@@ -21,6 +30,7 @@ struct SleepTimerSheet: View {
 
     var body: some View {
         NavigationStack {
+            ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if sleepTimer.isActive {
                     statusBanner
@@ -59,12 +69,13 @@ struct SleepTimerSheet: View {
                     dismiss()
                 }
 
-                Spacer(minLength: 0)
+                options
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, alignment: .top)
+            }
             .background(DromeTheme.background.ignoresSafeArea())
             .navigationTitle("Sleep timer")
             .navigationBarTitleDisplayMode(.inline)
@@ -79,6 +90,87 @@ struct SleepTimerSheet: View {
             .accessibilityIdentifier("drome.sleep.screen")
         }
         .presentationBackground(DromeTheme.background)
+    }
+
+    // MARK: Options
+
+    private var options: some View {
+        VStack(spacing: 0) {
+            optionToggle("Fade out", detail: "Books, podcasts and radio ease out over the last 30 seconds.",
+                         isOn: $fadeOut)
+                .onChange(of: fadeOut) { _, on in SleepTimerPreferences.fadeOut = on }
+            Divider().overlay(Color.white.opacity(0.08))
+            optionToggle("Shake to add time", detail: "Shake your phone to restart the timer, even just after it stops.",
+                         isOn: $shakeToExtend)
+                .onChange(of: shakeToExtend) { _, on in SleepTimerPreferences.shakeToExtend = on }
+            if showsBedtime {
+                Divider().overlay(Color.white.opacity(0.08))
+                optionToggle("Bedtime timer",
+                             detail: "Starts a timer by itself when you play a book at night.",
+                             isOn: $bedtime)
+                    .onChange(of: bedtime) { _, on in SleepTimerPreferences.bedtimeEnabled = on }
+                if bedtime {
+                    bedtimeRow("From", selection: $bedtimeStart, values: Array(0..<24), label: hourLabel)
+                        .onChange(of: bedtimeStart) { _, v in SleepTimerPreferences.bedtimeStartHour = v }
+                    bedtimeRow("Until", selection: $bedtimeEnd, values: Array(0..<24), label: hourLabel)
+                        .onChange(of: bedtimeEnd) { _, v in SleepTimerPreferences.bedtimeEndHour = v }
+                    bedtimeRow("Stop after", selection: $bedtimeMinutes,
+                               values: SleepTimerController.presets + [90],
+                               label: { $0 >= 60 && $0 % 60 == 0 ? "\($0 / 60) hr" : "\($0) min" })
+                        .onChange(of: bedtimeMinutes) { _, v in SleepTimerPreferences.bedtimeMinutes = v }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(DromeTheme.elevated2)
+        )
+        .animation(.easeInOut(duration: 0.2), value: bedtime)
+    }
+
+    private func optionToggle(_ title: String, detail: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(DromeTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(DromeTheme.accent)
+        .padding(.vertical, 12)
+    }
+
+    private func bedtimeRow(
+        _ title: String,
+        selection: Binding<Int>,
+        values: [Int],
+        label: @escaping (Int) -> String
+    ) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+            Picker(title, selection: selection) {
+                ForEach(values, id: \.self) { Text(label($0)).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .tint(DromeTheme.accent)
+        }
+        .padding(.leading, 12)
+        .padding(.vertical, 2)
+    }
+
+    private func hourLabel(_ hour: Int) -> String {
+        var parts = DateComponents()
+        parts.hour = hour
+        let date = Calendar.current.date(from: parts) ?? Date()
+        return date.formatted(date: .omitted, time: .shortened)
     }
 
     private var statusBanner: some View {

@@ -23,10 +23,16 @@ final class AudiobookPlayer: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
     @Published private(set) var chapterIndex = 0
+    private var applyingBookSpeed = false
 
+    /// Remembered per book; a speed you pick also becomes the starting speed
+    /// for books you haven't set one for.
     @Published var playbackSpeed: Double {
         didSet {
-            UserDefaults.standard.set(playbackSpeed, forKey: Keys.speed)
+            if !applyingBookSpeed {
+                UserDefaults.standard.set(playbackSpeed, forKey: Keys.speed)
+                if let id = loaded?.book.id { library.store.setSpeed(playbackSpeed, for: id) }
+            }
             player.defaultRate = Float(playbackSpeed)
             if isPlaying { player.rate = Float(playbackSpeed) }
             updateNowPlaying()
@@ -180,6 +186,11 @@ final class AudiobookPlayer: ObservableObject {
         updateNowPlaying()
     }
 
+    /// Sleep-timer fade (1 = normal volume).
+    func setSleepFadeGain(_ gain: Float) {
+        player.volume = max(0, min(1, gain))
+    }
+
     func pause() {
         wantsToPlay = false
         resumeAfterInterruption = false
@@ -254,6 +265,14 @@ final class AudiobookPlayer: ObservableObject {
 
     private func start(_ book: LoadedAudiobook, at requested: TimeInterval, autoplay: Bool) {
         loaded = book
+        // This book's own speed, else the last one you picked.
+        let speed = library.store.speed(for: book.book.id)
+            ?? UserDefaults.standard.object(forKey: Keys.speed) as? Double ?? 1.0
+        if abs(speed - playbackSpeed) > 0.001 {
+            applyingBookSpeed = true
+            playbackSpeed = speed
+            applyingBookSpeed = false
+        }
         // A finished (or nearly finished) book starts over.
         var start = max(0, requested)
         if start >= book.duration - 5 { start = 0 }

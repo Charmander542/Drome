@@ -273,6 +273,11 @@ final class PodcastPlayer: ObservableObject {
         }
     }
 
+    /// Sleep-timer fade (1 = normal volume).
+    func setSleepFadeGain(_ gain: Float) {
+        player.volume = max(0, min(1, gain))
+    }
+
     func resume() {
         guard currentEpisode != nil else { return }
         AudioFocus.shared.claim(.podcast)

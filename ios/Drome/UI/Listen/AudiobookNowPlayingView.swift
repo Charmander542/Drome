@@ -25,6 +25,7 @@ struct AudiobookNowPlayingView: View {
     @State private var showContents = false
     @State private var showOutput = false
     @State private var toast: String?
+    @AppStorage("audiobook.wholeBookScrubber") private var wholeBookScrubber = false
     @State private var backdropFront = NowPlayingBackdrop.Layer()
     @State private var backdropBack = NowPlayingBackdrop.Layer()
     @State private var backdropFrontOpacity: Double = 1
@@ -83,9 +84,10 @@ struct AudiobookNowPlayingView: View {
                     flash(minutes > 0 ? "Sleep in \(minutes) min" : "Sleep at end of chapter")
                 },
                 onCleared: { flash("Sleep timer off") },
-                endOfTrackTitle: "End of chapter")
+                endOfTrackTitle: "End of chapter",
+                showsBedtime: true)
                 .environmentObject(sleepTimer)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showContents) {
@@ -219,10 +221,15 @@ struct AudiobookNowPlayingView: View {
         .accessibilityHint("Shows chapters")
     }
 
-    // MARK: Scrubber (current chapter)
+    // MARK: Scrubber (current chapter, or the whole book)
+
+    /// Multi-chapter books only: tap the times to switch the bar between the
+    /// chapter and the whole book.
+    private var hasChapters: Bool { (player.loaded?.chapters.count ?? 0) > 1 }
+    private var showsWholeBook: Bool { wholeBookScrubber || !hasChapters }
 
     private var chapterBounds: (start: TimeInterval, end: TimeInterval) {
-        if let chapter = player.currentChapter, (player.loaded?.chapters.count ?? 0) > 1 {
+        if !wholeBookScrubber, let chapter = player.currentChapter, hasChapters {
             return (chapter.start, max(chapter.end, chapter.start + 0.1))
         }
         return (0, max(player.loaded?.duration ?? 0, 0.1))
@@ -245,6 +252,16 @@ struct AudiobookNowPlayingView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.18)).frame(height: isSeeking ? 8 : 5)
                     Capsule().fill(Color.white).frame(width: max(5, fill), height: isSeeking ? 8 : 5)
+                    // Chapter starts, when the bar spans the whole book.
+                    if wholeBookScrubber, hasChapters, length > 0,
+                       let chapters = player.loaded?.chapters, chapters.count <= 120 {
+                        ForEach(chapters.dropFirst()) { chapter in
+                            Rectangle()
+                                .fill(Color.black.opacity(0.45))
+                                .frame(width: 1.5, height: isSeeking ? 8 : 5)
+                                .offset(x: CGFloat(chapter.start / length) * w)
+                        }
+                    }
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -269,7 +286,7 @@ struct AudiobookNowPlayingView: View {
             }
             .frame(height: 24)
             .accessibilityElement()
-            .accessibilityLabel("Chapter position")
+            .accessibilityLabel(showsWholeBook ? "Book position" : "Chapter position")
             .accessibilityValue("\(Formatters.playbackTime(inChapter)) of \(Formatters.playbackTime(length))")
             .accessibilityAdjustableAction { direction in
                 switch direction {
@@ -279,20 +296,48 @@ struct AudiobookNowPlayingView: View {
                 }
             }
 
-            HStack {
-                Text(Formatters.playbackTime(inChapter))
-                Spacer()
-                Text("−" + Formatters.playbackTime(max(0, length - inChapter)))
+            Button {
+                guard hasChapters else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                withAnimation(.easeInOut(duration: 0.2)) { wholeBookScrubber.toggle() }
+            } label: {
+                HStack {
+                    Text(Formatters.playbackTime(inChapter))
+                    Spacer()
+                    if hasChapters {
+                        Text(wholeBookScrubber ? "BOOK" : "CHAPTER")
+                            .font(.caption2.weight(.heavy))
+                            .tracking(1)
+                            .foregroundStyle(Color.white.opacity(0.4))
+                    }
+                    Spacer()
+                    Text("−" + Formatters.playbackTime(max(0, length - inChapter)))
+                }
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(Color.white.opacity(0.6))
+                .contentShape(Rectangle())
             }
-            .font(.caption.monospacedDigit().weight(.semibold))
-            .foregroundStyle(Color.white.opacity(0.6))
+            .buttonStyle(.plain)
+            .accessibilityLabel(hasChapters
+                                ? (wholeBookScrubber ? "Showing book time" : "Showing chapter time")
+                                : "Time")
+            .accessibilityHint(hasChapters ? "Switches between chapter and book time" : "")
 
-            Text(speed == 1
-                 ? AudiobookFormat.remaining(bookLeft) + " in book"
-                 : AudiobookFormat.remaining(bookLeft / speed) + " in book at " + AudiobookFormat.speed(speed))
+            Text(footnote(bookLeft: bookLeft, speed: speed, shown: shown))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.85))
         }
+    }
+
+    /// Under the bar: what's left of the book (chapter view) or of the
+    /// chapter (book view), at the current speed.
+    private func footnote(bookLeft: TimeInterval, speed: Double, shown: TimeInterval) -> String {
+        let suffix = speed == 1 ? "" : " at " + AudiobookFormat.speed(speed)
+        if wholeBookScrubber, hasChapters, let chapter = player.currentChapter {
+            let chapterLeft = max(0, chapter.end - shown)
+            return AudiobookFormat.remaining(chapterLeft / speed) + " in chapter" + suffix
+        }
+        return AudiobookFormat.remaining(bookLeft / speed) + " in book" + suffix
     }
 
     // MARK: Transport
@@ -567,6 +612,10 @@ struct AudiobookSpeedSheet: View {
                 }
             }
             .padding(.horizontal, 20)
+
+            Text("Remembered for this book")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
 
             if let finish = finishTime {
                 Text("At this speed you'll finish around \(finish)")

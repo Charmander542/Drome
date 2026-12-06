@@ -32,11 +32,29 @@ final class AppEnvironment: ObservableObject {
         // Pause whichever engine is audible when the timer fires.
         sleepTimer.bind(
             pauseMusic: { [weak self] in
-                self?.session?.player.pause()
-                self?.session?.audiobookPlayer.pause()
-                self?.session?.radio.pause()
+                guard let self, let session = self.session else { return }
+                // Remember what was playing so a shake can bring it back.
+                let music = session.player.isPlaying
+                let book = session.audiobookPlayer.isPlaying
+                let radio = session.radio.isPlaying
+                let podcast = self.podcastPlayer.isPlaying
+                self.sleepTimer.resumeAfterSleep = { [weak self, weak session] in
+                    if book { session?.audiobookPlayer.resume() }
+                    else if podcast { self?.podcastPlayer.resume() }
+                    else if radio { session?.radio.resume() }
+                    else if music { session?.player.resume() }
+                }
+                session.player.pause()
+                session.audiobookPlayer.pause()
+                session.radio.pause()
             },
             pausePodcast: { [weak self] in self?.podcastPlayer.pause() })
+        // Spoken audio fades out at the end of a countdown.
+        sleepTimer.setFadeGain = { [weak self] gain in
+            self?.session?.audiobookPlayer.setSleepFadeGain(gain)
+            self?.session?.radio.setSleepFadeGain(gain)
+            self?.podcastPlayer.setSleepFadeGain(gain)
+        }
         #if os(iOS)
         // XCUITest: unsigned sim builds can't use the App Group keychain, so
         // activate(password from Keychain) returns early and LoginView wins.
@@ -176,6 +194,7 @@ final class AppEnvironment: ObservableObject {
             // Books and radio pause music and unload the other spoken engines.
             session.audiobookPlayer.onWillStartPlayback = { [weak self, weak session] in
                 DromeDiagnostics.logPlayer("audiobook will start → pause music")
+                self?.sleepTimer.armBedtimeIfNeeded()
                 session?.player.pause()
                 session?.radio.stop()
                 if let podcast = self?.podcastPlayer, podcast.currentEpisode != nil {
