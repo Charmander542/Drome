@@ -6,7 +6,7 @@ import UIKit
 /// Layout follows the dedicated audiobook apps: the scrubber covers the
 /// *current chapter* (elapsed / −remaining), with "time left in book" — at the
 /// current speed — under it. Chapter skip sits outside the ±seconds buttons,
-/// and the tool row holds speed, sleep, bookmark, contents and output.
+/// and the tool row holds speed, sleep, chapters and output.
 struct AudiobookNowPlayingView: View {
     @EnvironmentObject private var player: AudiobookPlayer
     /// Injected as `player.clock` from MainTabView (shadows the music clock).
@@ -24,17 +24,10 @@ struct AudiobookNowPlayingView: View {
     @State private var showSleep = false
     @State private var showContents = false
     @State private var showOutput = false
-    @State private var toast: Toast?
-    @State private var noteTarget: AudiobookBookmark?
-    @State private var noteText = ""
+    @State private var toast: String?
     @State private var backdropFront = NowPlayingBackdrop.Layer()
     @State private var backdropBack = NowPlayingBackdrop.Layer()
     @State private var backdropFrontOpacity: Double = 1
-
-    private struct Toast: Equatable {
-        var text: String
-        var bookmarkID: UUID?
-    }
 
     var body: some View {
         GeometryReader { geo in
@@ -109,25 +102,11 @@ struct AudiobookNowPlayingView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .alert("Bookmark note", isPresented: Binding(
-            get: { noteTarget != nil },
-            set: { if !$0 { noteTarget = nil } }
-        )) {
-            TextField("What happened here?", text: $noteText)
-            Button("Save") {
-                if var mark = noteTarget {
-                    mark.note = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    player.updateBookmark(mark)
-                }
-                noteTarget = nil
-            }
-            Button("Cancel", role: .cancel) { noteTarget = nil }
-        }
         .accessibilityIdentifier("drome.audiobook.nowplaying")
     }
 
     private var anySheet: Bool {
-        showSpeed || showSleep || showContents || showOutput || noteTarget != nil
+        showSpeed || showSleep || showContents || showOutput
     }
 
     // MARK: Chrome
@@ -237,7 +216,7 @@ struct AudiobookNowPlayingView: View {
         }
         .buttonStyle(.plain)
         .animation(.easeInOut(duration: 0.25), value: player.chapterIndex)
-        .accessibilityHint("Shows chapters and bookmarks")
+        .accessibilityHint("Shows chapters")
     }
 
     // MARK: Scrubber (current chapter)
@@ -266,14 +245,6 @@ struct AudiobookNowPlayingView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.18)).frame(height: isSeeking ? 8 : 5)
                     Capsule().fill(Color.white).frame(width: max(5, fill), height: isSeeking ? 8 : 5)
-                    // Bookmarks inside this chapter.
-                    ForEach(player.bookmarks.filter { $0.position >= bounds.start && $0.position < bounds.end }) { mark in
-                        let x = CGFloat((mark.position - bounds.start) / length) * w
-                        Capsule()
-                            .fill(accent)
-                            .frame(width: 3, height: 12)
-                            .offset(x: max(0, min(w - 3, x - 1.5)))
-                    }
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -400,12 +371,8 @@ struct AudiobookNowPlayingView: View {
                  highlighted: sleepTimer.isActive, accessibility: "Sleep timer") {
                 showSleep = true
             }
-            tool(label: "Bookmark", symbol: "bookmark", highlighted: false,
-                 accessibility: "Add bookmark") {
-                addBookmark()
-            }
-            tool(label: "Contents", symbol: "list.bullet", highlighted: false,
-                 accessibility: "Chapters and bookmarks") {
+            tool(label: "Chapters", symbol: "list.bullet", highlighted: false,
+                 accessibility: "Chapters") {
                 showContents = true
             }
             tool(label: "Output", symbol: session.connect?.isRemote == true ? "speaker.wave.2.fill" : "airplayaudio",
@@ -444,46 +411,25 @@ struct AudiobookNowPlayingView: View {
         .accessibilityValue(label)
     }
 
-    // MARK: Bookmark toast
-
-    private func addBookmark() {
-        guard let mark = player.addBookmark() else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let text = "Bookmarked at \(Formatters.playbackTime(mark.position))"
-        toast = Toast(text: text, bookmarkID: mark.id)
-        dismissToastLater(text)
-    }
+    // MARK: Toast
 
     private func flash(_ text: String) {
-        toast = Toast(text: text, bookmarkID: nil)
+        toast = text
         dismissToastLater(text)
     }
 
     private func dismissToastLater(_ text: String) {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_200_000_000)
-            if toast?.text == text { toast = nil }
+            if toast == text { toast = nil }
         }
     }
 
     @ViewBuilder
     private var toastView: some View {
         if let toast {
-            HStack(spacing: 12) {
-                Text(toast.text)
-                    .font(.footnote.weight(.semibold))
-                if let id = toast.bookmarkID {
-                    Button("Add Note") {
-                        if let mark = player.bookmarks.first(where: { $0.id == id }) {
-                            noteText = mark.note
-                            noteTarget = mark
-                        }
-                        self.toast = nil
-                    }
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(accent)
-                }
-            }
+            Text(toast)
+                .font(.footnote.weight(.semibold))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(.ultraThinMaterial, in: Capsule())
@@ -656,64 +602,23 @@ struct AudiobookSpeedSheet: View {
     }
 }
 
-// MARK: - Contents sheet (chapters + bookmarks)
+// MARK: - Contents sheet (chapters)
 
 struct AudiobookContentsSheet: View {
-    enum Tab: String, CaseIterable { case chapters = "Chapters", bookmarks = "Bookmarks" }
-
     @EnvironmentObject private var player: AudiobookPlayer
     @EnvironmentObject private var clock: PlaybackClock
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dromeAccent) private var accent
-    @State private var tab: Tab = .chapters
-    @State private var editing: AudiobookBookmark?
-    @State private var editText = ""
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-
-                switch tab {
-                case .chapters: chapters
-                case .bookmarks: bookmarks
-                }
-            }
+            chapters
             .navigationTitle(player.loaded?.book.title ?? "Contents")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
-                if tab == .bookmarks {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            player.addBookmark()
-                        } label: {
-                            Image(systemName: "bookmark.badge.plus")
-                        }
-                        .accessibilityLabel("Add bookmark here")
-                    }
-                }
-            }
-            .alert("Edit note", isPresented: Binding(
-                get: { editing != nil },
-                set: { if !$0 { editing = nil } }
-            )) {
-                TextField("Note", text: $editText)
-                Button("Save") {
-                    if var mark = editing {
-                        mark.note = editText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        player.updateBookmark(mark)
-                    }
-                    editing = nil
-                }
-                Button("Cancel", role: .cancel) { editing = nil }
             }
         }
     }
@@ -755,86 +660,6 @@ struct AudiobookContentsSheet: View {
             }
             .listStyle(.plain)
             .onAppear { proxy.scrollTo(player.chapterIndex, anchor: .center) }
-        }
-    }
-
-    @ViewBuilder
-    private var bookmarks: some View {
-        if player.bookmarks.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "bookmark")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("No bookmarks yet")
-                    .font(.headline)
-                Text("Tap Bookmark on the player to mark a moment. Add a note so you remember why.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            List {
-                ForEach(player.bookmarks) { mark in
-                    Button {
-                        player.seek(to: mark.position)
-                        if !player.isPlaying { player.resume() }
-                        dismiss()
-                    } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "bookmark.fill")
-                                .foregroundStyle(accent)
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(mark.note.isEmpty ? "Untitled bookmark" : mark.note)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(mark.note.isEmpty ? .secondary : .primary)
-                                    .multilineTextAlignment(.leading)
-                                Text([Formatters.playbackTime(mark.position), mark.chapterTitle]
-                                        .compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Text(mark.created.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            player.deleteBookmark(mark)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                        Button {
-                            editText = mark.note
-                            editing = mark
-                        } label: {
-                            Label("Note", systemImage: "square.and.pencil")
-                        }
-                        .tint(.gray)
-                    }
-                    .contextMenu {
-                        Button {
-                            editText = mark.note
-                            editing = mark
-                        } label: {
-                            Label("Edit Note", systemImage: "square.and.pencil")
-                        }
-                        Button(role: .destructive) {
-                            player.deleteBookmark(mark)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                    }
-                }
-            }
-            .listStyle(.plain)
         }
     }
 }

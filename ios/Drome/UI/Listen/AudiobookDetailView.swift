@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One book: cover, resume button, chapters and your bookmarks.
+/// One book: cover, resume button and chapters.
 struct AudiobookDetailView: View {
     let book: Audiobook
 
@@ -29,11 +29,6 @@ struct AudiobookDetailView: View {
                 actions
                     .padding(.horizontal, DromeTheme.Space.screen)
                     .padding(.top, DromeTheme.Space.xl)
-
-                let marks = isCurrent ? player.bookmarks : library.store.bookmarks(for: book.id)
-                if !marks.isEmpty {
-                    bookmarksSection(marks)
-                }
 
                 chaptersSection
             }
@@ -217,47 +212,6 @@ struct AudiobookDetailView: View {
             }
             openingEbook = false
         }
-    }
-
-    // MARK: Bookmarks
-
-    private func bookmarksSection(_ marks: [AudiobookBookmark]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            sectionTitle("Bookmarks")
-            ForEach(marks) { mark in
-                Button {
-                    player.play(book, from: mark.position)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "bookmark.fill")
-                            .foregroundStyle(accent)
-                            .frame(width: 22)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(mark.note.isEmpty ? (mark.chapterTitle ?? "Bookmark") : mark.note)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Text(bookmarkSubtitle(mark))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, DromeTheme.Space.screen)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.top, DromeTheme.Space.xl)
-    }
-
-    private func bookmarkSubtitle(_ mark: AudiobookBookmark) -> String {
-        var bits = [Formatters.playbackTime(mark.position)]
-        if !mark.note.isEmpty, let chapter = mark.chapterTitle { bits.append(chapter) }
-        return bits.joined(separator: " · ")
     }
 
     // MARK: Chapters

@@ -23,7 +23,6 @@ final class AudiobookPlayer: ObservableObject {
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
     @Published private(set) var chapterIndex = 0
-    @Published private(set) var bookmarks: [AudiobookBookmark] = []
 
     @Published var playbackSpeed: Double {
         didSet {
@@ -208,7 +207,6 @@ final class AudiobookPlayer: ObservableObject {
         itemStatusObservers = [:]
         pendingSeek = nil
         loaded = nil
-        bookmarks = []
         isPlaying = false
         isLoading = false
         position = 0
@@ -252,36 +250,10 @@ final class AudiobookPlayer: ObservableObject {
         playbackSpeed = presets[(index + 1) % presets.count]
     }
 
-    // MARK: - Bookmarks
-
-    @discardableResult
-    func addBookmark(note: String = "") -> AudiobookBookmark? {
-        guard let loaded else { return nil }
-        let mark = AudiobookBookmark(
-            bookID: loaded.book.id,
-            position: position,
-            note: note,
-            chapterTitle: currentChapter?.title)
-        library.store.addBookmark(mark)
-        bookmarks = library.store.bookmarks(for: loaded.book.id)
-        return mark
-    }
-
-    func updateBookmark(_ bookmark: AudiobookBookmark) {
-        library.store.updateBookmark(bookmark)
-        if let loaded { bookmarks = library.store.bookmarks(for: loaded.book.id) }
-    }
-
-    func deleteBookmark(_ bookmark: AudiobookBookmark) {
-        library.store.deleteBookmark(bookmark)
-        if let loaded { bookmarks = library.store.bookmarks(for: loaded.book.id) }
-    }
-
     // MARK: - Loading
 
     private func start(_ book: LoadedAudiobook, at requested: TimeInterval, autoplay: Bool) {
         loaded = book
-        bookmarks = library.store.bookmarks(for: book.book.id)
         // A finished (or nearly finished) book starts over.
         var start = max(0, requested)
         if start >= book.duration - 5 { start = 0 }

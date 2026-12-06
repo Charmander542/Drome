@@ -21,7 +21,7 @@ final class AudiobookLibrary: ObservableObject {
     @Published private(set) var source: Source = .unknown
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastError: String?
-    /// Bumped when progress / bookmarks change so shelves redraw.
+    /// Bumped when progress changes so shelves redraw.
     @Published private(set) var revision = 0
 
     let store: AudiobookStore

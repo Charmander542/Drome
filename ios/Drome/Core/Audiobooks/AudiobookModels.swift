@@ -63,26 +63,6 @@ struct AudiobookChapter: Codable, Hashable, Identifiable {
     var duration: TimeInterval { max(0, end - start) }
 }
 
-/// User-made marker ("bookmark") with an optional note.
-struct AudiobookBookmark: Codable, Hashable, Identifiable {
-    var id: UUID
-    var bookID: String
-    /// Book-wide time.
-    var position: TimeInterval
-    var note: String
-    var chapterTitle: String?
-    var created: Date
-
-    init(bookID: String, position: TimeInterval, note: String = "", chapterTitle: String? = nil) {
-        id = UUID()
-        self.bookID = bookID
-        self.position = position
-        self.note = note
-        self.chapterTitle = chapterTitle
-        created = Date()
-    }
-}
-
 /// Where the listener is in a book.
 struct AudiobookProgress: Codable, Hashable {
     var position: TimeInterval

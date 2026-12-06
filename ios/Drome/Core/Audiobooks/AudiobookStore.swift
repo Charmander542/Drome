@@ -1,14 +1,13 @@
 import Foundation
 
-/// On-device audiobook state for one server: where you are in each book, your
-/// bookmarks, cached chapter markers, and the last library listing (so the
+/// On-device audiobook state for one server: where you are in each book,
+/// cached chapter markers, and the last library listing (so the
 /// Books shelf paints instantly). Resume points also sync to Navidrome as
 /// Subsonic bookmarks — this file is the fast local copy.
 @MainActor
 final class AudiobookStore {
     private struct Snapshot: Codable {
         var progress: [String: AudiobookProgress] = [:]
-        var bookmarks: [String: [AudiobookBookmark]] = [:]
         /// bookID → partIndex → markers (relative to that file).
         var chapters: [String: [Int: [AudiobookChapter]]] = [:]
         var books: [Audiobook] = []
@@ -62,30 +61,6 @@ final class AudiobookStore {
     func clearProgress(for bookID: String) {
         snapshot.progress[bookID] = nil
         if snapshot.lastPlayedBookID == bookID { snapshot.lastPlayedBookID = nil }
-        scheduleSave()
-    }
-
-    // MARK: Bookmarks
-
-    func bookmarks(for bookID: String) -> [AudiobookBookmark] {
-        (snapshot.bookmarks[bookID] ?? []).sorted { $0.position < $1.position }
-    }
-
-    func addBookmark(_ bookmark: AudiobookBookmark) {
-        snapshot.bookmarks[bookmark.bookID, default: []].append(bookmark)
-        scheduleSave()
-    }
-
-    func updateBookmark(_ bookmark: AudiobookBookmark) {
-        guard var list = snapshot.bookmarks[bookmark.bookID],
-              let index = list.firstIndex(where: { $0.id == bookmark.id }) else { return }
-        list[index] = bookmark
-        snapshot.bookmarks[bookmark.bookID] = list
-        scheduleSave()
-    }
-
-    func deleteBookmark(_ bookmark: AudiobookBookmark) {
-        snapshot.bookmarks[bookmark.bookID]?.removeAll { $0.id == bookmark.id }
         scheduleSave()
     }
 
