@@ -93,6 +93,13 @@ final class SingAlongController: ObservableObject {
     private var autoRetries: [String: Int] = [:]
     private var retryTask: Task<Void, Never>?
     private static let maxAutoRetries = 2
+    /// Songs you turned karaoke on for whose vocals are still being removed,
+    /// with when you asked. If you skip away (karaoke turns off) and come
+    /// back while the companion is still working, karaoke picks the song
+    /// back up and shows its progress again.
+    private var inProgress: [String: Date] = [:]
+    private static let inProgressExpiry: TimeInterval = 30 * 60
+    private var returnObserver: AnyCancellable?
 
     init(session: AppSession) {
         self.session = session
@@ -201,6 +208,7 @@ final class SingAlongController: ObservableObject {
         lingerObserver = nil
         noticeTask?.cancel()
         startSongID = player.current?.song.id
+        watchForReturns()
         if serverAvailable == false { serverAvailable = nil } // maybe set up since
         DromeDiagnostics.logPlayer("karaoke mode on")
         currentObserver = player.$current
@@ -225,6 +233,16 @@ final class SingAlongController: ObservableObject {
     /// thinks it's at the old spot, so lyrics drift by the whole position).
     /// The next song plays normally.
     func turnOff() {
+        guard isEnabled else { return }
+        // Turned off on purpose while its vocals were being removed: don't
+        // bring karaoke back for this song.
+        if let playing = player.current?.song.id { inProgress[playing] = nil }
+        turnOffKeepingProgress()
+    }
+
+    /// Turn off without forgetting songs still being prepared (karaoke
+    /// turned itself off because you moved to another song).
+    private func turnOffKeepingProgress() {
         guard isEnabled else { return }
         isEnabled = false
         phase = .off
@@ -266,6 +284,25 @@ final class SingAlongController: ObservableObject {
                 }
         }
         DromeDiagnostics.logPlayer("karaoke mode off\(keep != nil ? " (song finishes on the original)" : "")")
+    }
+
+    /// While karaoke is off, notice coming back to a song you turned it on
+    /// for whose vocals are still being removed, and pick it back up.
+    private func watchForReturns() {
+        guard returnObserver == nil else { return }
+        returnObserver = player.$current
+            .map { $0?.song.id }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] id in
+                guard let self, !self.isEnabled, let id else { return }
+                self.inProgress = self.inProgress.filter {
+                    Date().timeIntervalSince($0.value) < Self.inProgressExpiry
+                }
+                guard self.inProgress[id] != nil, self.blockingReason() == nil else { return }
+                DromeDiagnostics.logPlayer("karaoke: back on \(id) while its vocals are still being removed → on")
+                self.turnOn()
+            }
     }
 
     private func retryAfterAbandon(_ songID: String) {
@@ -355,7 +392,7 @@ final class SingAlongController: ObservableObject {
 
         var failures = 0
         var status: SingAlongStatus?
-        if song.id != startSongID {
+        if song.id != startSongID, inProgress[song.id] == nil {
             // A later song: only carry on if its karaoke version already
             // exists — don't start a separation nobody asked for.
             let reply = try? await client.singAlongStatus(songId: song.id)
@@ -368,6 +405,7 @@ final class SingAlongController: ObservableObject {
             }
             status = reply
         } else {
+            inProgress[song.id] = inProgress[song.id] ?? Date()
             do {
                 status = try await client.requestSingAlong(songId: song.id, now: true)
             } catch {
@@ -378,6 +416,7 @@ final class SingAlongController: ObservableObject {
             if let reply = status {
                 switch reply.state {
                 case "ready":
+                    inProgress[song.id] = nil
                     noteReady(song.id, status: reply, client: client)
                     player.setSingAlongSource(sourceURL(for: song.id, client: client), for: song.id)
                     phase = .on
@@ -389,11 +428,13 @@ final class SingAlongController: ObservableObject {
                 case "queued", "processing":
                     phase = .preparing(progress: reply.progress, ahead: reply.ahead ?? 0)
                 case "failed":
+                    inProgress[song.id] = nil
                     DromeDiagnostics.logPlayer("karaoke \(song.id) failed: \(reply.error ?? "?")")
                     phase = .songFailed("Couldn't remove the vocals from this song.")
                     await prepareNext(client: client)
                     return
                 case "unavailable":
+                    inProgress[song.id] = nil
                     serverAvailable = false
                     stop(because: reply.error ?? "Karaoke isn't set up on your companion server.")
                     return
@@ -441,7 +482,8 @@ final class SingAlongController: ObservableObject {
 
     /// `stop`, with the note going away by itself after a few seconds.
     private func stopBriefly(because reason: String) {
-        stop(because: reason)
+        turnOffKeepingProgress()
+        phase = .unavailable(reason)
         noticeTask?.cancel()
         noticeTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))

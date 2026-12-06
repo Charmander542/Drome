@@ -2234,6 +2234,7 @@ private struct SingAlongToggle: View {
             Image(systemName: controller.isEnabled ? "music.mic.circle.fill" : "music.mic.circle")
                 .font(.title2)
                 .foregroundStyle(controller.isEnabled ? DromeTheme.accent : Color.white.opacity(0.7))
+                .overlay { preparingRing }
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -2241,6 +2242,40 @@ private struct SingAlongToggle: View {
         .accessibilityValue(controller.isEnabled ? "On" : "Off")
         .accessibilityHint("Plays this song with the vocals removed")
         .accessibilityIdentifier("drome.nowplaying.karaoke")
+    }
+
+    /// A ring around the mic while the vocals are being removed: fills with
+    /// the companion's progress, or spins while queued.
+    @ViewBuilder
+    private var preparingRing: some View {
+        if case let .preparing(progress, _) = controller.phase {
+            if let progress, progress > 0 {
+                Circle()
+                    .trim(from: 0, to: min(1, progress))
+                    .stroke(DromeTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .padding(-4)
+                    .animation(.easeOut(duration: 0.4), value: progress)
+            } else {
+                SpinningArc()
+            }
+        } else if case .checking = controller.phase {
+            SpinningArc()
+        }
+    }
+}
+
+private struct SpinningArc: View {
+    @State private var spin = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.28)
+            .stroke(DromeTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .padding(-4)
+            .rotationEffect(.degrees(spin ? 360 : 0))
+            .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: spin)
+            .onAppear { spin = true }
     }
 }
 
