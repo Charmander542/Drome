@@ -26,10 +26,11 @@ struct SingAlongStatus: Decodable, Equatable {
 /// Demucs queue) in place of the normal track. Lives on the session so it
 /// survives leaving the Lyrics tab; deliberately not saved across launches.
 ///
-/// While on, it follows the playing song: each song is separated by the
-/// companion as it starts (polled until ready, with progress shown), and the
-/// URL goes to PlayerEngine, which swaps sources at the same position. A next
-/// song that's already done is handed over early so it starts as karaoke.
+/// While on, it follows the playing song. The song it was turned on for is
+/// separated by the companion (polled until ready); the URL goes to
+/// PlayerEngine, which swaps sources at the same position. Later songs stay
+/// karaoke only if their karaoke version already exists — otherwise karaoke
+/// turns itself off rather than queueing a separation for every song.
 ///
 /// Vocal level: the companion premixes a few levels per song (e.g. 0/20/45%);
 /// 100 means the normal track. Changing it swaps to that mix at the same spot.
@@ -79,7 +80,19 @@ final class SingAlongController: ObservableObject {
     private var currentObserver: AnyCancellable?
     private var abandonObserver: AnyCancellable?
     private var serverAvailable: Bool?
+    /// The song karaoke was turned on for — the only one it asks the
+    /// companion to separate. Later songs stay karaoke only if they're
+    /// already done; otherwise karaoke turns itself off.
+    private var startSongID: String?
+    /// Clears the "karaoke turned off" note after a few seconds.
+    private var noticeTask: Task<Void, Never>?
     private var followingSongID: String?
+    /// The player gives up on an instrumental that stalls or is slow to
+    /// start; that's usually a passing network hiccup, so try it again by
+    /// ourselves (up to `maxAutoRetries` per song) before saying so.
+    private var autoRetries: [String: Int] = [:]
+    private var retryTask: Task<Void, Never>?
+    private static let maxAutoRetries = 2
 
     init(session: AppSession) {
         self.session = session
@@ -186,6 +199,8 @@ final class SingAlongController: ObservableObject {
         isEnabled = true
         phase = .checking
         lingerObserver = nil
+        noticeTask?.cancel()
+        startSongID = player.current?.song.id
         if serverAvailable == false { serverAvailable = nil } // maybe set up since
         DromeDiagnostics.logPlayer("karaoke mode on")
         currentObserver = player.$current
@@ -200,7 +215,7 @@ final class SingAlongController: ObservableObject {
                 guard let self, self.isEnabled,
                       let id = note.userInfo?["songID"] as? String,
                       id == self.player.current?.song.id else { return }
-                self.phase = .songFailed("The karaoke track wouldn't play, so this song has its vocals.")
+                self.retryAfterAbandon(id)
             }
     }
 
@@ -218,8 +233,12 @@ final class SingAlongController: ObservableObject {
         extrasTask?.cancel()
         extrasTask = nil
         followingSongID = nil
+        retryTask?.cancel()
+        retryTask = nil
+        autoRetries.removeAll()
         currentObserver = nil
         abandonObserver = nil
+        startSongID = nil
 
         let playing = player.current?.song.id
         var keep: String?
@@ -249,6 +268,35 @@ final class SingAlongController: ObservableObject {
         DromeDiagnostics.logPlayer("karaoke mode off\(keep != nil ? " (song finishes on the original)" : "")")
     }
 
+    private func retryAfterAbandon(_ songID: String) {
+        let tries = autoRetries[songID, default: 0]
+        guard tries < Self.maxAutoRetries, let client = session.wishlist else {
+            DromeDiagnostics.logPlayer("karaoke \(songID): gave up after \(tries) retries")
+            phase = .songFailed("The karaoke track wouldn't play, so this song has its vocals.")
+            return
+        }
+        autoRetries[songID] = tries + 1
+        DromeDiagnostics.logPlayer("karaoke \(songID): track stalled → retry \(tries + 1)")
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            // A little longer each time, so a slow link has a chance to settle.
+            try? await Task.sleep(for: .seconds(tries == 0 ? 2 : 6))
+            guard let self, !Task.isCancelled, self.isEnabled,
+                  self.player.current?.song.id == songID else { return }
+            let reply = try? await client.singAlongStatus(songId: songID)
+            guard !Task.isCancelled, self.isEnabled,
+                  self.player.current?.song.id == songID else { return }
+            guard let reply, reply.state == "ready" else {
+                self.retryAfterAbandon(songID)
+                return
+            }
+            self.noteReady(songID, status: reply, client: client)
+            guard let url = self.sourceURL(for: songID, client: client) else { return }
+            self.player.retrySingAlong(url, for: songID)
+            if self.phase != .on { self.phase = .on }
+        }
+    }
+
     /// Why karaoke can't start, if it can't.
     private func blockingReason() -> String? {
         if session.wishlist == nil {
@@ -274,6 +322,7 @@ final class SingAlongController: ObservableObject {
             followTask = nil
             return
         }
+        if startSongID == nil { startSongID = song.id } // turned on with nothing playing
         followTask = Task { [weak self] in
             await self?.follow(song)
         }
@@ -304,16 +353,26 @@ final class SingAlongController: ObservableObject {
             return
         }
 
-        // Every song that plays while karaoke is on gets separated (or comes
-        // straight back "ready" if it already was). Skipping through songs
-        // doesn't pile up work: the companion drops this person's earlier
-        // "playing now" requests when a new one arrives.
         var failures = 0
         var status: SingAlongStatus?
-        do {
-            status = try await client.requestSingAlong(songId: song.id, now: true)
-        } catch {
-            failures += 1
+        if song.id != startSongID {
+            // A later song: only carry on if its karaoke version already
+            // exists — don't start a separation nobody asked for.
+            let reply = try? await client.singAlongStatus(songId: song.id)
+            guard !Task.isCancelled, isEnabled, player.current?.song.id == song.id else { return }
+            guard reply?.state == "ready" else {
+                if reply?.state == "unavailable" { serverAvailable = false }
+                DromeDiagnostics.logPlayer("karaoke: \(song.id) not ready (\(reply?.state ?? "no answer")) → off")
+                stopBriefly(because: "Karaoke off: this song doesn't have a karaoke version yet.")
+                return
+            }
+            status = reply
+        } else {
+            do {
+                status = try await client.requestSingAlong(songId: song.id, now: true)
+            } catch {
+                failures += 1
+            }
         }
         while !Task.isCancelled, isEnabled, player.current?.song.id == song.id {
             if let reply = status {
@@ -361,8 +420,8 @@ final class SingAlongController: ObservableObject {
     }
 
     /// If the next song already has a karaoke version, hand it to the engine
-    /// so it starts as karaoke instead of switching a moment in. Otherwise it
-    /// is separated when it starts playing.
+    /// so it starts as karaoke instead of switching a moment in. Never asks
+    /// for one to be made (see `startSongID`).
     private func prepareNext(client: DromeWishlistClient) async {
         guard let next = (player.userQueue.first ?? player.contextQueue.first)?.song,
               next.preview?.isEmpty ?? true,
@@ -378,6 +437,18 @@ final class SingAlongController: ObservableObject {
     private func stop(because reason: String) {
         turnOff()
         phase = .unavailable(reason)
+    }
+
+    /// `stop`, with the note going away by itself after a few seconds.
+    private func stopBriefly(because reason: String) {
+        stop(because: reason)
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled, !self.isEnabled,
+                  self.phase == .unavailable(reason) else { return }
+            self.phase = .off
+        }
     }
 
     static func label(forLevel level: Int) -> String {

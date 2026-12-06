@@ -2964,6 +2964,16 @@ final class PlayerEngine: ObservableObject {
         reconcileSingAlongSource()
     }
 
+    /// Try the instrumental again after `abandonSingAlongIfNeeded` gave up on
+    /// it — what turning karaoke off and on did by hand. Swaps back at the
+    /// same spot if it's the playing song.
+    func retrySingAlong(_ url: URL, for songID: String) {
+        singAlongAbandoned.remove(songID)
+        singAlongSources[songID] = url
+        guard current?.song.id == songID else { return }
+        reconcileSingAlongSource()
+    }
+
     /// Karaoke off: every song back to its normal source, except `keeping`
     /// (the playing song may finish on the companion's original — see
     /// `SingAlongController.turnOff`).
