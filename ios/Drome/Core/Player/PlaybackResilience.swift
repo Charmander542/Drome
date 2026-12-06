@@ -261,6 +261,21 @@ enum PlaybackResilience {
         return itemFailed || stalledOrForcedResilient
     }
 
+    /// A Bluetooth connect/disconnect mid-song. Every format we play (local
+    /// file, cached FLAC/MP3, raw or transcoded stream) plays fine over
+    /// Bluetooth, so the MP3-for-Bluetooth preference waits for the next track.
+    /// Tearing the item down mid-song loses the playhead — a transcoded stream
+    /// often can't seek back to it and restarts the song. Only rebuild when
+    /// the current item is already broken. AirPlay still rebuilds.
+    static func shouldRebuildForBluetoothRouteChange(
+        airPlayChanged: Bool,
+        itemFailed: Bool,
+        stalledOrForcedResilient: Bool
+    ) -> Bool {
+        if airPlayChanged { return true }
+        return itemFailed || stalledOrForcedResilient
+    }
+
     /// Keep `lastCellularCompressed` aligned with the live item format so a
     /// later path notification does not spuriously rebuild.
     static func syncedCompressedFlag(

@@ -587,9 +587,15 @@ final class PlayerEngine: ObservableObject {
                 // MP3→FLAC (BT/AirPlay → phone speaker) mid-song is optional —
                 // keep the compressed stream until the next track so the
                 // playhead never tears down. Downgrades (FLAC→MP3) still rebuild.
-                if shouldDeferLosslessUpgradeRebuild() {
+                let deferBluetooth = btFlip && !PlaybackResilience.shouldRebuildForBluetoothRouteChange(
+                    airPlayChanged: airFlip,
+                    itemFailed: player.currentItem?.status == .failed,
+                    stalledOrForcedResilient: stallForcedResilient)
+                if deferBluetooth || shouldDeferLosslessUpgradeRebuild() {
                     DromeDiagnostics.logPlayer(
-                        "route lossless upgrade deferred → next track")
+                        deferBluetooth
+                            ? "bluetooth format change deferred → next track"
+                            : "route lossless upgrade deferred → next track")
                     lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
                         currentStreamCompressed: currentStreamIsCompressed(),
                         routeWantsCompressed: shouldUseResilientStream

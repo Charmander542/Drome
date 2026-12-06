@@ -260,6 +260,18 @@ enum PlaybackResilienceTests {
                 itemFailed: false, stalledOrForcedResilient: true),
             "stalled item may upgrade now")
         expect(
+            !PlaybackResilience.shouldRebuildForBluetoothRouteChange(
+                airPlayChanged: false, itemFailed: false, stalledOrForcedResilient: false),
+            "healthy song keeps playing through a Bluetooth connect")
+        expect(
+            PlaybackResilience.shouldRebuildForBluetoothRouteChange(
+                airPlayChanged: false, itemFailed: true, stalledOrForcedResilient: false),
+            "failed item may rebuild on Bluetooth connect")
+        expect(
+            PlaybackResilience.shouldRebuildForBluetoothRouteChange(
+                airPlayChanged: true, itemFailed: false, stalledOrForcedResilient: false),
+            "AirPlay change still rebuilds")
+        expect(
             PlaybackResilience.syncedCompressedFlag(
                 currentStreamCompressed: false, routeWantsCompressed: true) == false,
             "live FLAC wins over stale cellular sticky flag")
