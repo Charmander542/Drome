@@ -141,6 +141,25 @@ func (q *qbitClient) ensureCategory(ctx context.Context, name string) {
 	_, _ = q.do(ctx, http.MethodPost, "/api/v2/torrents/createCategory", url.Values{"category": {name}}, nil)
 }
 
+// qbitAddRefused reads a torrents/add reply. Older qBittorrent answers
+// "Ok." / "Fails."; WebAPI 2.11+ answers JSON counts such as
+// {"success_count":0,"failure_count":0,"pending_count":1} (pending means the
+// magnet is still resolving — that is a success).
+func qbitAddRefused(body []byte) bool {
+	text := strings.TrimSpace(string(body))
+	if strings.HasPrefix(text, "{") {
+		var counts struct {
+			Success int `json:"success_count"`
+			Failure int `json:"failure_count"`
+			Pending int `json:"pending_count"`
+		}
+		if err := json.Unmarshal([]byte(text), &counts); err == nil {
+			return counts.Failure > 0 && counts.Success+counts.Pending == 0
+		}
+	}
+	return strings.EqualFold(text, "Fails.")
+}
+
 // addMagnet adds a magnet link into savePath (host path) with a tag.
 func (q *qbitClient) addMagnet(ctx context.Context, magnet, savePath, category, tag string) error {
 	form := url.Values{
@@ -158,7 +177,7 @@ func (q *qbitClient) addMagnet(ctx context.Context, magnet, savePath, category, 
 	if err != nil {
 		return err
 	}
-	if strings.Contains(strings.ToLower(string(b)), "fail") {
+	if qbitAddRefused(b) {
 		return fmt.Errorf("qBittorrent refused the magnet link")
 	}
 	return nil
@@ -199,7 +218,7 @@ func (q *qbitClient) addTorrentFile(ctx context.Context, data []byte, savePath, 
 	if err != nil {
 		return err
 	}
-	if strings.Contains(strings.ToLower(string(b)), "fail") {
+	if qbitAddRefused(b) {
 		return fmt.Errorf("qBittorrent refused the .torrent file")
 	}
 	return nil

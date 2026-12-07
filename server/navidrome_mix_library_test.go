@@ -57,3 +57,16 @@ func TestMixSnapshotScopesToMusicLibraries(t *testing.T) {
 		t.Fatalf("single library should not scope, got %v", got)
 	}
 }
+
+func TestLibraryLooksLikeMeditation(t *testing.T) {
+	for _, n := range []string{"Meditation", "Mindfulness", "Sleep Sounds", "Relaxation", "Breathwork"} {
+		if !libraryLooksLikeMeditation(n) {
+			t.Errorf("%q should look like a meditation library", n)
+		}
+	}
+	for _, n := range []string{"Music Library", "Audiobooks", "Jazz"} {
+		if libraryLooksLikeMeditation(n) {
+			t.Errorf("%q should not look like a meditation library", n)
+		}
+	}
+}

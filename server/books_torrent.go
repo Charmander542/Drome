@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -125,6 +127,19 @@ func bskip(data []byte, pos, depth int) (int, error) {
 	}
 }
 
+var pageMagnetRe = regexp.MustCompile(`magnet:\?xt=urn:btih:[A-Za-z0-9]{32,40}[^"'<>\s]*`)
+
+// magnetInPage finds the first usable magnet link in an HTML page.
+func magnetInPage(page []byte) string {
+	for _, m := range pageMagnetRe.FindAll(page, 20) {
+		link := html.UnescapeString(string(m))
+		if magnetInfoHash(link) != "" {
+			return link
+		}
+	}
+	return ""
+}
+
 // resolvedTorrent is what a release link turned into: a magnet or .torrent bytes.
 type resolvedTorrent struct {
 	Magnet   string
@@ -189,6 +204,11 @@ func resolveTorrentLink(ctx context.Context, link string) (*resolvedTorrent, err
 	}
 	h, err := torrentInfoHash(data)
 	if err != nil {
+		// Some qBittorrent search plugins (limetorrents, torrentproject…)
+		// link to a details page; take the magnet it carries.
+		if m := magnetInPage(data); m != "" {
+			return &resolvedTorrent{Magnet: m, InfoHash: magnetInfoHash(m)}, nil
+		}
 		return nil, fmt.Errorf("download link did not return a torrent: %w", err)
 	}
 	return &resolvedTorrent{File: data, InfoHash: h}, nil

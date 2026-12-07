@@ -147,8 +147,11 @@ func (b *booksService) start(ctx context.Context, j bookJob) {
 		err = b.qbit.addTorrentFile(ctx, res.File, savePath, b.cfg.QbitCategory, tag)
 	}
 	if err != nil {
-		b.fail(j, err.Error())
-		return
+		// A duplicate (e.g. a retry) is "refused" but already there — keep it.
+		if ts, lerr := b.qbit.torrents(ctx, []string{res.InfoHash}, ""); lerr != nil || len(ts) == 0 {
+			b.fail(j, err.Error())
+			return
+		}
 	}
 	_ = b.store.updateBookJob(j.ID, map[string]any{
 		"status": bookJobDownloading, "info_hash": res.InfoHash, "error": "",

@@ -95,6 +95,18 @@ func libraryLooksLikeAudiobooks(name string) bool {
 		strings.Contains(lower, "spoken")
 }
 
+// libraryLooksLikeMeditation mirrors MusicFolder.looksLikeMeditation in
+// ListenModels.swift: meditation / sleep sessions stay out of music pools too.
+func libraryLooksLikeMeditation(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, w := range []string{"meditat", "mindful", "sleep", "relax", "breath"} {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // musicOnlyFolderIDs returns the library IDs to scope music pools to when an
 // audiobook library exists, so chapters never land in mixes. Nil means "no
 // audiobook library (or lookup failed) — don't scope".
@@ -117,7 +129,7 @@ func (v *navidromeVerifier) musicOnlyFolderIDs(ctx context.Context, creds subson
 	var music []string
 	hasBooks := false
 	for _, f := range body.MusicFolders.MusicFolder {
-		if libraryLooksLikeAudiobooks(f.Name) {
+		if libraryLooksLikeAudiobooks(f.Name) || libraryLooksLikeMeditation(f.Name) {
 			hasBooks = true
 			continue
 		}

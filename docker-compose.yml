@@ -83,6 +83,9 @@ services:
       # The same folder as qBittorrent (running on the host) sees it.
       DROME_BOOKS_HOST_DIR: ${DROME_BOOKS_HOST_DIR:-/srv/storage/Media/Audiobooks}
       DROME_BOOKS_LANGUAGE: ${DROME_BOOKS_LANGUAGE:-en}
+      # Meditation library upkeep: tag untagged packs/sessions, then rescan.
+      DROME_MEDITATION_DIR: /meditation
+      DROME_MEDITATION_AUTOTAG: ${DROME_MEDITATION_AUTOTAG:-true}
       DROME_QBIT_URL: ${DROME_QBIT_URL:-http://host.docker.internal:8080}
       DROME_QBIT_USER: ${DROME_QBIT_USER:-}
       DROME_QBIT_PASS: ${DROME_QBIT_PASS:-}
@@ -105,6 +108,9 @@ services:
       # Navidrome's Audiobooks library; downloads stage in its hidden .incoming/
       # (same filesystem, so finished torrents are hardlinked, not copied).
       - /srv/storage/Media/Audiobooks:/audiobooks
+      # Navidrome's Meditation library (<Category>/<Pack>/<files>); untagged
+      # exports get pack/session tags written here (meditation_tag.py).
+      - ${DROME_MEDITATION_HOST_DIR:-/srv/storage/Media/Meditation}:/meditation
     networks:
       - navidrome_default
     extra_hosts:

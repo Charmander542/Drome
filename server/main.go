@@ -103,6 +103,7 @@ func main() {
 	} else if bc.Dir != "" {
 		log.Printf("books: DROME_BOOKS_DIR %s is not a directory — book downloads disabled", bc.Dir)
 	}
+	meditation := newMeditationServiceFromEnv(worker.triggerScan)
 	planner := newOutsidePlanner(cfg.OutsidePlan, srv)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -118,6 +119,7 @@ func main() {
 	go lyricsSync.runAlignWorker(ctx)
 	go srv.singalong.run(ctx)
 	go srv.books.run(ctx)
+	go meditation.run(ctx)
 
 	httpSrv := &http.Server{Addr: cfg.ListenAddr, Handler: srv.routes()}
 	go func() {

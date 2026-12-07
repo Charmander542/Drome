@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -204,5 +205,32 @@ func TestMergeBookMetas(t *testing.T) {
 	got := mergeBookMetas([][]bookMeta{hc, ol})
 	if len(got) != 2 || got[0].ID != "hardcover:1" || got[0].ISBN != "9780593135204" || got[0].CoverURL != "c" {
 		t.Fatalf("merged %+v", got)
+	}
+}
+
+func TestQbitAddRefused(t *testing.T) {
+	cases := map[string]bool{
+		"Ok.":    false,
+		"Fails.": true,
+		`{"failure_count":0,"pending_count":1,"success_count":0}`: false,
+		`{"failure_count":0,"pending_count":0,"success_count":1}`: false,
+		`{"failure_count":1,"pending_count":0,"success_count":0}`: true,
+		"": false,
+	}
+	for body, want := range cases {
+		if got := qbitAddRefused([]byte(body)); got != want {
+			t.Errorf("qbitAddRefused(%q) = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func TestMagnetInPage(t *testing.T) {
+	page := []byte(`<a href="magnet:?xt=urn:btih:0F54898DC1B8E49D96E32827377F651EA6C935AF&amp;dn=Project+Hail+Mary&amp;tr=udp%3A%2F%2Ft">Magnet</a>`)
+	m := magnetInPage(page)
+	if magnetInfoHash(m) != "0f54898dc1b8e49d96e32827377f651ea6c935af" || strings.Contains(m, "&amp;") {
+		t.Fatalf("magnetInPage = %q", m)
+	}
+	if magnetInPage([]byte("<html>nothing</html>")) != "" {
+		t.Fatal("expected no magnet")
 	}
 }
