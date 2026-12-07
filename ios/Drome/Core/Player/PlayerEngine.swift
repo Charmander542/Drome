@@ -509,7 +509,7 @@ final class PlayerEngine: ObservableObject {
             "  stallStarted=\(stallStartedAt.map { String(format: "%.1fsAgo", Date().timeIntervalSince($0)) } ?? "nil") lastRecover=\(String(format: "%.1fsAgo", Date().timeIntervalSince(lastStallRecoveryAt)))")
         let meter = EqualizerProcessor.shared.meter
         lines.append(
-            "  output tap=\(player.currentItem?.audioMix != nil) silentRun=\(meter.silentRunMs)ms rendered=\(meter.renderedMs / 1000)s srcErrors=\(meter.sourceErrors)")
+            "  output tap=\(player.currentItem?.audioMix != nil) silentRun=\(meter.silentRunMs)ms rendered=\(meter.renderedMs / 1000)s srcErrors=\(meter.sourceErrors) eqSilentRun=\(EqualizerProcessor.shared.eqMeter.silentRunMs)ms eqResets=\(EqualizerProcessor.shared.eqMeter.resets)")
         if let song, let cached = streamCache.cachedURL(
             for: song.id,
             minimumBytes: Self.minimumStreamCacheBytes(for: song)) {
@@ -5378,6 +5378,11 @@ final class PlayerEngine: ObservableObject {
             silentOutputLoggedSongID = songID
             DromeDiagnostics.logIncident(
                 "output tap idle 4s while playing srcErrors=\(meter.sourceErrors) source=\(source)", player: self)
+        } else if meter.silentRunMs < 1000, EqualizerProcessor.shared.eqMeter.silentRunMs >= 6000 {
+            silentOutputLoggedSongID = songID
+            DromeDiagnostics.logIncident(
+                "EQ output silent \(EqualizerProcessor.shared.eqMeter.silentRunMs / 1000)s while the song has sound source=\(source)",
+                player: self)
         } else if meter.silentRunMs >= 6000 {
             silentOutputLoggedSongID = songID
             DromeDiagnostics.logIncident(

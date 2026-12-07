@@ -519,6 +519,31 @@ final class EqualizerProcessor {
     private let silentRunMs = Atomic<UInt64>(0)
     private let renderedMs = Atomic<UInt64>(0)
     private let sourceErrors = Atomic<UInt64>(0)
+    /// Same as `silentRunMs`, measured after the EQ, plus how often the EQ
+    /// filters had to be reset because they blew up (NaN/inf).
+    private let eqSilentRunMs = Atomic<UInt64>(0)
+    private let filterResets = Atomic<UInt64>(0)
+
+    var eqMeter: (silentRunMs: UInt64, resets: UInt64) {
+        (eqSilentRunMs.load(ordering: .relaxed), filterResets.load(ordering: .relaxed))
+    }
+
+    func noteEQOutput(frames: Int, sampleRate: Float, peak: Float) {
+        let ms = UInt64(max(0, Double(frames) * 1000 / Double(max(sampleRate, 1))))
+        if peak < 0.0001 {
+            _ = eqSilentRunMs.wrappingAdd(ms, ordering: .relaxed)
+        } else {
+            eqSilentRunMs.store(0, ordering: .relaxed)
+        }
+    }
+
+    func noteEQBypassed() {
+        eqSilentRunMs.store(0, ordering: .relaxed)
+    }
+
+    func noteFilterReset() {
+        _ = filterResets.wrappingAdd(1, ordering: .relaxed)
+    }
 
     /// Milliseconds of consecutive digital silence the tap has rendered,
     /// total milliseconds rendered, and failed source pulls.
@@ -889,6 +914,7 @@ private final class TapStorage {
             }
             if settled {
                 wet = 0
+                processor.noteEQBypassed()
                 return
             }
         }
@@ -930,6 +956,7 @@ private final class TapStorage {
                 }
             }
         }
+        processor.noteEQOutput(frames: frameCount, sampleRate: sampleRate, peak: peak(of: bufferList))
     }
 
     private func blend(
@@ -940,6 +967,14 @@ private final class TapStorage {
         let base = channel * bandCount
         for b in 0..<bandCount {
             sample = states[base + b].process(sample, coeffs: coeffs[base + b])
+        }
+        // A filter that blows up (NaN/inf) stays that way and the clamp
+        // below turns it into a flat line: silence until the next track.
+        // Reset this channel's filters and pass the sample through.
+        guard sample.isFinite else {
+            for b in 0..<bandCount { states[base + b] = BiquadState() }
+            processor?.noteFilterReset()
+            return dry.isFinite ? max(-1, min(1, dry)) : 0
         }
         let mixed = dry + wet * (sample - dry)
         return max(-1, min(1, mixed))
