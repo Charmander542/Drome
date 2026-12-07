@@ -1,0 +1,204 @@
+import SwiftUI
+import UIKit
+
+/// Soft, warm colors for a pack, picked from its title so it always gets
+/// the same ones. Sleep packs get night colors.
+struct MeditationPalette: Equatable {
+    var skyTop: Color
+    var skyBottom: Color
+    var orb: Color
+    var hillBack: Color
+    var hillFront: Color
+    /// Full-screen player background.
+    var backdrop: Color
+    var ink: Color
+    var isNight: Bool
+
+    private static let days: [(UInt32, UInt32, UInt32, UInt32, UInt32, UInt32)] = [
+        // sky top, sky bottom, sun, back hill, front hill, backdrop
+        (0xFFB36B, 0xFFD9A8, 0xFFF1C9, 0xF2875A, 0xE0623F, 0xF47D4A), // apricot
+        (0x8FB8FF, 0xCFE0FF, 0xFFE6A6, 0x5E8EEA, 0x3F6FD6, 0x4F7FE6), // morning blue
+        (0xFF9EB5, 0xFFD3DC, 0xFFF0C2, 0xF0708F, 0xD9536F, 0xEE6E8C), // rose
+        (0x9DDCB8, 0xD6F2DF, 0xFFF1B8, 0x5CBF8E, 0x3FA374, 0x52B585), // meadow
+        (0xFFD36E, 0xFFEDB5, 0xFFFBEA, 0xF5A93F, 0xE38B25, 0xF3A43A), // sunflower
+        (0xB9A6FF, 0xE2D9FF, 0xFFE8C7, 0x8C74F0, 0x6E55DB, 0x8169EA), // lavender
+    ]
+
+    private static let nights: [(UInt32, UInt32, UInt32, UInt32, UInt32, UInt32)] = [
+        (0x1D2259, 0x3B3F8F, 0xF6F0D8, 0x2A2E73, 0x161A4A, 0x1B1F52), // indigo
+        (0x251A4F, 0x51367F, 0xFFE9C4, 0x34246A, 0x1C1340, 0x22184A), // plum
+        (0x0F2A4A, 0x245E85, 0xEAF4FF, 0x163C63, 0x0B2240, 0x10294A), // deep sea
+    ]
+
+    static func forSeed(_ seed: String, night: Bool) -> MeditationPalette {
+        let table = night ? nights : days
+        let pick = table[Int(stableHash(seed) % UInt64(table.count))]
+        return MeditationPalette(
+            skyTop: Color(hex: pick.0),
+            skyBottom: Color(hex: pick.1),
+            orb: Color(hex: pick.2),
+            hillBack: Color(hex: pick.3),
+            hillFront: Color(hex: pick.4),
+            backdrop: Color(hex: pick.5),
+            ink: night ? .white : Color(hex: 0x2B1D14),
+            isNight: night)
+    }
+
+    static func forPack(_ pack: MeditationPack) -> MeditationPalette {
+        forSeed(pack.id, night: pack.isSleep)
+    }
+
+    static func forSession(_ session: MeditationSession) -> MeditationPalette {
+        forSeed(session.packID, night: session.isSleep)
+    }
+
+    /// FNV-1a: stable across launches, unlike `hashValue`.
+    static func stableHash(_ text: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return hash
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// A calm generated scene: sun over rolling hills, or moon and stars for
+/// sleep. Used whenever the server has no cover.
+struct MeditationScene: View {
+    let seed: String
+    let palette: MeditationPalette
+
+    var body: some View {
+        Canvas { context, size in
+            let hash = MeditationPalette.stableHash(seed)
+            func unit(_ shift: UInt64) -> CGFloat { CGFloat((hash >> shift) & 0xFF) / 255 }
+            let w = size.width, h = size.height
+
+            context.fill(
+                Path(CGRect(origin: .zero, size: size)),
+                with: .linearGradient(
+                    Gradient(colors: [palette.skyTop, palette.skyBottom]),
+                    startPoint: .zero, endPoint: CGPoint(x: 0, y: h)))
+
+            let orbR = w * (0.17 + unit(8) * 0.08)
+            let orbCenter = CGPoint(x: w * (0.3 + unit(16) * 0.4), y: h * (0.36 + unit(24) * 0.12))
+
+            if palette.isNight {
+                // Stars.
+                for i in 0..<18 {
+                    let hx = MeditationPalette.stableHash(seed + "s\(i)")
+                    let x = CGFloat(hx & 0xFFFF) / 65535 * w
+                    let y = CGFloat((hx >> 16) & 0xFFFF) / 65535 * h * 0.6
+                    let r = w * (0.004 + CGFloat((hx >> 32) & 0xFF) / 255 * 0.008)
+                    context.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                                 with: .color(.white.opacity(0.35 + Double((hx >> 40) & 0xFF) / 255 * 0.5)))
+                }
+                // Glow, then a crescent moon.
+                context.fill(Path(ellipseIn: CGRect(x: orbCenter.x - orbR * 2, y: orbCenter.y - orbR * 2,
+                                                    width: orbR * 4, height: orbR * 4)),
+                             with: .radialGradient(Gradient(colors: [palette.orb.opacity(0.28), .clear]),
+                                                   center: orbCenter, startRadius: orbR * 0.6, endRadius: orbR * 2))
+                var moon = Path(ellipseIn: CGRect(x: orbCenter.x - orbR, y: orbCenter.y - orbR,
+                                                  width: orbR * 2, height: orbR * 2))
+                let bite = Path(ellipseIn: CGRect(x: orbCenter.x - orbR * 0.45, y: orbCenter.y - orbR * 1.15,
+                                                  width: orbR * 2, height: orbR * 2))
+                moon = moon.subtracting(bite)
+                context.fill(moon, with: .color(palette.orb))
+            } else {
+                context.fill(Path(ellipseIn: CGRect(x: orbCenter.x - orbR * 1.7, y: orbCenter.y - orbR * 1.7,
+                                                    width: orbR * 3.4, height: orbR * 3.4)),
+                             with: .color(palette.orb.opacity(0.28)))
+                context.fill(Path(ellipseIn: CGRect(x: orbCenter.x - orbR, y: orbCenter.y - orbR,
+                                                    width: orbR * 2, height: orbR * 2)),
+                             with: .color(palette.orb))
+                // A couple of soft clouds.
+                for i in 0..<2 {
+                    let hx = MeditationPalette.stableHash(seed + "c\(i)")
+                    let cx = CGFloat(hx & 0xFFFF) / 65535 * w
+                    let cy = h * (0.12 + CGFloat((hx >> 16) & 0xFF) / 255 * 0.22)
+                    let cw = w * 0.28, ch = w * 0.07
+                    context.fill(Path(roundedRect: CGRect(x: cx - cw / 2, y: cy, width: cw, height: ch),
+                                      cornerRadius: ch / 2),
+                                 with: .color(.white.opacity(0.45)))
+                }
+            }
+
+            func hill(base: CGFloat, height: CGFloat, phase: CGFloat, color: Color) {
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: h))
+                path.addLine(to: CGPoint(x: 0, y: h * base))
+                path.addCurve(
+                    to: CGPoint(x: w, y: h * (base - height * 0.3)),
+                    control1: CGPoint(x: w * (0.25 + phase * 0.2), y: h * (base - height)),
+                    control2: CGPoint(x: w * (0.65 + phase * 0.15), y: h * (base + height * 0.6)))
+                path.addLine(to: CGPoint(x: w, y: h))
+                path.closeSubpath()
+                context.fill(path, with: .color(color))
+            }
+            hill(base: 0.68 + unit(32) * 0.06, height: 0.16, phase: unit(40), color: palette.hillBack)
+            hill(base: 0.82 + unit(48) * 0.05, height: 0.12, phase: 1 - unit(56), color: palette.hillFront)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Pack / session art: the server's cover when it has one (or a catalogue
+/// stand-in), otherwise the generated scene. The scene shows underneath
+/// while the cover loads, so tiles are never blank.
+struct MeditationArtwork: View {
+    let coverArt: String?
+    let seed: String
+    let palette: MeditationPalette
+    var cornerRadius: CGFloat = 16
+    var pixelSize: Int = 600
+
+    @EnvironmentObject private var session: AppSession
+    @State private var image: UIImage?
+
+    private var url: URL? { session.client.coverArtURL(id: coverArt, size: pixelSize) }
+
+    var body: some View {
+        ZStack {
+            MeditationScene(seed: seed, palette: palette)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .transition(.opacity)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: url) {
+            guard let url else { return }
+            if let cached = ImageLoader.shared.cachedImage(for: url) {
+                image = cached
+                return
+            }
+            if let loaded = await ImageLoader.shared.image(for: url), !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.25)) { image = loaded }
+            }
+        }
+    }
+}
+
+extension MeditationArtwork {
+    init(pack: MeditationPack, cornerRadius: CGFloat = 16, pixelSize: Int = 600) {
+        self.init(coverArt: pack.coverArt, seed: pack.id, palette: .forPack(pack),
+                  cornerRadius: cornerRadius, pixelSize: pixelSize)
+    }
+
+    init(session: MeditationSession, cornerRadius: CGFloat = 16, pixelSize: Int = 600) {
+        self.init(coverArt: session.coverArt, seed: session.packID, palette: .forSession(session),
+                  cornerRadius: cornerRadius, pixelSize: pixelSize)
+    }
+}

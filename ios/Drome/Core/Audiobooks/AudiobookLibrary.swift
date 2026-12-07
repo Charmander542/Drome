@@ -27,6 +27,8 @@ final class AudiobookLibrary: ObservableObject {
     let store: AudiobookStore
     private let client: SubsonicClient
     private let scopeDefaultsKey: String
+    /// Shared with MeditationLibrary, which applies the same scope.
+    static func scopeDefaultsKey(serverKey: String) -> String { "audiobooks.musicScope.\(serverKey)" }
     private var lastRefresh: Date?
     private var serverResumes: [String: (position: TimeInterval, date: Date)] = [:]
 
@@ -67,7 +69,7 @@ final class AudiobookLibrary: ObservableObject {
 
     private func discoverBooks() async throws -> [Audiobook] {
         let folders = (try? await client.musicFolders()) ?? []
-        if let bookFolder = folders.first(where: \.looksLikeAudiobooks) {
+        if let bookFolder = folders.first(where: { $0.looksLikeAudiobooks && !$0.looksLikeMeditation }) {
             source = .library(name: bookFolder.name)
             applyMusicScope(folders: folders, bookFolder: bookFolder)
             var all: [Album] = []
@@ -104,13 +106,9 @@ final class AudiobookLibrary: ObservableObject {
         return all
     }
 
-    /// Two libraries (music + books): pin music calls to the music one.
+    /// Music plus book / meditation libraries: pin music calls to the music one.
     private func applyMusicScope(folders: [MusicFolder], bookFolder: MusicFolder?) {
-        var scope: String?
-        if let bookFolder {
-            let others = folders.filter { $0.id != bookFolder.id }
-            if others.count == 1 { scope = others[0].id }
-        }
+        let scope = MusicFolder.musicScope(in: folders)
         if client.musicScopeFolderID != scope {
             client.musicScopeFolderID = scope
             DromeDiagnostics.log("music scope → \(scope ?? "all libraries")")

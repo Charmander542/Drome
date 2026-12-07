@@ -5,7 +5,7 @@ import SwiftUI
 /// keeps its own title and toolbar.
 struct ListenView: View {
     enum Section: String, CaseIterable, Identifiable {
-        case podcasts, books, radio
+        case podcasts, books, meditate, radio
 
         var id: String { rawValue }
 
@@ -13,6 +13,7 @@ struct ListenView: View {
             switch self {
             case .podcasts: return "Podcasts"
             case .books: return "Books"
+            case .meditate: return "Meditate"
             case .radio: return "Radio"
             }
         }
@@ -21,6 +22,7 @@ struct ListenView: View {
             switch self {
             case .podcasts: return "mic.fill"
             case .books: return "book.closed.fill"
+            case .meditate: return "leaf.fill"
             case .radio: return "dot.radiowaves.left.and.right"
             }
         }
@@ -54,6 +56,8 @@ struct ListenView: View {
                     .environmentObject(podcastPlayer)
             case .books:
                 AudiobooksView()
+            case .meditate:
+                MeditationsView()
             case .radio:
                 RadioView()
             }
@@ -68,7 +72,24 @@ struct ListenView: View {
         }
     }
 
+    /// Four pills don't fit a small phone, so the row scrolls sideways.
     private var switcher: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                pills
+                    .padding(.horizontal, DromeTheme.Space.screen)
+            }
+            .onAppear { proxy.scrollTo(section, anchor: .center) }
+            .onChange(of: section) { _, next in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(next, anchor: .center) }
+            }
+        }
+        .dromeIgnoreMiniPlayerScrollMargin()
+        .padding(.vertical, 8)
+        .background(DromeTheme.background.opacity(0.96))
+    }
+
+    private var pills: some View {
         HStack(spacing: 8) {
             ForEach(sections) { item in
                 let selected = item == section
@@ -91,12 +112,9 @@ struct ListenView: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("drome.listen.\(item.rawValue)")
+                .id(item)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, DromeTheme.Space.screen)
-        .padding(.vertical, 8)
-        .background(DromeTheme.background.opacity(0.96))
     }
 }
 

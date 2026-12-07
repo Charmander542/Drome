@@ -61,6 +61,37 @@ struct RadioMiniPlayerBar: View {
     }
 }
 
+/// Mini player for meditation sessions.
+struct MeditationMiniPlayerBar: View {
+    var onOpen: () -> Void
+
+    @EnvironmentObject private var player: MeditationPlayer
+    @EnvironmentObject private var session: AppSession
+
+    var body: some View {
+        if let current = player.session {
+            MiniPill(
+                title: current.title,
+                subtitle: player.isPreparing
+                    ? "Getting ready… \(Int(player.prepareProgress * 100))%"
+                    : (current.title == current.packTitle ? (current.isSleep ? "Sleep" : "Meditation") : current.packTitle),
+                artworkURL: session.client.coverArtURL(id: current.coverArt, size: 200),
+                placeholder: "leaf.fill",
+                isPlaying: player.isPlaying,
+                isLoading: player.isPreparing,
+                secondarySymbol: "goforward.15",
+                secondaryLabel: "Forward 15 seconds",
+                live: false,
+                onOpen: onOpen,
+                onPlayPause: { player.playPause() },
+                onSecondary: { player.skipForward() },
+                clock: player.clock,
+                artOverride: AnyView(MeditationArtwork(session: current, cornerRadius: 6, pixelSize: 200)))
+                .accessibilityIdentifier("meditation-mini-player")
+        }
+    }
+}
+
 /// Shared mini pill chrome (matches `PodcastMiniPlayerBar`).
 private struct MiniPill: View {
     let title: String
@@ -77,6 +108,8 @@ private struct MiniPill: View {
     let onPlayPause: () -> Void
     let onSecondary: () -> Void
     let clock: PlaybackClock?
+    /// Custom art (meditation's generated scenes) in place of the cover.
+    var artOverride: AnyView? = nil
 
     @Environment(\.dromeAccent) private var accent
 
@@ -154,7 +187,9 @@ private struct MiniPill: View {
 
     @ViewBuilder
     private func art(side: CGFloat) -> some View {
-        if let monogram {
+        if let artOverride {
+            artOverride.frame(width: side, height: side)
+        } else if let monogram {
             StationTile(monogram: monogram, cornerRadius: 6)
                 .frame(width: side, height: side)
         } else {

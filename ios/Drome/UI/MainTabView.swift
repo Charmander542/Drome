@@ -9,6 +9,7 @@ struct MainTabView: View {
     @EnvironmentObject private var podcastPlayer: PodcastPlayer
     @EnvironmentObject private var audiobookPlayer: AudiobookPlayer
     @EnvironmentObject private var radio: RadioPlayer
+    @EnvironmentObject private var meditationPlayer: MeditationPlayer
     @ObservedObject private var accentStore = AccentStore.shared
     @Environment(\.dromeAccent) private var dromeAccent
     @State private var router = AppNavigationRouter()
@@ -16,6 +17,7 @@ struct MainTabView: View {
     @State private var showPodcastNowPlaying = false
     @State private var showAudiobookNowPlaying = false
     @State private var showRadioNowPlaying = false
+    @State private var showMeditationPlayer = false
     @State private var keyboardVisible = false
     /// Measured height of the floating mini player. Falls back to the 76pt
     /// constant until the first layout pass.
@@ -38,7 +40,8 @@ struct MainTabView: View {
             hasMusicCurrent: player.current != nil,
             hasPodcastEpisode: podcastPlayer.currentEpisode != nil,
             hasAudiobook: audiobookPlayer.loaded != nil,
-            hasRadio: radio.current != nil)
+            hasRadio: radio.current != nil,
+            hasMeditation: meditationPlayer.session != nil)
     }
 
     private var switchPromptBinding: Binding<Bool> {
@@ -65,6 +68,7 @@ struct MainTabView: View {
             case .podcast: showPodcastNowPlaying = true
             case .audiobook: showAudiobookNowPlaying = true
             case .radio: showRadioNowPlaying = true
+            case .meditation: showMeditationPlayer = true
             case .none: break
             }
         }
@@ -168,6 +172,17 @@ struct MainTabView: View {
                 .transition(.asymmetric(
                     insertion: .move(edge: .bottom),
                     removal: .identity))
+            }
+        }
+        .fullScreenCover(isPresented: $showMeditationPlayer) {
+            MeditationPlayerView { showMeditationPlayer = false }
+        }
+        .onChange(of: meditationPlayer.session?.id) { old, new in
+            // Starting a session opens its player, like tapping play in Headspace.
+            if new == nil {
+                showMeditationPlayer = false
+            } else if new != old {
+                showMeditationPlayer = true
             }
         }
         .sheet(isPresented: $showRadioNowPlaying) {
@@ -372,6 +387,10 @@ struct MainTabView: View {
             AudiobookMiniPlayerBar { openActiveNowPlaying() }
                 .animation(.spring(response: 0.35, dampingFraction: 0.85),
                            value: audiobookPlayer.loaded?.book.id)
+        case .meditation:
+            MeditationMiniPlayerBar { openActiveNowPlaying() }
+                .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                           value: meditationPlayer.session?.id)
         case .radio:
             RadioMiniPlayerBar { openActiveNowPlaying() }
                 .animation(.spring(response: 0.35, dampingFraction: 0.85),
@@ -537,15 +556,18 @@ enum MiniPlayerKind: Equatable {
     case podcast
     case audiobook
     case radio
+    case meditation
 
     static func resolve(
         hasMusicCurrent: Bool,
         hasPodcastEpisode: Bool,
         hasAudiobook: Bool = false,
-        hasRadio: Bool = false
+        hasRadio: Bool = false,
+        hasMeditation: Bool = false
     ) -> MiniPlayerKind {
         // Spoken / live sessions replace music chrome while loaded. Starting
         // any of them unloads the others, so at most one is set at a time.
+        if hasMeditation { return .meditation }
         if hasRadio { return .radio }
         if hasAudiobook { return .audiobook }
         if hasPodcastEpisode { return .podcast }

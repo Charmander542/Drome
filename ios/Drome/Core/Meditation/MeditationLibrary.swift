@@ -1,0 +1,229 @@
+import Foundation
+
+/// Finds meditations on the Navidrome server, the same two ways as books:
+/// 1. **A separate library** named like "Meditation", "Mindfulness",
+///    "Sleep" or "Relaxation" (recommended — it stays out of your music).
+/// 2. **A genre** such as "Meditation" or "Sleep" in the music library.
+///
+/// Each album is a pack; its tracks become sessions (see `MeditationPairing`).
+@MainActor
+final class MeditationLibrary: ObservableObject {
+    enum Source: Equatable {
+        case unknown
+        case library(name: String)
+        case genre(name: String)
+        case none
+    }
+
+    @Published private(set) var packs: [MeditationPack] = []
+    /// Sessions per pack ID, filled in the background after the pack list.
+    @Published private(set) var sessionsByPack: [String: [MeditationSession]] = [:]
+    @Published private(set) var source: Source = .unknown
+    @Published private(set) var isRefreshing = false
+    @Published private(set) var lastError: String?
+    /// Bumped when progress or stats change so views redraw.
+    @Published private(set) var revision = 0
+
+    let store: MeditationStore
+    private let client: SubsonicClient
+    private let scopeKey: String
+    private var lastRefresh: Date?
+    private var sessionsTask: Task<Void, Never>?
+
+    static let genreWords = ["meditat", "mindful", "sleep", "relax", "breath", "yoga nidra", "hypno", "guided"]
+
+    init(client: SubsonicClient, serverKey: String) {
+        self.client = client
+        store = MeditationStore(serverKey: serverKey)
+        scopeKey = AudiobookLibrary.scopeDefaultsKey(serverKey: serverKey)
+        packs = store.cachedPacks
+        sessionsByPack = store.cachedSessions
+    }
+
+    // MARK: Listing
+
+    func refreshIfNeeded() {
+        if let lastRefresh, Date().timeIntervalSince(lastRefresh) < 300, source != .unknown { return }
+        Task { await refresh() }
+    }
+
+    func refresh() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            let found = try await discoverPacks()
+            packs = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            store.cachePacks(packs)
+            let ids = Set(packs.map(\.id))
+            sessionsByPack = sessionsByPack.filter { ids.contains($0.key) }
+            lastError = nil
+            lastRefresh = Date()
+            loadAllSessions()
+        } catch {
+            lastError = error.localizedDescription
+            DromeDiagnostics.log("meditation refresh failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func discoverPacks() async throws -> [MeditationPack] {
+        let folders = (try? await client.musicFolders()) ?? []
+        applyMusicScope(folders: folders)
+        if let folder = folders.first(where: \.looksLikeMeditation) {
+            source = .library(name: folder.name)
+            var all: [Album] = []
+            var offset = 0
+            while offset < 5000 {
+                let page = try await client.albums(inFolder: folder.id, size: 200, offset: offset)
+                all += page
+                if page.count < 200 { break }
+                offset += 200
+            }
+            return all.map(MeditationPack.init(album:))
+        }
+
+        let genres = (try? await client.genres()) ?? []
+        let matching = genres.map(\.value).filter { name in
+            let lower = name.lowercased()
+            return Self.genreWords.contains { lower.contains($0) }
+        }
+        guard !matching.isEmpty else {
+            source = .none
+            return []
+        }
+        source = .genre(name: matching[0])
+        var seen = Set<String>()
+        var all: [MeditationPack] = []
+        for genre in matching {
+            let albums = try await client.albumList(type: .byGenre, size: 500, genre: genre)
+            for album in albums where seen.insert(album.id).inserted {
+                all.append(MeditationPack(album: album))
+            }
+        }
+        return all
+    }
+
+    /// Same rule as AudiobookLibrary: keep music calls out of the other libraries.
+    private func applyMusicScope(folders: [MusicFolder]) {
+        guard !folders.isEmpty else { return }
+        let scope = MusicFolder.musicScope(in: folders)
+        if client.musicScopeFolderID != scope {
+            client.musicScopeFolderID = scope
+            DromeDiagnostics.log("music scope → \(scope ?? "all libraries")")
+        }
+        UserDefaults.standard.set(scope ?? "", forKey: scopeKey)
+    }
+
+    // MARK: Sessions
+
+    func sessions(for pack: MeditationPack) async throws -> [MeditationSession] {
+        if let cached = sessionsByPack[pack.id], !cached.isEmpty { return cached }
+        return try await loadSessions(for: pack)
+    }
+
+    @discardableResult
+    func loadSessions(for pack: MeditationPack) async throws -> [MeditationSession] {
+        let album = try await client.album(id: pack.id)
+        let sessions = MeditationSession.sessions(for: pack, songs: album.song ?? [])
+        sessionsByPack[pack.id] = sessions
+        store.cacheSessions(sessionsByPack)
+        return sessions
+    }
+
+    /// Fill every pack's sessions so search and the rails can see them.
+    private func loadAllSessions() {
+        sessionsTask?.cancel()
+        let missing = packs.filter { sessionsByPack[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        sessionsTask = Task { [weak self] in
+            for chunk in stride(from: 0, to: missing.count, by: 4).map({ Array(missing[$0..<min($0 + 4, missing.count)]) }) {
+                guard !Task.isCancelled else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    for pack in chunk {
+                        group.addTask { @MainActor [weak self] in
+                            _ = try? await self?.loadSessions(for: pack)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var allSessions: [MeditationSession] {
+        packs.flatMap { sessionsByPack[$0.id] ?? [] }
+    }
+
+    func pack(id: String) -> MeditationPack? {
+        packs.first { $0.id == id }
+    }
+
+    // MARK: Search
+
+    struct SearchResults {
+        var packs: [MeditationPack]
+        var sessions: [MeditationSession]
+        var isEmpty: Bool { packs.isEmpty && sessions.isEmpty }
+    }
+
+    /// Every word must appear in the title, pack, teacher or genre.
+    func search(_ query: String) -> SearchResults {
+        let words = query.lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map { String($0).folding(options: .diacriticInsensitive, locale: nil) }
+        guard !words.isEmpty else { return SearchResults(packs: [], sessions: []) }
+        func matches(_ fields: [String?]) -> Bool {
+            let haystack = fields.compactMap { $0 }.joined(separator: " ")
+                .lowercased().folding(options: .diacriticInsensitive, locale: nil)
+            return words.allSatisfy { haystack.contains($0) }
+        }
+        // A bare "sleep" also finds sleep packs that don't say it in the title.
+        let sleepOnly = words == ["sleep"]
+        let packHits = packs.filter {
+            matches([$0.title, $0.teacher, $0.genre]) || (sleepOnly && $0.isSleep)
+        }
+        let packIDs = Set(packHits.map(\.id))
+        let sessionHits = allSessions.filter { session in
+            if matches([session.title]) { return true }
+            // A pack that matched already shows; don't list all its sessions.
+            if packIDs.contains(session.packID) { return false }
+            return matches([session.title, session.packTitle, session.teacher, session.genre])
+                || (sleepOnly && session.isSleep)
+        }
+        return SearchResults(packs: packHits, sessions: Array(sessionHits.prefix(80)))
+    }
+
+    // MARK: Progress & stats
+
+    func progress(for session: MeditationSession) -> MeditationProgress? {
+        _ = revision
+        return store.progress(for: session.id)
+    }
+
+    func isFinished(_ session: MeditationSession) -> Bool {
+        progress(for: session)?.finished == true
+    }
+
+    /// Started but not finished, most recent first.
+    var continueSessions: [MeditationSession] {
+        _ = revision
+        let byID = Dictionary(allSessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return store.progress
+            .filter { !$0.value.finished && $0.value.position > 30 }
+            .sorted { $0.value.updatedAt > $1.value.updatedAt }
+            .compactMap { byID[$0.key] }
+    }
+
+    var stats: MeditationStats {
+        _ = revision
+        return store.stats
+    }
+
+    func noteChanged() {
+        revision &+= 1
+    }
+
+    func resetProgress(_ session: MeditationSession) {
+        store.clearProgress(for: session.id)
+        revision &+= 1
+    }
+}

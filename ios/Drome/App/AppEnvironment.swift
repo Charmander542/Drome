@@ -38,8 +38,10 @@ final class AppEnvironment: ObservableObject {
                 let book = session.audiobookPlayer.isPlaying
                 let radio = session.radio.isPlaying
                 let podcast = self.podcastPlayer.isPlaying
+                let meditation = session.meditationPlayer.isPlaying
                 self.sleepTimer.resumeAfterSleep = { [weak self, weak session] in
-                    if book { session?.audiobookPlayer.resume() }
+                    if meditation { session?.meditationPlayer.resume() }
+                    else if book { session?.audiobookPlayer.resume() }
                     else if podcast { self?.podcastPlayer.resume() }
                     else if radio { session?.radio.resume() }
                     else if music { session?.player.resume() }
@@ -47,12 +49,14 @@ final class AppEnvironment: ObservableObject {
                 session.player.pause()
                 session.audiobookPlayer.pause()
                 session.radio.pause()
+                session.meditationPlayer.pause()
             },
             pausePodcast: { [weak self] in self?.podcastPlayer.pause() })
         // Spoken audio fades out at the end of a countdown.
         sleepTimer.setFadeGain = { [weak self] gain in
             self?.session?.audiobookPlayer.setSleepFadeGain(gain)
             self?.session?.radio.setSleepFadeGain(gain)
+            self?.session?.meditationPlayer.setSleepFadeGain(gain)
             self?.podcastPlayer.setSleepFadeGain(gain)
         }
         #if os(iOS)
@@ -81,6 +85,7 @@ final class AppEnvironment: ObservableObject {
             self?.session?.player.pause()
             self?.session?.audiobookPlayer.stop()
             self?.session?.radio.stop()
+            self?.session?.meditationPlayer.stop()
         }
         podcastPlayer.onEpisodeEnded = { [weak self] in
             _ = self?.sleepTimer.consumeNaturalTrackEnd()
@@ -178,6 +183,7 @@ final class AppEnvironment: ObservableObject {
                 // when idle, but skip the log spam on every music resume/skip.
                 self?.session?.audiobookPlayer.stop()
                 self?.session?.radio.stop()
+                self?.session?.meditationPlayer.stop()
                 guard let podcast = self?.podcastPlayer,
                       podcast.currentEpisode != nil || podcast.isPlaying else { return }
                 DromeDiagnostics.logPlayer("music will start → stop podcast")
@@ -189,6 +195,7 @@ final class AppEnvironment: ObservableObject {
                 self?.podcastPlayer.stop()
                 self?.session?.audiobookPlayer.stop()
                 self?.session?.radio.stop()
+                self?.session?.meditationPlayer.stop()
                 previous?(song)
             }
             // Books and radio pause music and unload the other spoken engines.
@@ -197,6 +204,7 @@ final class AppEnvironment: ObservableObject {
                 self?.sleepTimer.armBedtimeIfNeeded()
                 session?.player.pause()
                 session?.radio.stop()
+                session?.meditationPlayer.stop()
                 if let podcast = self?.podcastPlayer, podcast.currentEpisode != nil {
                     podcast.stop()
                 }
@@ -208,6 +216,17 @@ final class AppEnvironment: ObservableObject {
                 DromeDiagnostics.logPlayer("radio will start → pause music")
                 session?.player.pause()
                 session?.audiobookPlayer.stop()
+                session?.meditationPlayer.stop()
+                if let podcast = self?.podcastPlayer, podcast.currentEpisode != nil {
+                    podcast.stop()
+                }
+            }
+            // Meditation pauses music and unloads the other spoken engines.
+            session.meditationPlayer.onWillStartPlayback = { [weak self, weak session] in
+                DromeDiagnostics.logPlayer("meditation will start → pause music")
+                session?.player.pause()
+                session?.audiobookPlayer.stop()
+                session?.radio.stop()
                 if let podcast = self?.podcastPlayer, podcast.currentEpisode != nil {
                     podcast.stop()
                 }
@@ -496,6 +515,9 @@ final class AppSession: ObservableObject, Identifiable {
     let audiobookPlayer: AudiobookPlayer
     /// Navidrome internet radio stations.
     let radio: RadioPlayer
+    /// Meditations from a Navidrome "Meditation" library (or genre).
+    let meditations: MeditationLibrary
+    let meditationPlayer: MeditationPlayer
     /// Karaoke mode (instrumentals from the companion). In memory only.
     private(set) lazy var singAlong = SingAlongController(session: self)
     /// Cached Connect HTTP client; recreating URLSession on every access leaks sessions.
@@ -655,6 +677,11 @@ final class AppSession: ObservableObject, Identifiable {
             client: client,
             localFileURL: { [downloads] songID in downloads.localURL(songId: songID) })
         radio = RadioPlayer(client: client, serverKey: account.serverKey)
+        meditations = MeditationLibrary(client: client, serverKey: account.serverKey)
+        meditationPlayer = MeditationPlayer(
+            library: meditations,
+            client: client,
+            localFileURL: { [downloads] songID in downloads.localURL(songId: songID) })
         if let wishlistURL = account.wishlistURL {
             let built = Self.makeConnectClient(account: account, client: client, baseURL: wishlistURL)
             cachedConnectClient = built
@@ -936,6 +963,7 @@ final class AppSession: ObservableObject, Identifiable {
         connect?.stop()
         audiobookPlayer.shutdown()
         radio.shutdown()
+        meditationPlayer.shutdown()
         player.shutdown()
         lyricsIndexer.stop()
         downloads.invalidate()

@@ -34,6 +34,25 @@ struct MusicFolder: Decodable, Hashable, Identifiable {
             || lower.hasSuffix(" books")
             || lower.contains("spoken")
     }
+
+    /// True for a library of meditations / sleep sessions.
+    var looksLikeMeditation: Bool {
+        let lower = name.lowercased()
+        return lower.contains("meditat")
+            || lower.contains("mindful")
+            || lower.contains("sleep")
+            || lower.contains("relax")
+            || lower.contains("breath")
+    }
+
+    /// The one library music calls should stay in, when the server also has
+    /// book or meditation libraries. Nil when there's nothing to keep out,
+    /// or more than one music library to choose from.
+    static func musicScope(in folders: [MusicFolder]) -> String? {
+        let others = folders.filter { !$0.looksLikeAudiobooks && !$0.looksLikeMeditation }
+        guard others.count < folders.count, others.count == 1 else { return nil }
+        return others[0].id
+    }
 }
 
 struct MusicFoldersPayload: Decodable {

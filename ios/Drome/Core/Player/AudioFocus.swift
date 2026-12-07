@@ -14,6 +14,7 @@ enum AudioFocusOwner: Equatable {
     case podcast
     case audiobook
     case radio
+    case meditation
 }
 
 @MainActor
@@ -75,7 +76,7 @@ final class AudioFocus {
     /// Whether `source` may handle Play / toggle while focus is vacant or owned.
     func allowsRemotePlayback(for source: AudioFocusOwner) -> Bool {
         switch owner {
-        case .music, .podcast, .audiobook, .radio: return source == owner
+        case .music, .podcast, .audiobook, .radio, .meditation: return source == owner
         case .none:
             if lastOwner == .none { return true }
             return lastOwner == source
@@ -135,6 +136,19 @@ final class AudioFocus {
             center.changePlaybackRateCommand.isEnabled = true
             center.changePlaybackRateCommand.supportedPlaybackRates =
                 AudiobookPlayer.speedPresets.map { NSNumber(value: $0) }
+        case .meditation:
+            // Play / pause, ±15 s and scrubbing — no speed control.
+            center.playCommand.isEnabled = true
+            center.pauseCommand.isEnabled = true
+            center.togglePlayPauseCommand.isEnabled = true
+            center.nextTrackCommand.isEnabled = true
+            center.previousTrackCommand.isEnabled = true
+            center.changePlaybackPositionCommand.isEnabled = true
+            center.skipForwardCommand.isEnabled = true
+            center.skipBackwardCommand.isEnabled = true
+            center.skipForwardCommand.preferredIntervals = [NSNumber(value: MeditationPlayer.skipSeconds)]
+            center.skipBackwardCommand.preferredIntervals = [NSNumber(value: MeditationPlayer.skipSeconds)]
+            center.changePlaybackRateCommand.isEnabled = false
         case .radio:
             // Live: play / pause only — nothing to seek or skip.
             center.playCommand.isEnabled = true
@@ -169,6 +183,7 @@ final class AudioFocus {
         case .podcast: return "podcast"
         case .audiobook: return "audiobook"
         case .radio: return "radio"
+        case .meditation: return "meditation"
         }
     }
 }

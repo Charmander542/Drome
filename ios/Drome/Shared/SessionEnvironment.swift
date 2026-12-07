@@ -26,5 +26,7 @@ extension View {
             .environmentObject(session.audiobooks)
             .environmentObject(session.audiobookPlayer)
             .environmentObject(session.radio)
+            .environmentObject(session.meditations)
+            .environmentObject(session.meditationPlayer)
     }
 }
