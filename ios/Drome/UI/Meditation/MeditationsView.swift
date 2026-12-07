@@ -357,6 +357,9 @@ struct SessionRow: View {
     var showPack = false
     @EnvironmentObject private var library: MeditationLibrary
     @EnvironmentObject private var player: MeditationPlayer
+    @EnvironmentObject private var downloads: DownloadManager
+
+    private var downloaded: Bool { session.songs.allSatisfy { downloads.isDownloaded($0.id) } }
 
     var body: some View {
         let palette = MeditationPalette.forSession(session)
@@ -385,6 +388,10 @@ struct SessionRow: View {
                         .foregroundStyle(current ? palette.backdrop : .primary)
                         .lineLimit(2)
                     HStack(spacing: 6) {
+                        if downloaded {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .accessibilityLabel("Downloaded")
+                        }
                         Text(showPack ? "\(session.packTitle) · \(session.lengthText)" : session.lengthText)
                         if session.isLayered {
                             Label("Voice + music", systemImage: "slider.horizontal.3")
@@ -402,6 +409,19 @@ struct SessionRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if downloaded {
+                Button(role: .destructive) {
+                    for song in session.songs { downloads.remove(songId: song.id) }
+                } label: {
+                    Label("Remove Download", systemImage: "trash")
+                }
+            } else {
+                Button {
+                    downloads.download(session.songs, albumId: session.packID, albumName: session.packTitle)
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                }
+            }
             if library.progress(for: session) != nil {
                 Button {
                     library.resetProgress(session)

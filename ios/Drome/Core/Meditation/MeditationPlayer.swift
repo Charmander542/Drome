@@ -7,26 +7,27 @@ import UIKit
 import CallKit
 #endif
 
-/// Plays meditation sessions.
+/// Plays meditation sessions, streamed from Navidrome (or from the phone
+/// when you've downloaded them).
 ///
-/// Sessions are downloaded first (they're short, and it makes them work
-/// offline afterwards), then played through an `AVAudioEngine`. A layered
-/// session's voice and background files run on two player nodes started at
-/// the same host time, so they stay sample-locked however long they run.
+/// A layered session runs its voice and background on two `AVPlayer`s that
+/// are prerolled and started with `setRate(_:time:atHostTime:)` on the same
+/// host-clock instant. Both render against the same audio clock, so they
+/// stay together; if either runs dry or they drift more than ~50 ms, both
+/// pause and restart in lockstep.
 ///
 /// The voice level is continuous. Slider moves set a target; a 120 Hz ramp
-/// glides the node volume toward it with a ~45 ms time constant, so even a
-/// fast flick never steps or clicks, and a slow drag lands exactly where you
-/// leave it.
+/// glides the voice player's volume toward it with a ~45 ms time constant,
+/// so a fast flick never steps or clicks and a slow drag lands exactly
+/// where you leave it.
 @MainActor
 final class MeditationPlayer: ObservableObject {
     // MARK: Published state
 
     @Published private(set) var session: MeditationSession?
     @Published private(set) var isPlaying = false
+    /// Loading or rebuffering the stream.
     @Published private(set) var isPreparing = false
-    /// 0…1 while the session's files download.
-    @Published private(set) var prepareProgress: Double = 0
     @Published var errorMessage: String?
     /// Slider position for layered sessions: 0 = background only, 1 = full voice.
     @Published private(set) var voiceLevel: Double = 1
@@ -48,20 +49,20 @@ final class MeditationPlayer: ObservableObject {
     private let library: MeditationLibrary
     private let client: SubsonicClient
     private let localFileURL: (String) -> URL?
-    private let downloadSession: URLSession
 
-    private let engine = AVAudioEngine()
-    private let voiceNode = AVAudioPlayerNode()
-    private let backgroundNode = AVAudioPlayerNode()
-    private var voiceFile: AVAudioFile?
-    private var backgroundFile: AVAudioFile?
+    private let voicePlayer = AVPlayer()
+    private let backgroundPlayer = AVPlayer()
+    private var hasBackground = false
+    private var voiceLength: TimeInterval = 0
+    private var backgroundLength: TimeInterval = 0
+    private var endedPlayers = Set<ObjectIdentifier>()
 
     private var loadGeneration = 0
-    private var scheduleGeneration = 0
-    private var scheduledFrom: TimeInterval = 0
-    private var activeNodes: [AVAudioPlayerNode] = []
-    private var finishedNodes = 0
+    private var startGeneration = 0
     private var wantsToPlay = false
+    private var rebuffering = false
+    private var itemObservers: [NSKeyValueObservation] = []
+    private var itemTokens: [NSObjectProtocol] = []
 
     private var tickTimer: Timer?
     private var lastTickPosition: TimeInterval?
@@ -90,27 +91,28 @@ final class MeditationPlayer: ObservableObject {
         self.library = library
         self.client = client
         self.localFileURL = localFileURL
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 3600
-        config.urlCache = nil
-        // Same self-signed trust as the Subsonic client.
-        downloadSession = URLSession(configuration: config, delegate: client.session.delegate, delegateQueue: nil)
-        engine.attach(voiceNode)
-        engine.attach(backgroundNode)
+        for player in [voicePlayer, backgroundPlayer] {
+            // Required for host-time starts; stalls are handled by hand.
+            player.automaticallyWaitsToMinimizeStalling = false
+            player.actionAtItemEnd = .pause
+        }
         setupObservers()
+    }
+
+    private var players: [AVPlayer] {
+        hasBackground ? [voicePlayer, backgroundPlayer] : [voicePlayer]
+    }
+
+    /// The layer whose clock is the session's clock: the longer one.
+    private var leadPlayer: AVPlayer {
+        hasBackground && backgroundLength > voiceLength ? backgroundPlayer : voicePlayer
     }
 
     // MARK: - Public transport
 
     /// Load a session and start it from its resume point (or `position`).
     func play(_ next: MeditationSession, from requested: TimeInterval? = nil) {
-        // Same session still downloading: just make sure it starts when ready.
-        if let session, session.id == next.id, isPreparing {
-            wantsToPlay = true
-            return
-        }
-        if let session, session.id == next.id, voiceFile != nil {
+        if let session, session.id == next.id, voicePlayer.currentItem != nil {
             if didFinish && requested == nil {
                 seek(to: 0)
             } else if let requested {
@@ -126,7 +128,6 @@ final class MeditationPlayer: ObservableObject {
         session = next
         didFinish = false
         isPreparing = true
-        prepareProgress = 0
         errorMessage = nil
         duration = next.duration
         position = 0
@@ -134,6 +135,7 @@ final class MeditationPlayer: ObservableObject {
         voiceLevel = next.isLayered ? library.store.voiceLevel(for: next.id) : 1
         currentVoiceGain = Self.gain(forLevel: voiceLevel)
         targetVoiceGain = currentVoiceGain
+        applyGains()
         wantsToPlay = true
         AudioFocus.shared.claim(.meditation)
         onWillStartPlayback?()
@@ -144,22 +146,15 @@ final class MeditationPlayer: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let files = try await self.fetchFiles(for: next) { fraction in
-                    Task { @MainActor [weak self] in
-                        guard let self, gen == self.loadGeneration else { return }
-                        self.prepareProgress = fraction
-                    }
-                }
+                try await self.load(next, generation: gen)
                 guard gen == self.loadGeneration else { return }
-                try self.open(voice: files.voice, background: files.background)
-                self.isPreparing = false
-                self.prepareProgress = 1
                 let start = requested ?? self.resumePoint(for: next)
                 self.position = start
                 self.clock.set(elapsed: start, duration: self.duration, playing: false)
                 if self.wantsToPlay {
-                    self.startPlayback(at: start)
+                    await self.startSynced(at: start)
                 } else {
+                    self.isPreparing = false
                     self.updateNowPlaying()
                 }
             } catch {
@@ -177,35 +172,32 @@ final class MeditationPlayer: ObservableObject {
     }
 
     func resume() {
-        guard session != nil else { return }
+        guard let session else { return }
         AudioFocus.shared.claim(.meditation)
         onWillStartPlayback?()
         wantsToPlay = true
         resumeAfterInterruption = false
-        guard voiceFile != nil else {
-            // Still downloading: playback starts when the files are ready.
-            // A failed load tries again.
-            if !isPreparing, let session { play(session) }
+        guard voicePlayer.currentItem != nil else {
+            // A failed load tries again; a load in flight starts on its own.
+            if !isPreparing { play(session) }
             return
         }
         if didFinish || position >= duration - 0.5 {
             position = 0
             didFinish = false
         }
-        startPlayback(at: position)
+        Task { await startSynced(at: position) }
     }
 
     func pause() {
         wantsToPlay = false
         resumeAfterInterruption = false
-        guard isPlaying else {
-            updateNowPlaying()
-            return
-        }
-        position = currentPosition()
-        haltNodes()
-        engine.pause()
+        rebuffering = false
+        startGeneration += 1
+        if isPlaying { position = currentPosition() }
+        players.forEach { $0.pause() }
         isPlaying = false
+        isPreparing = false
         clock.set(elapsed: position, duration: duration, playing: false)
         stopTick()
         saveProgress()
@@ -243,8 +235,8 @@ final class MeditationPlayer: ObservableObject {
         didFinish = false
         position = target
         lastTickPosition = nil
-        if isPlaying {
-            startPlayback(at: target)
+        if isPlaying || (wantsToPlay && voicePlayer.currentItem != nil) {
+            Task { await startSynced(at: target) }
         } else {
             clock.set(elapsed: target, duration: duration, playing: false)
             updateNowPlaying()
@@ -255,13 +247,10 @@ final class MeditationPlayer: ObservableObject {
     func skipForward() { seek(to: currentPosition() + Self.skipSeconds) }
     func skipBackward() { seek(to: currentPosition() - Self.skipSeconds) }
 
-    /// Live playhead for UIs that poll (the clock covers smooth display).
-    var livePosition: TimeInterval { currentPosition() }
-
     /// Sleep-timer fade (1 = normal volume).
     func setSleepFadeGain(_ gain: Float) {
         sleepGain = max(0, min(1, gain))
-        engine.mainMixerNode.outputVolume = sleepGain
+        applyGains()
     }
 
     // MARK: - Voice level
@@ -316,228 +305,206 @@ final class MeditationPlayer: ObservableObject {
 
     private func applyGains() {
         let layered = session?.isLayered == true
-        voiceNode.volume = layered ? currentVoiceGain : 1
-        backgroundNode.volume = 1
-        engine.mainMixerNode.outputVolume = sleepGain
+        voicePlayer.volume = (layered ? currentVoiceGain : 1) * sleepGain
+        backgroundPlayer.volume = sleepGain
     }
 
-    // MARK: - Files
+    // MARK: - Loading
 
-    private struct Files {
-        var voice: URL
-        var background: URL?
+    /// Phone copy when downloaded, otherwise the Navidrome stream.
+    private func address(for song: Song) -> URL? {
+        if let local = localFileURL(song.id), FileManager.default.fileExists(atPath: local.path) {
+            return local
+        }
+        return client.streamURL(songId: song.id)
     }
 
-    private func fetchFiles(
-        for session: MeditationSession,
-        progress: @escaping @Sendable (Double) -> Void
-    ) async throws -> Files {
-        guard let voiceSong = session.voice else { throw MeditationError.empty }
-        let songs = [voiceSong] + (session.background.map { [$0] } ?? [])
-        let totalBytes = songs.reduce(Int64(0)) { $0 + max(1, $1.size ?? 1) }
-        var doneBytes: Int64 = 0
-        var urls: [URL] = []
-        for song in songs {
-            let weight = Double(max(1, song.size ?? 1)) / Double(totalBytes)
-            let base = Double(doneBytes) / Double(totalBytes)
-            let url = try await localFile(for: song) { fraction in
-                progress(min(1, base + fraction * weight))
-            }
-            doneBytes += max(1, song.size ?? 1)
-            urls.append(url)
+    private func load(_ session: MeditationSession, generation gen: Int) async throws {
+        guard let voiceSong = session.voice, let voiceURL = address(for: voiceSong) else {
+            throw MeditationError.empty
         }
-        return Files(voice: urls[0], background: urls.count > 1 ? urls[1] : nil)
-    }
-
-    /// Formats AVAudioFile reads directly; anything else is fetched as MP3.
-    private static let readableSuffixes: Set<String> = ["mp3", "m4a", "m4b", "aac", "mp4", "wav", "aif", "aiff", "caf", "flac", "alac"]
-
-    private static var cacheDirectory: URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Meditations", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    private func localFile(for song: Song, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        if let downloaded = localFileURL(song.id), FileManager.default.fileExists(atPath: downloaded.path),
-           Self.readableSuffixes.contains(downloaded.pathExtension.lowercased()) {
-            progress(1)
-            return downloaded
+        let backgroundURL = session.background.flatMap(address(for:))
+        let voiceItem = AVPlayerItem(url: voiceURL)
+        let backgroundItem = backgroundURL.map { AVPlayerItem(url: $0) }
+        for item in [voiceItem, backgroundItem].compactMap({ $0 }) {
+            item.preferredForwardBufferDuration = 30
         }
-        let suffix = (song.suffix ?? "").lowercased()
-        let readable = Self.readableSuffixes.contains(suffix)
-        let ext = readable ? suffix : "mp3"
-        let safeID = song.id.replacingOccurrences(of: "/", with: "_")
-        let dest = Self.cacheDirectory.appendingPathComponent("\(safeID).\(ext)")
-        if FileManager.default.fileExists(atPath: dest.path) {
-            // Touch it so a future trim keeps recently used sessions.
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.path)
-            progress(1)
-            return dest
-        }
-        let remote = readable
-            ? client.streamURL(songId: song.id, format: "raw", maxBitRate: nil)
-            : client.streamURL(songId: song.id, format: "mp3", maxBitRate: 256)
-        guard let remote else { throw MeditationError.noAddress }
-        try await MeditationDownload.fetch(remote, to: dest, session: downloadSession, progress: progress)
-        Self.trimCache(keeping: dest)
-        return dest
-    }
+        hasBackground = backgroundItem != nil
+        voicePlayer.replaceCurrentItem(with: voiceItem)
+        backgroundPlayer.replaceCurrentItem(with: backgroundItem)
+        observe(voiceItem, player: voicePlayer)
+        if let backgroundItem { observe(backgroundItem, player: backgroundPlayer) }
 
-    /// Keep the session cache under ~1.5 GB, oldest first.
-    private static func trimCache(keeping keep: URL) {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else { return }
-        var entries = files.compactMap { url -> (URL, Int, Date)? in
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            return (url, values?.fileSize ?? 0, values?.contentModificationDate ?? .distantPast)
-        }
-        var total = entries.reduce(0) { $0 + $1.1 }
-        let limit = 1_500 * 1024 * 1024
-        entries.sort { $0.2 < $1.2 }
-        for entry in entries where total > limit && entry.0 != keep {
-            try? fm.removeItem(at: entry.0)
-            total -= entry.1
-        }
-    }
-
-    // MARK: - Engine
-
-    private func open(voice: URL, background: URL?) throws {
-        let voiceFile = try AVAudioFile(forReading: voice)
-        let backgroundFile = try background.map { try AVAudioFile(forReading: $0) }
-        engine.stop()
-        engine.disconnectNodeOutput(voiceNode)
-        engine.disconnectNodeOutput(backgroundNode)
-        engine.connect(voiceNode, to: engine.mainMixerNode, format: voiceFile.processingFormat)
-        if let backgroundFile {
-            engine.connect(backgroundNode, to: engine.mainMixerNode, format: backgroundFile.processingFormat)
-        }
-        self.voiceFile = voiceFile
-        self.backgroundFile = backgroundFile
-        let lengths = [voiceFile, backgroundFile].compactMap { $0 }.map(Self.seconds(of:))
-        let fileDuration = lengths.max() ?? 0
-        if fileDuration > 0 { duration = fileDuration }
+        try await Self.waitUntilReady(voiceItem)
+        if let backgroundItem { try await Self.waitUntilReady(backgroundItem) }
+        guard gen == loadGeneration else { return }
+        voiceLength = Self.seconds(voiceItem.duration) ?? TimeInterval(voiceSong.duration ?? 0)
+        backgroundLength = backgroundItem.flatMap { Self.seconds($0.duration) }
+            ?? TimeInterval(session.background?.duration ?? 0)
+        let longest = max(voiceLength, backgroundLength)
+        if longest > 0 { duration = longest }
         clock.reset(duration: duration)
-        applyGains()
-        engine.prepare()
     }
 
-    private nonisolated static func seconds(of file: AVAudioFile) -> TimeInterval {
-        let rate = file.processingFormat.sampleRate
-        return rate > 0 ? Double(file.length) / rate : 0
+    private nonisolated static func seconds(_ time: CMTime) -> TimeInterval? {
+        let value = CMTimeGetSeconds(time)
+        return value.isFinite && value > 0 ? value : nil
     }
 
-    private var pairs: [(AVAudioPlayerNode, AVAudioFile)] {
-        var list: [(AVAudioPlayerNode, AVAudioFile)] = []
-        if let voiceFile { list.append((voiceNode, voiceFile)) }
-        if let backgroundFile { list.append((backgroundNode, backgroundFile)) }
-        return list
+    private static func waitUntilReady(_ item: AVPlayerItem) async throws {
+        for _ in 0..<600 {
+            switch item.status {
+            case .readyToPlay: return
+            case .failed: throw item.error ?? MeditationError.notAudio
+            default: try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        throw MeditationError.timedOut
     }
 
-    private func startPlayback(at time: TimeInterval) {
-        guard voiceFile != nil else { return }
+    private func observe(_ item: AVPlayerItem, player: AVPlayer) {
+        let id = ObjectIdentifier(player)
+        itemTokens.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.layerEnded(id) }
+        })
+        itemTokens.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.layerStalled() }
+        })
+        itemObservers.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let message = item.error?.localizedDescription ?? "Playback failed."
+            Task { @MainActor [weak self] in
+                guard let self, self.voicePlayer.currentItem === item || self.backgroundPlayer.currentItem === item else { return }
+                self.errorMessage = "Couldn't play this session: \(message)"
+                self.pause()
+            }
+        })
+    }
+
+    // MARK: - Synced start
+
+    /// Seek every layer to `time`, preroll, then start them all on one
+    /// host-clock instant.
+    private func startSynced(at time: TimeInterval) async {
+        guard voicePlayer.currentItem != nil else { return }
+        startGeneration += 1
+        let gen = startGeneration
         activateAudioSession()
-        haltNodes()
-        let gen = scheduleGeneration
-        scheduledFrom = time
-        finishedNodes = 0
-        activeNodes = []
-        for (node, file) in pairs {
-            let rate = file.processingFormat.sampleRate
-            let start = AVAudioFramePosition(time * rate)
-            guard start < file.length - 1 else { continue }
-            let frames = AVAudioFrameCount(file.length - start)
-            activeNodes.append(node)
-            node.scheduleSegment(file, startingFrame: start, frameCount: frames, at: nil,
-                                 completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.nodeFinished(generation: gen) }
-            }
-        }
-        guard !activeNodes.isEmpty else {
-            finishSession()
-            return
-        }
-        if !engine.isRunning {
-            do {
-                try engine.start()
-            } catch {
-                errorMessage = "Couldn't start audio: \(error.localizedDescription)"
-                DromeDiagnostics.log("meditation engine start failed: \(error.localizedDescription)")
-                wantsToPlay = false
-                isPlaying = false
-                return
-            }
-        }
-        applyGains()
-        // Start every node on the same future host time: sample-locked layers.
-        let lead = AVAudioTime.hostTime(forSeconds: 0.06)
-        let when = AVAudioTime(hostTime: mach_absolute_time() + lead)
-        for node in activeNodes { node.play(at: when) }
+        players.forEach { $0.pause() }
+        stopTick()
+        isPlaying = false
+        isPreparing = true
+        endedPlayers = []
         position = time
-        lastTickPosition = time
+        clock.set(elapsed: time, duration: duration, playing: false)
+
+        // A seek during the first load: wait for the streams to open.
+        for player in players {
+            guard let item = player.currentItem else { return }
+            do { try await Self.waitUntilReady(item) } catch { return }
+        }
+        guard gen == startGeneration, wantsToPlay else { return }
+
+        let target = CMTime(seconds: time, preferredTimescale: 600)
+        await withTaskGroup(of: Void.self) { group in
+            for player in players {
+                let length = player === voicePlayer ? voiceLength : backgroundLength
+                // A shorter layer that's already over just waits at its end.
+                let layerTarget = length > 0 && time >= length
+                    ? CMTime(seconds: max(0, length - 0.05), preferredTimescale: 600)
+                    : target
+                group.addTask { @MainActor in
+                    _ = await player.seek(to: layerTarget, toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+            }
+        }
+        guard gen == startGeneration, wantsToPlay else { return }
+
+        // Wait for enough buffer on every layer (a downloaded file is instant).
+        for _ in 0..<400 {
+            let ready = players.allSatisfy { $0.currentItem?.isPlaybackLikelyToKeepUp == true }
+            if ready { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard gen == startGeneration, wantsToPlay else { return }
+        }
+        for player in players {
+            _ = await player.preroll(atRate: 1)
+        }
+        guard gen == startGeneration, wantsToPlay else { return }
+
+        applyGains()
+        let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(value: 1, timescale: 10))
+        for player in players {
+            let length = player === voicePlayer ? voiceLength : backgroundLength
+            if length > 0 && time >= length - 0.1 {
+                endedPlayers.insert(ObjectIdentifier(player))
+                continue
+            }
+            player.setRate(1, time: .invalid, atHostTime: host)
+        }
+        rebuffering = false
+        isPreparing = false
         isPlaying = true
         didFinish = false
+        lastTickPosition = time
         clock.set(elapsed: time, duration: duration, playing: true)
         startTick()
         updateNowPlaying()
     }
 
-    /// Stop nodes without their completion handlers counting as an ending.
-    private func haltNodes() {
-        scheduleGeneration += 1
-        voiceNode.stop()
-        backgroundNode.stop()
-        activeNodes = []
-        finishedNodes = 0
+    private func layerStalled() {
+        guard isPlaying, !rebuffering else { return }
+        DromeDiagnostics.logPlayer("meditation stalled → resync")
+        rebuffering = true
+        let at = currentPosition()
+        Task { await startSynced(at: at) }
+    }
+
+    private func layerEnded(_ id: ObjectIdentifier) {
+        guard isPlaying else { return }
+        endedPlayers.insert(id)
+        let all = Set(players.map(ObjectIdentifier.init))
+        if endedPlayers.isSuperset(of: all) || id == ObjectIdentifier(leadPlayer) {
+            finishSession()
+        }
     }
 
     private func teardownPlayback() {
         wantsToPlay = false
-        haltNodes()
-        engine.stop()
-        voiceFile = nil
-        backgroundFile = nil
+        startGeneration += 1
+        players.forEach { $0.pause() }
+        voicePlayer.replaceCurrentItem(with: nil)
+        backgroundPlayer.replaceCurrentItem(with: nil)
+        itemObservers.removeAll()
+        itemTokens.forEach(NotificationCenter.default.removeObserver)
+        itemTokens.removeAll()
+        hasBackground = false
+        voiceLength = 0
+        backgroundLength = 0
+        endedPlayers = []
         isPlaying = false
+        rebuffering = false
         stopTick()
         rampTimer?.invalidate()
         rampTimer = nil
     }
 
     private func currentPosition() -> TimeInterval {
-        guard isPlaying else { return position }
-        // Read the node with the longest remaining file: a shorter layer
-        // that already ran out stops advancing its own clock.
-        let lead = activeNodes.max { remaining($0) < remaining($1) } ?? voiceNode
-        guard let nodeTime = lead.lastRenderTime,
-              let playerTime = lead.playerTime(forNodeTime: nodeTime),
-              playerTime.sampleRate > 0 else { return position }
-        let played = max(0, Double(playerTime.sampleTime) / playerTime.sampleRate)
-        return min(duration, scheduledFrom + played)
-    }
-
-    private func remaining(_ node: AVAudioPlayerNode) -> TimeInterval {
-        let file = node === voiceNode ? voiceFile : backgroundFile
-        return file.map(Self.seconds(of:)) ?? 0
-    }
-
-    private func nodeFinished(generation: Int) {
-        guard generation == scheduleGeneration else { return }
-        finishedNodes += 1
-        if finishedNodes >= activeNodes.count { finishSession() }
+        guard isPlaying, let seconds = Self.seconds(leadPlayer.currentTime()) else { return position }
+        return min(duration, seconds)
     }
 
     private func finishSession() {
-        haltNodes()
-        engine.pause()
+        startGeneration += 1
+        players.forEach { $0.pause() }
         stopTick()
         wantsToPlay = false
         isPlaying = false
         if let session {
-            // Count the tail end the last tick didn't see.
             if let last = lastTickPosition { library.store.addListening(seconds: max(0, duration - last)) }
             library.store.setProgress(
                 MeditationProgress(position: duration, duration: duration, updatedAt: Date(), finished: true),
@@ -586,14 +553,27 @@ final class MeditationPlayer: ObservableObject {
         lastTickPosition = now
         position = now
         clock.set(elapsed: now, duration: duration, playing: true)
+        checkDrift(at: now)
         if Date().timeIntervalSince(lastSave) > 5 {
             saveProgress()
             updateNowPlayingElapsed()
         }
     }
 
+    /// Two layers playing apart by more than ~50 ms: restart them together.
+    private func checkDrift(at now: TimeInterval) {
+        guard hasBackground, !rebuffering,
+              now < min(voiceLength, backgroundLength) - 1,
+              let voice = Self.seconds(voicePlayer.currentTime()),
+              let background = Self.seconds(backgroundPlayer.currentTime()),
+              abs(voice - background) > 0.05 else { return }
+        DromeDiagnostics.logPlayer(String(format: "meditation layers drifted %.0f ms → resync", abs(voice - background) * 1000))
+        rebuffering = true
+        Task { await startSynced(at: now) }
+    }
+
     private func saveProgress() {
-        guard let session, voiceFile != nil, !didFinish else { return }
+        guard let session, voicePlayer.currentItem != nil, !didFinish else { return }
         lastSave = Date()
         let pos = currentPosition()
         guard pos > 1 else { return }
@@ -618,15 +598,8 @@ final class MeditationPlayer: ObservableObject {
     }
 
     private func setupObservers() {
-        let center = NotificationCenter.default
-        // Route switches (AirPods in or out, CarPlay) stop the engine; pick
-        // up where it was.
-        notificationTokens.append(center.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleEngineConfigurationChange() }
-        })
         #if os(iOS)
+        let center = NotificationCenter.default
         notificationTokens.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -642,21 +615,6 @@ final class MeditationPlayer: ObservableObject {
         #endif
     }
 
-    private func handleEngineConfigurationChange() {
-        guard voiceFile != nil else { return }
-        let resumeAt = isPlaying ? (lastTickPosition ?? position) : position
-        let shouldPlay = wantsToPlay && isPlaying
-        isPlaying = false
-        haltNodes()
-        position = resumeAt
-        if shouldPlay {
-            startPlayback(at: resumeAt)
-        } else {
-            engine.prepare()
-            clock.set(elapsed: resumeAt, duration: duration, playing: false)
-        }
-    }
-
     #if os(iOS)
     private func handleInterruption(_ info: [AnyHashable: Any]?) {
         guard let info,
@@ -670,8 +628,9 @@ final class MeditationPlayer: ObservableObject {
             interruptionBeganAt = Date()
             interruptionInvolvedCall = !callObserver.calls.isEmpty
             wantsToPlay = false
+            startGeneration += 1
+            players.forEach { $0.pause() }
             isPlaying = false
-            haltNodes()
             stopTick()
             clock.set(elapsed: position, duration: duration, playing: false)
             saveProgress()
@@ -700,15 +659,22 @@ final class MeditationPlayer: ObservableObject {
     private func handleRouteChange(_ info: [AnyHashable: Any]?) {
         guard let info,
               let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable,
-              let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
-        else { return }
-        let before = previous.outputs.map(\.portType.rawValue)
-        let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
-        // Headphones came out: pause instead of playing out loud.
-        if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: before, currentOutputs: now),
-           wantsToPlay || isPlaying {
-            pause()
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        if reason == .oldDeviceUnavailable,
+           let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription {
+            let before = previous.outputs.map(\.portType.rawValue)
+            let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+            // Headphones came out: pause instead of playing out loud.
+            if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: before, currentOutputs: now),
+               wantsToPlay || isPlaying {
+                pause()
+                return
+            }
+        }
+        // A new output can land the two players a little apart; realign.
+        if isPlaying, hasBackground, reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
+            let at = currentPosition()
+            Task { await startSynced(at: at) }
         }
     }
     #endif
@@ -807,77 +773,14 @@ final class MeditationPlayer: ObservableObject {
 
 enum MeditationError: LocalizedError {
     case empty
-    case noAddress
-    case badResponse(Int)
     case notAudio
+    case timedOut
 
     var errorDescription: String? {
         switch self {
         case .empty: return "This session has no audio files."
-        case .noAddress: return "Couldn't build the download address."
-        case .badResponse(let code): return "The server answered \(code)."
         case .notAudio: return "The server sent something that isn't audio."
-        }
-    }
-}
-
-/// One file download with progress, cancellable from Swift concurrency.
-enum MeditationDownload {
-    private final class Box: @unchecked Sendable {
-        var task: URLSessionDownloadTask?
-        var observation: NSKeyValueObservation?
-    }
-
-    static func fetch(
-        _ url: URL,
-        to destination: URL,
-        session: URLSession,
-        progress: @escaping @Sendable (Double) -> Void
-    ) async throws {
-        let box = Box()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let task = session.downloadTask(with: url) { temp, response, error in
-                    box.observation?.invalidate()
-                    box.observation = nil
-                    if let error {
-                        continuation.resume(throwing: error)
-                        return
-                    }
-                    guard let temp, let http = response as? HTTPURLResponse else {
-                        continuation.resume(throwing: MeditationError.notAudio)
-                        return
-                    }
-                    guard (200..<300).contains(http.statusCode) else {
-                        continuation.resume(throwing: MeditationError.badResponse(http.statusCode))
-                        return
-                    }
-                    // Subsonic reports errors as a 200 with a JSON / XML body.
-                    let type = http.mimeType?.lowercased() ?? ""
-                    if type.contains("json") || type.contains("xml") || type.contains("html") {
-                        continuation.resume(throwing: MeditationError.notAudio)
-                        return
-                    }
-                    do {
-                        let fm = FileManager.default
-                        let partial = destination.appendingPathExtension("part")
-                        try? fm.removeItem(at: partial)
-                        try fm.moveItem(at: temp, to: partial)
-                        try? fm.removeItem(at: destination)
-                        try fm.moveItem(at: partial, to: destination)
-                        continuation.resume()
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-                box.task = task
-                box.observation = task.progress.observe(\.fractionCompleted, options: [.new]) { p, _ in
-                    progress(p.fractionCompleted)
-                }
-                task.resume()
-            }
-        } onCancel: {
-            box.task?.cancel()
+        case .timedOut: return "The server took too long to start the stream."
         }
     }
 }

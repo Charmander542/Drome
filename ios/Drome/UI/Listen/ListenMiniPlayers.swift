@@ -73,7 +73,7 @@ struct MeditationMiniPlayerBar: View {
             MiniPill(
                 title: current.title,
                 subtitle: player.isPreparing
-                    ? "Getting ready… \(Int(player.prepareProgress * 100))%"
+                    ? "Loading…"
                     : (current.title == current.packTitle ? (current.isSleep ? "Sleep" : "Meditation") : current.packTitle),
                 artworkURL: session.client.coverArtURL(id: current.coverArt, size: 200),
                 placeholder: "leaf.fill",

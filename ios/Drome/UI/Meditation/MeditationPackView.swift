@@ -66,6 +66,10 @@ struct MeditationPackView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
+                ListenDownloadButton(
+                    songs: sessions.flatMap(\.songs),
+                    albumID: pack.id,
+                    albumName: pack.title)
             }
         }
         .foregroundStyle(.white)

@@ -7,7 +7,6 @@ struct AudiobookDetailView: View {
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var library: AudiobookLibrary
     @EnvironmentObject private var player: AudiobookPlayer
-    @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.dromeAccent) private var accent
     @State private var loaded: LoadedAudiobook?
     @State private var loadError: String?
@@ -50,10 +49,6 @@ struct AudiobookDetailView: View {
                         player.play(book, from: 0)
                     } label: {
                         Label("Start Over", systemImage: "backward.end.fill")
-                    }
-                    if let loaded {
-                        Divider()
-                        downloadButton(loaded)
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -131,6 +126,14 @@ struct AudiobookDetailView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("drome.audiobook.play")
 
+            if let loaded {
+                ListenDownloadButton(
+                    songs: loaded.parts.map(\.song),
+                    albumID: book.id,
+                    albumName: book.title,
+                    tint: accent)
+            }
+
             if let ebook {
                 Button {
                     openEbook(ebook)
@@ -174,21 +177,6 @@ struct AudiobookDetailView: View {
                 Label("Finished", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(accent)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func downloadButton(_ loaded: LoadedAudiobook) -> some View {
-        let songs = loaded.parts.map(\.song)
-        let done = songs.allSatisfy { downloads.isDownloaded($0.id) }
-        if done {
-            Label("Downloaded", systemImage: "checkmark.circle")
-        } else {
-            Button {
-                downloads.download(songs, albumId: book.id, albumName: book.title)
-            } label: {
-                Label("Download for Offline", systemImage: "arrow.down.circle")
             }
         }
     }

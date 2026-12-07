@@ -67,7 +67,7 @@ struct MeditationPlayerView: View {
                         .padding(.horizontal, 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 } else if player.isPreparing {
-                    PreparingView(progress: player.prepareProgress, layered: session.isLayered)
+                    PreparingView(layered: session.isLayered)
                         .padding(.bottom, 24)
                 } else {
                     MeditationScrubber(player: player, clock: player.clock)
@@ -268,23 +268,15 @@ private struct MeditationScrubber: View {
 }
 
 private struct PreparingView: View {
-    let progress: Double
     let layered: Bool
 
     var body: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Circle().stroke(Color.white.opacity(0.22), lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: max(0.02, progress))
-                    .stroke(Color.white, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.3), value: progress)
-                Text("\(Int(progress * 100))%")
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-            }
-            .frame(width: 72, height: 72)
-            Text(layered ? "Getting the voice and music ready…" : "Getting your session ready…")
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+                .frame(width: 72, height: 72)
+            Text(layered ? "Bringing in the voice and music…" : "Loading your session…")
                 .font(.subheadline.weight(.medium))
                 .opacity(0.85)
         }
