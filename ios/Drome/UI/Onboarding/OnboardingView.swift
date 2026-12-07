@@ -52,8 +52,8 @@ struct OnboardingView: View {
             accessibilityMockLabel: "Your Library preview. The Home, Search, Your Library, and Podcasts tabs are highlighted in the tab bar."),
         OnboardingTourPage(
             title: "Find it fast",
-            caption: "Search your library, Spotify, or podcasts — then filter songs, albums, artists, or playlists.",
-            accessibilityMockLabel: "Search screen. Use Library, Spotify, or Podcasts. In Library mode, the filter chips are All, Songs, Albums, Artists, and Playlists."),
+            caption: "Search your library or Spotify — then filter songs, albums, artists, or playlists.",
+            accessibilityMockLabel: "Search screen. Use Library or Spotify. In Library mode, the filter chips are All, Songs, Albums, Artists, and Playlists."),
         OnboardingTourPage(
             title: "Shape what plays next",
             caption: "High ratings feed your mixes; one or two stars quietly park a track in Out of Rotation.",

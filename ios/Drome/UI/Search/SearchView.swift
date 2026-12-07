@@ -5,13 +5,11 @@ struct SearchView: View {
     private enum Source: String, CaseIterable {
         case library = "Library"
         case spotify = "Spotify"
-        case podcasts = "Podcasts"
 
         init(_ mode: AppNavigationRouter.SearchMode) {
             switch mode {
             case .library: self = .library
             case .spotify: self = .spotify
-            case .podcasts: self = .podcasts
             }
         }
 
@@ -19,13 +17,12 @@ struct SearchView: View {
             switch self {
             case .library: return .library
             case .spotify: return .spotify
-            case .podcasts: return .podcasts
             }
         }
 
         /// Spotify search needs the wishlist companion — hide it in streaming-only mode.
         static func available(hasCompanion: Bool) -> [Source] {
-            hasCompanion ? allCases : [.library, .podcasts]
+            hasCompanion ? allCases : [.library]
         }
     }
 
@@ -33,8 +30,6 @@ struct SearchView: View {
 
     @Environment(AppNavigationRouter.self) private var router
     @EnvironmentObject private var session: AppSession
-    @EnvironmentObject private var podcastManager: PodcastManager
-    @EnvironmentObject private var podcastPlayer: PodcastPlayer
     @Environment(\.songNavigator) private var songNavigator
     @Environment(\.tabPopToRootTrigger) private var tabPopToRootTrigger
     @Environment(\.tabScrollToTopTrigger) private var tabScrollToTopTrigger
@@ -47,9 +42,6 @@ struct SearchView: View {
     @State private var hasCompletedSearch = false
     @State private var hits: [SearchHit] = []
     @State private var spotifyHits: [SpotifySearchHit] = []
-    @State private var podcastHits: [PodcastDiscoverResult] = []
-    @State private var podcastFeedCandidate: PodcastShow?
-    @State private var subscribingFeedURLs: Set<String> = []
     @State private var addingSpotifyIDs: Set<String> = []
     @State private var addedSpotifyIDs: Set<String> = []
     @State private var error: String?
@@ -231,9 +223,6 @@ struct SearchView: View {
             // Don’t wipe prior hits — swapping modes used to blank the list
             // (and blink the search field) before the next response landed.
             error = nil
-            if newValue != .podcasts {
-                podcastFeedCandidate = nil
-            }
             if newValue != .library {
                 resultFilter = .all
             }
@@ -330,8 +319,6 @@ struct SearchView: View {
             hasCompletedSearch = false
             hits = []
             spotifyHits = []
-            podcastHits = []
-            podcastFeedCandidate = nil
             error = nil
             matchedSongs = [:]
             matchedAlbums = [:]
@@ -369,10 +356,13 @@ struct SearchView: View {
     }
 
     /// Source + type chips while in text-search mode.
-    /// Filter chips are Library-only — Spotify / Podcasts leave no blank band.
+    /// Filter chips are Library-only — Spotify leaves no blank band.
     private var searchControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sourcePicker
+            // Library is the only source without the companion — no picker.
+            if hasCompanion {
+                sourcePicker
+            }
             if source == .library {
                 resultFilterChips
                     .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(40))
@@ -385,6 +375,8 @@ struct SearchView: View {
         .frame(maxWidth: .infinity)
         .background(DromeTheme.background)
         .animation(Self.modeCrossfade, value: source)
+        .onAppear { clampSourceToCompanion() }
+        .onChange(of: hasCompanion) { _, _ in clampSourceToCompanion() }
     }
 
     private var sourcePicker: some View {
@@ -400,12 +392,10 @@ struct SearchView: View {
                 .pickerStyle(.segmented)
             }
         }
-        .onAppear { clampSourceToCompanion() }
-        .onChange(of: hasCompanion) { _, _ in clampSourceToCompanion() }
     }
 
     /// Segmented controls stay near the default size. Accessibility sizes use
-    /// body text that can scroll when Library / Spotify / Podcasts no longer fit.
+    /// body text that can scroll when Library / Spotify no longer fit.
     private var accessibilitySourcePicker: some View {
         let sources = Source.available(hasCompanion: hasCompanion)
         return ViewThatFits(in: .horizontal) {
@@ -565,11 +555,6 @@ struct SearchView: View {
                 .opacity(source == .spotify ? 1 : 0)
                 .allowsHitTesting(source == .spotify)
                 .accessibilityHidden(source != .spotify)
-            podcastResults
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .opacity(source == .podcasts ? 1 : 0)
-                .allowsHitTesting(source == .podcasts)
-                .accessibilityHidden(source != .podcasts)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Self.modeCrossfade, value: source)
@@ -775,190 +760,6 @@ struct SearchView: View {
                 }
             }
             .animation(nil, value: query)
-        }
-    }
-
-    @ViewBuilder
-    private var podcastResults: some View {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ax = dynamicTypeSize.isAccessibilitySize
-        List {
-            if let podcastFeedCandidate {
-                Section {
-                    podcastFeedURLRow(podcastFeedCandidate)
-                        .listRowBackground(DromeTheme.background)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                } header: {
-                    Text("Feed URL")
-                }
-            }
-
-            if trimmed.isEmpty {
-                if ax {
-                    Section {
-                        EmptyStateView(
-                            title: "Find podcasts",
-                            systemImage: "headphones",
-                            message: "Search by show name, or paste an RSS feed URL to subscribe.")
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 24, leading: 16, bottom: 48, trailing: 16))
-                    }
-                } else {
-                    Section { EmptyView() }
-                }
-            } else if let error, podcastHits.isEmpty, podcastFeedCandidate == nil {
-                Section {
-                    Text(error)
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                        .listRowBackground(DromeTheme.background)
-                }
-            } else if podcastHits.isEmpty && hasCompletedSearch && !isSearching && podcastFeedCandidate == nil {
-                Section {
-                    Text("No results")
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                        .listRowBackground(DromeTheme.background)
-                }
-            } else {
-                ForEach(podcastHits) { hit in
-                    podcastNavigatingRow(hit)
-                        .listRowBackground(DromeTheme.background)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                }
-            }
-        }
-        .listStyle(.plain)
-        .listSectionSpacing(8)
-        .contentMargins(.top, Self.resultsTopSpacing, for: .scrollContent)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.never)
-        // Only a finger drag hides the keyboard. Offset changes also come from
-        // results shrinking while typing (scrolled down → offset snaps back),
-        // which used to drop the keyboard after one character.
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting { dismissSearchKeyboardOnScroll() }
-        }
-        .overlay {
-            if trimmed.isEmpty && !ax {
-                EmptyStateView(
-                    title: "Find podcasts",
-                    systemImage: "headphones",
-                    message: "Search by show name, or paste an RSS feed URL to subscribe.")
-                .allowsHitTesting(false)
-            } else if podcastHits.isEmpty && podcastFeedCandidate == nil && isSearching {
-                ProgressView()
-                    .tint(DromeTheme.muted)
-            }
-        }
-        .animation(nil, value: query)
-    }
-
-    private func podcastNavigatingRow(_ hit: PodcastDiscoverResult) -> some View {
-        // Keep Subscribe beside the link (not overlaid) so List doesn’t steal taps
-        // from the trailing control.
-        HStack(spacing: 0) {
-            NavigationLink {
-                PodcastShowView(show: hit.show)
-            } label: {
-                podcastRowContent(hit.show, feedURLHint: false)
-            }
-            .buttonStyle(.plain)
-            .navigationLinkIndicatorVisibility(.hidden)
-
-            podcastSubscribeButton(feedURL: hit.show.feedURL)
-                .padding(.leading, 4)
-        }
-    }
-
-    private func podcastRowContent(_ show: PodcastShow, feedURLHint: Bool) -> some View {
-        HStack(spacing: 12) {
-            RemoteImage(
-                url: show.imageURL,
-                placeholderSymbol: feedURLHint ? "link" : "headphones",
-                holdImageWhileLoading: true)
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(show.title.isEmpty ? "Podcast feed" : show.title)
-                    .font(DromeTheme.rowTitle)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(feedURLHint ? show.feedURL : podcastSubtitle(show))
-                    .font(.caption)
-                    .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func podcastSubscribeButton(feedURL: String) -> some View {
-        let subscribed = podcastManager.isSubscribed(feedURL: feedURL)
-        return Group {
-            if subscribed {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(DromeTheme.accent)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("Subscribed")
-            } else {
-                Button {
-                    Task { await subscribeToPodcast(feedURL: feedURL) }
-                } label: {
-                    Group {
-                        if subscribingFeedURLs.contains(feedURL) {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(DromeTheme.accent)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                }
-                // `.plain` inside List often loses to the row / NavigationLink.
-                .buttonStyle(.borderless)
-                .disabled(subscribingFeedURLs.contains(feedURL))
-                .accessibilityLabel("Subscribe")
-            }
-        }
-    }
-
-    private func podcastFeedURLRow(_ show: PodcastShow) -> some View {
-        HStack(spacing: 0) {
-            NavigationLink {
-                PodcastShowView(show: show)
-            } label: {
-                podcastRowContent(show, feedURLHint: true)
-            }
-            .buttonStyle(.plain)
-            .navigationLinkIndicatorVisibility(.hidden)
-
-            podcastSubscribeButton(feedURL: show.feedURL)
-                .padding(.trailing, 4)
-        }
-    }
-
-    private func podcastSubtitle(_ show: PodcastShow) -> String {
-        [show.author, show.category].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    private func subscribeToPodcast(feedURL: String) async {
-        subscribingFeedURLs.insert(feedURL)
-        defer { subscribingFeedURLs.remove(feedURL) }
-        do {
-            try await podcastManager.subscribe(to: feedURL)
-            if let url = podcastHits.first(where: { $0.show.feedURL == feedURL })?.show.imageURL
-                ?? podcastFeedCandidate?.imageURL {
-                ImageLoader.shared.prefetch([url], limit: 1)
-            }
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 
@@ -1506,8 +1307,6 @@ struct SearchView: View {
         guard !trimmed.isEmpty else {
             hits = []
             spotifyHits = []
-            podcastHits = []
-            podcastFeedCandidate = nil
             error = nil
             isSearching = false
             hasCompletedSearch = false
@@ -1530,7 +1329,6 @@ struct SearchView: View {
                 userInfo: ["query": trimmed])
             switch source {
             case .library:
-                podcastHits = []
                 await runLocalSearch(trimmed)
                 guard !Task.isCancelled else { return }
                 guard trimmed.count >= 2 else {
@@ -1544,70 +1342,12 @@ struct SearchView: View {
                 let networkWait: UInt64 = corpusReady ? 120_000_000 : 200_000_000
                 try? await Task.sleep(nanoseconds: networkWait)
                 guard !Task.isCancelled else { return }
-                async let music: Void = runNetworkSearch(trimmed)
-                async let podcasts: Void = runLibraryPodcastSearch(trimmed)
-                _ = await (music, podcasts)
+                await runNetworkSearch(trimmed)
             case .spotify:
                 try? await Task.sleep(nanoseconds: 180_000_000)
                 guard !Task.isCancelled else { return }
                 await runSpotifySearch(trimmed)
-            case .podcasts:
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard !Task.isCancelled else { return }
-                await runPodcastSearch(trimmed)
             }
-        }
-    }
-
-    /// Side-channel podcast hits while searching Library — failures stay quiet
-    /// so a flaky iTunes lookup never blanks music results.
-    private func runLibraryPodcastSearch(_ q: String) async {
-        guard PodcastManager.httpURL(from: q) == nil else { return }
-        do {
-            let results = try await PodcastManager.searchPodcasts(query: q, limit: 8)
-            guard !Task.isCancelled else { return }
-            podcastHits = results
-            ImageLoader.shared.prefetch(results.compactMap(\.show.imageURL), limit: 8, priority: .userInitiated)
-        } catch {
-            guard !Task.isCancelled else { return }
-            podcastHits = []
-        }
-    }
-
-    private func runPodcastSearch(_ q: String) async {
-        isSearching = true
-        error = nil
-        defer {
-            isSearching = false
-            hasCompletedSearch = true
-        }
-
-        // Paste path: treat an http(s) URL as a direct RSS subscribe candidate.
-        if let feedURL = PodcastManager.httpURL(from: q) {
-            do {
-                let show = try await PodcastManager.discover(from: feedURL)
-                guard !Task.isCancelled else { return }
-                podcastFeedCandidate = show
-                podcastHits = []
-                if let art = show.imageURL {
-                    ImageLoader.shared.prefetch([art], limit: 1, priority: .userInitiated)
-                }
-            } catch {
-                podcastFeedCandidate = nil
-                self.error = error.localizedDescription
-            }
-            return
-        }
-
-        podcastFeedCandidate = nil
-        do {
-            let results = try await PodcastManager.searchPodcasts(query: q)
-            guard !Task.isCancelled else { return }
-            podcastHits = results
-            ImageLoader.shared.prefetch(results.compactMap(\.show.imageURL), limit: 24, priority: .userInitiated)
-        } catch {
-            self.error = error.localizedDescription
-            podcastHits = []
         }
     }
 

@@ -563,14 +563,12 @@ struct OnboardingBrowseMock: View {
 enum OnboardingSearchFocus: Int, CaseIterable {
     case library
     case spotify
-    case podcasts
     case playlists
 
     var callout: String {
         switch self {
         case .library: return "Library"
         case .spotify: return "Spotify"
-        case .podcasts: return "Podcasts"
         case .playlists: return "Playlists"
         }
     }
@@ -645,7 +643,6 @@ struct OnboardingSearchMock: View {
         switch selectedSource {
         case .library, .playlists: return "Artists, songs, albums, playlists…"
         case .spotify: return "Search Spotify tracks, albums…"
-        case .podcasts: return "Search podcasts or paste feed URL…"
         }
     }
 
@@ -653,13 +650,13 @@ struct OnboardingSearchMock: View {
         Group {
             if showAllCallouts {
                 VStack(spacing: 4) {
-                    OnboardingCalloutLabel(text: "Library · Spotify · Podcasts")
+                    OnboardingCalloutLabel(text: "Library · Spotify")
                         .frame(height: 20)
                     segmentsRow(ringMode: nil)
                 }
             } else {
                 HStack(alignment: .top, spacing: 0) {
-                    ForEach([OnboardingSearchFocus.library, .spotify, .podcasts], id: \.rawValue) { mode in
+                    ForEach([OnboardingSearchFocus.library, .spotify], id: \.rawValue) { mode in
                         segmentColumn(mode)
                     }
                 }
@@ -671,7 +668,7 @@ struct OnboardingSearchMock: View {
 
     private func segmentsRow(ringMode: OnboardingSearchFocus?) -> some View {
         HStack(spacing: 0) {
-            ForEach([OnboardingSearchFocus.library, .spotify, .podcasts], id: \.rawValue) { mode in
+            ForEach([OnboardingSearchFocus.library, .spotify], id: \.rawValue) { mode in
                 segmentChip(mode, ringActive: ringMode == mode)
                     .frame(maxWidth: .infinity)
             }

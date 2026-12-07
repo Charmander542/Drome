@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Shared tab + search intent so Library / Podcasts can hand off to SearchView
+/// Shared tab + search intent so other tabs can hand off to SearchView
 /// whether or not Search has been mounted yet.
 @MainActor
 @Observable
@@ -26,7 +26,6 @@ final class AppNavigationRouter {
     enum SearchMode: String, Equatable {
         case library
         case spotify
-        case podcasts
     }
 
     /// Result-type filter applied in Library search mode.
@@ -84,10 +83,6 @@ final class AppNavigationRouter {
     ) {
         pendingSearchIntent = SearchIntent(mode: mode, filter: filter, shouldFocus: focus)
         selectedTab = .search
-    }
-
-    func openPodcastsSearch(focus: Bool = true) {
-        openSearch(mode: .podcasts, filter: .all, focus: focus)
     }
 
     func openLibrarySearch(

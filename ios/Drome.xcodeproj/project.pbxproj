@@ -212,7 +212,7 @@
 				UI/Player/NowPlayingView.swift,
 				UI/Player/QueueView.swift,
 				UI/Player/SleepTimerSheet.swift,
-				UI/Podcasts/PodcastDiscoverView.swift,
+				UI/Podcasts/PodcastFinderView.swift,
 				UI/Podcasts/PodcastMiniPlayerBar.swift,
 				UI/Podcasts/PodcastNowPlayingView.swift,
 				UI/Podcasts/PodcastShowView.swift,

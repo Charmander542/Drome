@@ -350,8 +350,8 @@ final class DecisionTreeWalk: XCTestCase {
         let podcastSearch = app.buttons["podcasts-search-button"]
         if podcastSearch.waitForExistence(timeout: 3) {
             podcastSearch.tap()
-            capture("podcasts-search-handoff")
-            tapButton("drome.tab.podcasts")
+            capture("podcasts-finder")
+            app.navigationBars.buttons.firstMatch.tap()
         }
 
         let open = app.descendants(matching: .any)["drome.podcast.mini.open"]

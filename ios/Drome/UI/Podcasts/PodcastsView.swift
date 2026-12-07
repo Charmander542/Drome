@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Main Podcasts view — subscriptions and in-progress episodes.
 struct PodcastsView: View {
-    @Environment(AppNavigationRouter.self) private var router
+    @Environment(\.dromeAccent) private var accent
     @EnvironmentObject private var podcastManager: PodcastManager
     @EnvironmentObject private var podcastPlayer: PodcastPlayer
     @Environment(\.tabPopToRootTrigger) private var tabPopToRootTrigger
@@ -53,12 +53,14 @@ struct PodcastsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    router.openPodcastsSearch()
+                NavigationLink {
+                    PodcastFinderView()
+                        .environmentObject(podcastManager)
+                        .environmentObject(podcastPlayer)
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
-                .accessibilityLabel("Search podcasts")
+                .accessibilityLabel("Find podcasts")
                 .accessibilityIdentifier("podcasts-search-button")
 
                 Button {
@@ -318,11 +320,25 @@ struct PodcastsView: View {
             Text("No Podcasts Yet")
                 .font(.title2.weight(.bold))
 
-            Text("Use Search → Podcasts to find shows or paste an RSS feed URL.")
+            Text("Find shows by name, or paste an RSS feed URL.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+
+            NavigationLink {
+                PodcastFinderView()
+                    .environmentObject(podcastManager)
+                    .environmentObject(podcastPlayer)
+            } label: {
+                Label("Find Podcasts", systemImage: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DromeTheme.contrastingInk(on: accent))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(accent))
+            }
+            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 60)

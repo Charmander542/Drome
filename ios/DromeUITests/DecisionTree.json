@@ -632,10 +632,10 @@
       "actions": [
         {
           "id": "search",
-          "title": "Search podcasts",
+          "title": "Find podcasts",
           "type": "tap",
           "a11y": "podcasts-search-button",
-          "to": "tab_search",
+          "to": "tab_podcasts",
           "screenshot": true
         },
         {
