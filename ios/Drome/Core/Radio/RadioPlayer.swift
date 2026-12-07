@@ -228,6 +228,8 @@ final class RadioPlayer: NSObject, ObservableObject {
     }
 
     private func noteRecent(_ station: InternetRadioStation) {
+        // Directory previews aren't saved stations; keep them out of Recents.
+        guard !station.id.hasPrefix(RadioDirectory.previewIDPrefix) else { return }
         var list = recentIDs.filter { $0 != station.id }
         list.insert(station.id, at: 0)
         recentIDs = Array(list.prefix(8))

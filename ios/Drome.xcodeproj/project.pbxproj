@@ -200,6 +200,7 @@
 				UI/Listen/BookReleasesView.swift,
 				UI/Listen/ListenMiniPlayers.swift,
 				UI/Listen/ListenView.swift,
+				UI/Listen/RadioFinderView.swift,
 				UI/Listen/RadioView.swift,
 				UI/MainTabView.swift,
 				UI/Onboarding/OnboardingAccentChooser.swift,

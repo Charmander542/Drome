@@ -46,6 +46,15 @@ struct RadioView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    RadioFinderView()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Find stations")
+                .accessibilityIdentifier("drome.radio.find")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showAdd = true
                 } label: {
@@ -221,11 +230,22 @@ struct RadioView: View {
                 .foregroundStyle(.secondary)
             Text("No Stations Yet")
                 .font(.title2.weight(.bold))
-            Text("Tap + to add a station by its stream address, or add them in Navidrome under Radios. Stations are shared with everyone on your server.")
+            Text("Search the station directory, or tap + to add one by its stream address. Stations are saved in Navidrome and shared with everyone on your server.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+            NavigationLink {
+                RadioFinderView()
+            } label: {
+                Label("Find Stations", systemImage: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DromeTheme.contrastingInk(on: accent))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(accent))
+            }
+            .buttonStyle(.plain)
             if let error = radio.stationsError {
                 Text(error)
                     .font(.caption2)
