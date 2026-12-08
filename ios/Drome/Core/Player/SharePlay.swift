@@ -1,26 +1,43 @@
-import AVFoundation
 import Foundation
 import GroupActivities
 import UIKit
 
-/// FaceTime SharePlay activity. Keep this payload empty and stable so both
-/// phones always subscribe to the same `sessions()` stream.
+/// FaceTime SharePlay, done the way Aura does it (GPL-3.0 — see NOTICE):
+/// everyone plays the music on their own phone from the server, and the
+/// phones keep each other in step with small state messages — the queue,
+/// the position, play or pause. No AVPlayer coordinator, so each phone keeps
+/// its normal playback (and its normal stall recovery); nobody waits on the
+/// slowest phone, and nobody's audio crosses the call.
+///
+/// Keep the activity payload empty and stable so every phone subscribes to
+/// the same `sessions()` stream.
 struct DromeListenTogether: GroupActivity {
     static let activityIdentifier = "drome.app.listenTogether"
 
     var metadata: GroupActivityMetadata {
         var meta = GroupActivityMetadata()
-        meta.title = "Drome Jam"
-        meta.subtitle = "Listen together in Drome"
-        meta.type = .generic
+        meta.title = "Listen Together on Drome"
+        meta.type = .listenTogether
         return meta
     }
 }
 
-/// Guest asks the host to send the current queue. GroupSessionMessenger does
-/// not replay earlier messages to late joiners.
-struct SharePlayCatchUp: Codable, Equatable {
-    var token: String
+/// The whole state a phone needs to fall in step. Sent on every song change,
+/// play, pause, seek and queue edit, and to whoever joins.
+struct SharePlayState: Codable, Equatable {
+    var current: SharePlayTrack
+    var upcoming: [SharePlayTrack]
+    /// Playhead when sent, in seconds.
+    var position: TimeInterval
+    var isPlaying: Bool
+    var sentAt: Date
+
+    /// Where the sender's playhead is now (clock skew between phones is
+    /// small; clamp so a wrong clock can't throw us far off).
+    func expectedPosition(now: Date = Date()) -> TimeInterval {
+        guard isPlaying else { return position }
+        return position + min(5, max(0, now.timeIntervalSince(sentAt)))
+    }
 }
 
 struct SharePlayTrack: Codable, Equatable, Hashable {
@@ -35,89 +52,11 @@ struct SharePlayTrack: Codable, Equatable, Hashable {
         artist = song.displayArtist
         album = song.album
     }
-}
 
-struct SharePlaySnapshot: Codable, Equatable {
-    var current: SharePlayTrack
-    var upcoming: [SharePlayTrack]
-    var sentAt: TimeInterval
-    var isPlaying: Bool
-    /// Logical clock: every real change bumps it past the highest seen, so
-    /// phones agree on the newest state without trusting each other's clocks.
-    var revision: Int
-    /// Random per-session id of the phone that made this change (tie-break).
-    var origin: String
-
-    init(
-        current: SharePlayTrack,
-        upcoming: [SharePlayTrack],
-        sentAt: TimeInterval = Date().timeIntervalSince1970,
-        isPlaying: Bool = true,
-        revision: Int = 0,
-        origin: String = ""
-    ) {
-        self.current = current
-        self.upcoming = upcoming
-        self.sentAt = sentAt
-        self.isPlaying = isPlaying
-        self.revision = revision
-        self.origin = origin
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        current = try container.decode(SharePlayTrack.self, forKey: .current)
-        upcoming = try container.decode([SharePlayTrack].self, forKey: .upcoming)
-        sentAt = try container.decodeIfPresent(TimeInterval.self, forKey: .sentAt) ?? 0
-        isPlaying = try container.decodeIfPresent(Bool.self, forKey: .isPlaying) ?? true
-        revision = try container.decodeIfPresent(Int.self, forKey: .revision) ?? 0
-        origin = try container.decodeIfPresent(String.self, forKey: .origin) ?? ""
-    }
-
-    /// True when `self` should replace `other` as the shared state.
-    func supersedes(_ other: SharePlaySnapshot) -> Bool {
-        // Pre-3.0 phones send revision 0: keep the old last-writer-wins.
-        if revision == 0 || other.revision == 0 { return true }
-        if revision != other.revision { return revision > other.revision }
-        return origin > other.origin
-    }
-
-    static func == (lhs: SharePlaySnapshot, rhs: SharePlaySnapshot) -> Bool {
-        lhs.current == rhs.current
-            && lhs.upcoming == rhs.upcoming
-            && lhs.isPlaying == rhs.isPlaying
-    }
-}
-
-extension AVCoordinatedPlaybackSuspension.Reason {
-    static let dromeRebuilding = AVCoordinatedPlaybackSuspension.Reason(rawValue: "drome.app.rebuilding")
-}
-
-/// Maps each `AVPlayerItem` to a title|artist identity so participants can
-/// coordinate even when Navidrome stream URLs (and song ids) differ.
-final class SharePlayCoordinatorBridge: NSObject, AVPlayerPlaybackCoordinatorDelegate {
-    private let lock = NSLock()
-    private var ids: [ObjectIdentifier: String] = [:]
-
-    func remember(_ item: AVPlayerItem, identity: String) {
-        lock.lock()
-        ids[ObjectIdentifier(item)] = identity
-        lock.unlock()
-    }
-
-    func reset() {
-        lock.lock()
-        ids.removeAll()
-        lock.unlock()
-    }
-
-    func playbackCoordinator(
-        _ coordinator: AVPlayerPlaybackCoordinator,
-        identifierFor playerItem: AVPlayerItem
-    ) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return ids[ObjectIdentifier(playerItem)] ?? ""
+    /// Songs compared by what they are (title|artist), not by server id —
+    /// a phone on another server (or the away URL) still agrees.
+    var contentID: String {
+        PlayerEngine.sharePlayContentID(title: title, artist: artist)
     }
 }
 
@@ -173,6 +112,7 @@ enum SharePlayLauncher {
             }
             do {
                 #if os(iOS)
+                engine.markSharePlayStartedHere()
                 let picker = try await GroupActivitySharingController(activity)
                 guard let host = topViewController() else {
                     await activateInFaceTime(activity, engine: engine)
@@ -194,9 +134,11 @@ enum SharePlayLauncher {
         switch await activity.prepareForActivation() {
         case .activationPreferred:
             do {
+                // This phone's queue seeds the jam.
+                engine.markSharePlayStartedHere()
                 let started = try await activity.activate()
                 if started {
-                    engine.sharePlayNotice = "They have to tap Start / Join in Drome on this FaceTime — just opening the app isn’t enough."
+                    engine.sharePlayNotice = "Jam started. Everyone on the call gets a prompt to open it in Drome."
                 } else {
                     engine.sharePlayNotice = "FaceTime didn’t start SharePlay. Try Start again, or share Drome from the FaceTime SharePlay button."
                 }

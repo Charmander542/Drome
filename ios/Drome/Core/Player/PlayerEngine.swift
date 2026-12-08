@@ -113,6 +113,8 @@ final class PlayerEngine: ObservableObject {
     /// Blocks stall recovery kicks during phone calls; AirPods flaps often
     /// never deliver `.ended`, so route/foreground clears this too.
     private var audioSessionInterrupted = false
+    private var lastForegroundReseatAt: Date?
+    private var slowConnectionRetryTask: Task<Void, Never>?
     /// Main queue player. Swapped during overlap crossfade so the outgoing
     /// track can keep playing on `fadingPlayer` (Aura dual-player handoff).
     private var player = AVQueuePlayer()
@@ -300,23 +302,25 @@ final class PlayerEngine: ObservableObject {
     /// Also read by the shared recovery helpers, so it lives here, not in
     /// the iOS-only block. Always nil on tvOS.
     private var pendingRecoveryResumeAt: TimeInterval?
-    private let sharePlayBridge = SharePlayCoordinatorBridge()
     private let groupStateObserver = GroupStateObserver()
     private var sharePlaySession: GroupSession<DromeListenTogether>?
     private var sharePlayMessenger: GroupSessionMessenger?
     private var sharePlaySessionTasks: [Task<Void, Never>] = []
+    /// True while this phone is adopting someone else's state (don't echo).
     private var applyingSharePlay = false
-    private var lastSharePlaySnapshot: SharePlaySnapshot?
-    private var pendingSharePlaySnapshot: SharePlaySnapshot?
-    /// True once we've applied a remote jam snapshot (or we seeded one as host).
+    /// True once this phone has the jam's state (received it, or seeded it).
     private var sharePlayDidSync = false
-    /// This phone's id inside the current jam (tie-break for equal revisions).
-    private var sharePlayOrigin = UUID().uuidString
-    /// Highest snapshot revision seen or sent in this jam.
-    private var sharePlayRevision = 0
-    /// Right after applying someone else's change our own queue is still
-    /// settling (rebuild, track lookups). Only a real song change goes out.
-    private var sharePlayEchoUntil = Date.distantPast
+    /// This phone started the jam, so its queue seeds everyone.
+    private var sharePlayStartedHere = false
+    /// Last state from another phone, and when it arrived (echo check).
+    private var lastSharePlayReceived: (state: SharePlayState, at: Date)?
+    /// Up Next as adopted from the last received state (songs our library
+    /// lacks are missing) — not a local change worth sending back.
+    private var sharePlayAdoptedUpcoming: [String]?
+    /// A state that arrived mid-rebuild; applied once the player settles.
+    private var pendingSharePlayState: SharePlayState?
+    private var sharePlaySendTask: Task<Void, Never>?
+    private var sharePlaySeekTask: Task<Void, Never>?
     /// True while AVPlayer is mid tear-down / buffer-wait — Connect/SharePlay must wait.
     private var isPlayerTransitioning: Bool {
         isRebuilding || isHandlingTrackEnd || rebuildDepth > 0 || itemReadyCancellable != nil
@@ -366,7 +370,6 @@ final class PlayerEngine: ObservableObject {
         configureAudioSession()
         configureRemoteCommands()
         observePlayer()
-        observeCoordinatedRateChanges()
         observeAppLifecycle()
         observeNetworkStreamChanges()
         #if !os(tvOS)
@@ -395,9 +398,6 @@ final class PlayerEngine: ObservableObject {
         // an empty lookahead (typical for remote streams) races rebuildWindow and
         // was crashing on next / natural end.
         queuePlayer.actionAtItemEnd = .pause
-        #if os(iOS)
-        queuePlayer.playbackCoordinator.delegate = sharePlayBridge
-        #endif
     }
 
     /// Wire per-account persistence for Recently Played + cold-start resume.
@@ -667,17 +667,17 @@ final class PlayerEngine: ObservableObject {
         #else
         let airPlay = isAirPlayRouteActive
         let bluetooth = isBluetoothRouteActive
-        if !airPlay, !sharePlayActive, downloads.localURL(songId: song.id) != nil {
+        if !airPlay, downloads.localURL(songId: song.id) != nil {
             return "local"
         }
         let wantCompressed = shouldUseResilientStream || bluetooth
-        if !airPlay, !sharePlayActive, wantCompressed,
+        if !airPlay, wantCompressed,
            streamCache.cachedURL(
             for: song.id,
             minimumBytes: Self.minimumStreamCacheBytes(for: song)) != nil {
             return "cache-mp3"
         }
-        if airPlay || bluetooth || sharePlayActive {
+        if airPlay || bluetooth {
             return "server-mp3-320"
         }
         if shouldUseResilientStream {
@@ -864,33 +864,10 @@ final class PlayerEngine: ObservableObject {
         deferRebuildPlayback = true
         eagerFormatRebuildSeek = true
         deferredRecoverySeekTask?.cancel()
-        let resumeSongID = current?.song.id
         rebuildWindow(startPlaying: false)
         if resume { setPlaybackIntent(true) }
         if position > 0.5 {
-            deferredRecoverySeekTask = Task { @MainActor [weak self] in
-                for _ in 0..<60 {
-                    guard let self else { return }
-                    if !self.isRebuilding, self.rebuildDepth == 0 { break }
-                    try? await Task.sleep(for: .milliseconds(50))
-                    if Task.isCancelled { return }
-                }
-                guard let self, !Task.isCancelled else { return }
-                guard self.current?.song.id == resumeSongID else {
-                    // Queue moved on during the rebuild — don't seek the new track.
-                    self.deferRebuildPlayback = false
-                    self.eagerFormatRebuildSeek = false
-                    self.pendingRecoveryResumeAt = nil
-                    return
-                }
-                // Seek owns playback from here — safe to clear the defer flag.
-                self.deferRebuildPlayback = false
-                DromeDiagnostics.logPlayer(
-                    String(
-                        format: "format rebuild resume seek → %.2fs play=%@",
-                        position, resume ? "yes" : "no"))
-                self.seekWhenSeekable(to: position, thenPlay: resume)
-            }
+            resumeAfterRebuild(at: position, play: resume, label: "format rebuild")
         } else {
             deferRebuildPlayback = false
             eagerFormatRebuildSeek = false
@@ -904,6 +881,44 @@ final class PlayerEngine: ObservableObject {
         }
         #endif
     }
+
+    #if !os(tvOS)
+    /// The window was just rebuilt (or is rebuilding): once the new item is
+    /// in, seek it to `position` and play if asked. Callers set
+    /// `deferRebuildPlayback` first so the rebuild doesn't start at 0:00.
+    private func resumeAfterRebuild(at position: TimeInterval, play resume: Bool, label: String) {
+        setPlayhead(elapsed: position)
+        pendingRecoveryResumeAt = position
+        deferRebuildPlayback = true
+        eagerFormatRebuildSeek = true
+        deferredRecoverySeekTask?.cancel()
+        let resumeSongID = current?.song.id
+        deferredRecoverySeekTask = Task { @MainActor [weak self] in
+            for _ in 0..<60 {
+                guard let self else { return }
+                if !self.isRebuilding, self.rebuildDepth == 0 { break }
+                try? await Task.sleep(for: .milliseconds(50))
+                if Task.isCancelled { return }
+            }
+            guard let self, !Task.isCancelled else { return }
+            guard self.current?.song.id == resumeSongID else {
+                // Queue moved on during the rebuild — don't seek the new track.
+                self.deferRebuildPlayback = false
+                self.eagerFormatRebuildSeek = false
+                self.pendingRecoveryResumeAt = nil
+                return
+            }
+            // Seek owns playback from here — safe to clear the defer flag.
+            self.deferRebuildPlayback = false
+            DromeDiagnostics.logPlayer(
+                String(
+                    format: "%@ resume seek → %.2fs play=%@",
+                    label, position, resume ? "yes" : "no"))
+            // Live intent: the user may have paused during the wait.
+            self.seekWhenSeekable(to: position, thenPlay: resume && self.wantsToPlay)
+        }
+    }
+    #endif
 
     private func finishRebuildSideEffects() -> Bool {
         if pendingNextCount > 0 {
@@ -1121,7 +1136,9 @@ final class PlayerEngine: ObservableObject {
         let preserve = fadingPlayer != nil
             || overlapHandoffInProgress
             || fadeInGain < 0.999
-            || isInOutgoingCrossfadeWindow()
+            // Muted by a rebuild near the end: lift it; the fade tick then
+            // brings it back down to the curve instead of staying silent.
+            || (isInOutgoingCrossfadeWindow() && player.volume > 0.001)
         let rg = AudioFXController.shared.volume(for: current?.song)
         guard let target = PlaybackResilience.replayGainRestoreTarget(
             currentVolume: player.volume,
@@ -1132,7 +1149,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// True while the single-stream outgoing mix fade is pulling volume down.
-    private func isInOutgoingCrossfadeWindow() -> Bool {
+    private func isInOutgoingCrossfadeWindow(at position: TimeInterval? = nil) -> Bool {
         guard fadingPlayer == nil, !overlapHandoffInProgress else { return false }
         guard let song = current?.song else { return false }
         let mode = AudioFXPreferences.mixTransitionMode
@@ -1141,7 +1158,7 @@ final class PlayerEngine: ObservableObject {
         let fadeSeconds = AudioFXPreferences.resolvedFadeOutSeconds(
             for: song, trackDuration: total)
         guard fadeSeconds > 0, total > fadeSeconds + 2 else { return false }
-        let remaining = total - accurateElapsed()
+        let remaining = total - (position ?? accurateElapsed())
         return remaining > 0 && remaining <= fadeSeconds
     }
 
@@ -1414,9 +1431,15 @@ final class PlayerEngine: ObservableObject {
                    allowLowRated: true,
                    recordPlay: recordPlay)
         if seeking, snap.elapsed > 0.5 {
+            #if os(tvOS)
             // Paint the mini-player progress immediately; AV seek catches up.
             setPlayhead(elapsed: snap.elapsed)
             seek(to: snap.elapsed)
+            #else
+            // The new item isn't in the player yet (it's inserted async), so
+            // a plain seek here only moved the UI and audio began at 0:00.
+            resumeAfterRebuild(at: snap.elapsed, play: startPlaying, label: "restore")
+            #endif
         }
         ensureAutoplayBuffer()
         persistSessionSoon()
@@ -1452,6 +1475,7 @@ final class PlayerEngine: ObservableObject {
             clearRemotePlayheadMirror()
             setPlaybackIntent(true)
             resumeAfterInterruption = false
+            audioSessionInterrupted = false
             activateAudioSession()
             #if os(tvOS)
             if tvUsingAudioPlayer {
@@ -1473,6 +1497,11 @@ final class PlayerEngine: ObservableObject {
     func pause() {
         setPlaybackIntent(false)
         resumeAfterInterruption = false
+        // A ready-wait or seek finishing after this must not start audio.
+        itemReadyCancellable?.cancel()
+        itemReadyCancellable = nil
+        itemReadyTimeout?.cancel()
+        itemReadyTimeout = nil
         endOverlapCrossfade()
         #if os(tvOS)
         tvAudio.pause()
@@ -1504,10 +1533,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func setPlaybackIntent(_ playing: Bool) {
+        let changed = wantsToPlay != playing
         wantsToPlay = playing
         if isPlaying != playing {
             isPlaying = playing
         }
+        if changed { broadcastSharePlayIfNeeded() }
     }
 
     /// Publish loaded buffer + waiting state for Now Playing’s scrubber.
@@ -1554,7 +1585,7 @@ final class PlayerEngine: ObservableObject {
         let keepPlaying = wantsToPlay
         endOverlapCrossfade()
         // Rapid Next while tearing down AVPlayer crashed — coalesce into one jump.
-        if isHandlingTrackEnd || isRebuilding || rebuildDepth > 0 || itemReadyCancellable != nil {
+        if isHandlingTrackEnd || isRebuilding || rebuildDepth > 0 {
             pendingNextCount += 1
             pendingAdvanceAfterRebuild = true
             DromeDiagnostics.logPlayer("next coalesced (pending=\(pendingNextCount)) \(diagnosticStateLine())")
@@ -1622,6 +1653,7 @@ final class PlayerEngine: ObservableObject {
         let steps = max(1, count)
         guard !isHandlingTrackEnd else {
             pendingNextCount += steps
+            pendingAdvanceAfterRebuild = true
             return
         }
         if isRebuilding || rebuildDepth > 0 {
@@ -1765,6 +1797,9 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func playCurrentWhenReady() {
+        // Completions (seek, ready-wait, deferred resume) captured "play" when
+        // they started; the user may have paused since.
+        guard wantsToPlay else { return }
         let generation = playbackGeneration
         #if os(tvOS)
         if tvUsingAudioPlayer {
@@ -1829,6 +1864,7 @@ final class PlayerEngine: ObservableObject {
     /// Start AVPlayer transport. `playImmediately` when the buffer is already
     /// healthy — plain `play()` can no-op into paused after audio-session blips.
     private func startPlaybackTransport(item: AVPlayerItem, preferImmediate: Bool) {
+        guard wantsToPlay else { return }
         if preferImmediate, item.status == .readyToPlay, !item.isPlaybackBufferEmpty {
             player.automaticallyWaitsToMinimizeStalling = false
             player.playImmediately(atRate: 1.0)
@@ -1901,7 +1937,7 @@ final class PlayerEngine: ObservableObject {
                     DromeDiagnostics.logPlayer("ready-timeout without buffer → stall recover")
                     self.scheduleStallRecovery(reason: "ready-timeout", force: true)
                 }
-                self.flushPendingSharePlaySnapshotIfNeeded()
+                self.flushPendingSharePlayQueueIfNeeded()
             }
         }
         itemReadyCancellable = Publishers.Merge3(
@@ -1920,10 +1956,10 @@ final class PlayerEngine: ObservableObject {
                 self.itemReadyTimeout?.cancel()
                 self.itemReadyCancellable = nil
                 if self.recoverFailedItemOrSkip(reason: "item-failed-waiting") {
-                    self.flushPendingSharePlaySnapshotIfNeeded()
+                    self.flushPendingSharePlayQueueIfNeeded()
                     return
                 }
-                self.flushPendingSharePlaySnapshotIfNeeded()
+                self.flushPendingSharePlayQueueIfNeeded()
                 return
             }
             // First bytes arrived — clear slow-connection / first-byte watch.
@@ -1938,7 +1974,7 @@ final class PlayerEngine: ObservableObject {
                     && (item.isPlaybackLikelyToKeepUp
                         || self.bufferedAheadSeconds(item) >= 8)
                 self.startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
-                self.flushPendingSharePlaySnapshotIfNeeded()
+                self.flushPendingSharePlayQueueIfNeeded()
                 self.schedulePrefetchAfterPlayable()
             }
         }
@@ -1966,9 +2002,7 @@ final class PlayerEngine: ObservableObject {
             }
             .max() ?? 0
         let minBuffer: TimeInterval
-        if sharePlayActive {
-            minBuffer = 0.75
-        } else if current?.song.needsSoloStream == true {
+        if current?.song.needsSoloStream == true {
             minBuffer = 3.5
         } else {
             minBuffer = 1.75
@@ -2188,6 +2222,14 @@ final class PlayerEngine: ObservableObject {
         #endif
         // Seeking abandons an in-flight overlap blend.
         endOverlapCrossfade()
+        // Scrubbing back out of the end-of-song fade: bring the volume back
+        // (the fade only ever writes it down).
+        if !isInOutgoingCrossfadeWindow(at: time) {
+            let full = min(1.0, AudioFXController.shared.volume(for: current?.song)) * fadeInGain
+            if player.volume < full - 0.01, player.volume > 0.001 {
+                applyAudioFXVolume(animated: false)
+            }
+        }
         guard let item = player.currentItem else {
             setPlayhead(elapsed: max(0, time))
             pushNowPlayingInfo()
@@ -2217,6 +2259,7 @@ final class PlayerEngine: ObservableObject {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         seekEpoch += 1
         let epoch = seekEpoch
+        broadcastSharePlayIfNeeded()
         // Optimistic playhead — lyrics / scrub UI jump now; AV catches up async.
         pendingSeekTarget = requested
         setPlayhead(elapsed: requested, duration: itemDuration > 0 ? itemDuration : nil)
@@ -2737,6 +2780,7 @@ final class PlayerEngine: ObservableObject {
             AudioFocus.shared.claim(.music)
             onWillStartPlayback?()
             resumeAfterInterruption = false
+            audioSessionInterrupted = false
         }
         // Play first — session pin / artwork / scrobble used to run before
         // rebuild and added noticeable delay on downloaded taps.
@@ -2891,23 +2935,22 @@ final class PlayerEngine: ObservableObject {
         let bluetooth = isBluetoothRouteActive
         // Local files decode on-device — fine over A2DP. AirPlay still needs a
         // remote MP3 (can't ship local FLAC to the Apple TV / speaker).
-        // SharePlay also prefers remote MP3 so both phones buffer at similar rates.
-        if !airPlay, !sharePlayActive, let local = downloads.localURL(songId: song.id) {
+        if !airPlay, let local = downloads.localURL(songId: song.id) {
             return local
         }
         // Prefer a warm stream-cache MP3 only when we'd stream compressed
         // anyway (remote / cellular / BT). On LAN Wi‑Fi, skip the cache so
         // we don't keep playing leftover MP3 instead of FLAC.
         let wantCompressed = shouldUseResilientStream || bluetooth
-        if !airPlay, !sharePlayActive, wantCompressed,
+        if !airPlay, wantCompressed,
            let cached = streamCache.cachedURL(
             for: song.id,
             minimumBytes: Self.minimumStreamCacheBytes(for: song)) {
             return cached
         }
-        // AirPlay, Bluetooth, and SharePlay prefer server-side MP3 — faster to
-        // start, and A2DP/coordination stay reliable past the first buffer.
-        if airPlay || bluetooth || sharePlayActive {
+        // AirPlay and Bluetooth prefer server-side MP3 — faster to start,
+        // and A2DP stays reliable past the first buffer.
+        if airPlay || bluetooth {
             return client.streamURL(songId: song.id, compatibleWithAirPlay: true)
         }
         if shouldUseResilientStream {
@@ -3101,15 +3144,10 @@ final class PlayerEngine: ObservableObject {
             AVURLAssetPreferPreciseDurationAndTimingKey: false,
         ])
         let item = AVPlayerItem(asset: asset)
-        sharePlayBridge.remember(item, identity: Self.sharePlayContentID(for: song))
         // Hi-res FLAC needs a deep buffer on the network; local files should
         // start with no artificial forward-buffer wait.
         if isFile {
             item.preferredForwardBufferDuration = 0
-        } else if sharePlayActive {
-            // Coordinated playback waits for every phone — keep the buffer lean
-            // so one slow FLAC fill doesn't stall the whole jam.
-            item.preferredForwardBufferDuration = 12
         } else if song.needsSoloStream {
             item.preferredForwardBufferDuration = 90
         } else if shouldUseResilientStream {
@@ -3217,7 +3255,6 @@ final class PlayerEngine: ObservableObject {
         // Do not touch AVQueuePlayer here — removeAllItems() at every track
         // boundary was crashing FigFilePlayer on HDMI (err -12864).
         window.removeAll()
-        sharePlayBridge.reset()
         guard let current else {
             isRebuilding = false
             return
@@ -3349,12 +3386,6 @@ final class PlayerEngine: ObservableObject {
         itemReadyCancellable = nil
         itemReadyTimeout?.cancel()
         itemReadyTimeout = nil
-        // Suspend SharePlay coordination around tear-down, but do NOT
-        // re-coordinateWithSession every track — that crashed the coordinator.
-        let suspension = sharePlaySession.map { _ in
-            player.playbackCoordinator.beginSuspension(for: .dromeRebuilding)
-        }
-        sharePlayBridge.reset()
         // Mute + detach before inserting the next item so Bluetooth headphones
         // cannot keep draining the previous track's buffer alongside the new one.
         silenceAndClearPlayerQueue(reason: "rebuild")
@@ -3363,7 +3394,6 @@ final class PlayerEngine: ObservableObject {
         let rebuildGen = playbackGeneration
 
         guard let current else {
-            suspension?.end()
             if rebuildWindowGeneration == windowGeneration {
                 rebuildDepth = 0
                 isRebuilding = false
@@ -3377,7 +3407,6 @@ final class PlayerEngine: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                suspension?.end()
                 // Only the latest rebuild may clear the flag — an older Task
                 // finishing late must not touch depth owned by a newer one.
                 // (`return` can't transfer control out of a defer, so gate
@@ -3396,7 +3425,7 @@ final class PlayerEngine: ObservableObject {
                     if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
                         self.kickPlaybackIfNeeded()
                     }
-                    self.flushPendingSharePlaySnapshotIfNeeded()
+                    self.flushPendingSharePlayQueueIfNeeded()
                 }
             }
             guard self.rebuildWindowGeneration == windowGeneration,
@@ -3639,6 +3668,14 @@ final class PlayerEngine: ObservableObject {
     /// Re-activate the shared session after idle. If intent already says play
     /// but transport is parked, force-engage (same path as pause→play).
     private func reseatPlaybackAfterForeground(reason: String) {
+        // willEnterForeground and didBecomeActive both land here; a second
+        // pause→playImmediately cancelled the first.
+        if let last = lastForegroundReseatAt, Date().timeIntervalSince(last) < 1.5 { return }
+        lastForegroundReseatAt = Date()
+        // Opening Drome while it isn't playing (or a podcast owns audio) must
+        // not re-set the category — that glitched A2DP and stopped other apps.
+        guard AudioFocus.shared.isOwner(.music) || AudioFocus.shared.allowsRemotePlayback(for: .music),
+              wantsToPlay || audioSessionInterrupted || resumeAfterInterruption else { return }
         configureAudioSession(force: true)
         if audioSessionInterrupted || resumeAfterInterruption {
             clearInterruptedAndResumeIfNeeded(reason: reason)
@@ -3744,7 +3781,10 @@ final class PlayerEngine: ObservableObject {
                 // also arrive as override / config changes, and a missed pause
                 // here meant the next reseat played out of the phone speaker.
                 #if os(iOS)
-                if PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: previous, currentOutputs: now),
+                // During a call the route moves to the receiver and back on
+                // its own; headphonesLeftDuringInterruption() decides at .ended.
+                if !self.audioSessionInterrupted,
+                   PlaybackResilience.shouldPauseWhenRouteLost(previousOutputs: previous, currentOutputs: now),
                    self.wantsToPlay || self.isPlaying || self.resumeAfterInterruption
                 {
                     DromeDiagnostics.logPlayer(
@@ -3797,11 +3837,7 @@ final class PlayerEngine: ObservableObject {
         NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.configureAudioSession()
-                self?.activateAudioSession()
-                if self?.wantsToPlay == true {
-                    self?.playCurrentWhenReady()
-                }
+                self?.handleMediaServicesReset()
             }
             .store(in: &cancellables)
     }
@@ -3889,6 +3925,14 @@ final class PlayerEngine: ObservableObject {
                     if self.wantsToPlay, self.playheadRecentlyAdvanced(within: 1.5) {
                         self.clearStallRecoveryState(resetForcedResilient: false)
                     }
+                    // playImmediately turned stall-minimizing off to get going;
+                    // turn it back on for streams so a later dip rebuffers
+                    // instead of stuttering through an empty buffer.
+                    if !self.player.automaticallyWaitsToMinimizeStalling,
+                       let url = (self.player.currentItem?.asset as? AVURLAsset)?.url,
+                       !url.isFileURL {
+                        self.player.automaticallyWaitsToMinimizeStalling = true
+                    }
                     #endif
                 case .waitingToPlayAtSpecifiedRate:
                     // Buffering — keep the button on the sticky intent.
@@ -3926,7 +3970,10 @@ final class PlayerEngine: ObservableObject {
                         // including during post-rebuild quiet after idle.
                         // Skip while a local file is still opening (precise FLAC
                         // probes used to trip this and rebuild mid-start).
-                        if !self.isRebuilding {
+                        // A phone call / Siri paused us (resume comes at .ended),
+                        // or the ready-wait is holding play until packets land.
+                        if !self.isRebuilding, !self.audioSessionInterrupted,
+                           self.itemReadyCancellable == nil {
                             let loadingLocal: Bool = {
                                 guard let item = self.player.currentItem,
                                       let url = (item.asset as? AVURLAsset)?.url,
@@ -3995,6 +4042,30 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// mediaserverd restarted: every AVPlayer made before is dead and stays
+    /// silent. Make a new one and rebuild the song where it was.
+    private func handleMediaServicesReset() {
+        DromeDiagnostics.logIncident("media-services-reset", player: self)
+        configureAudioSession(force: true)
+        #if os(tvOS)
+        if tvUsingAudioPlayer {
+            activateAudioSession()
+            if wantsToPlay { tvAudio.play() }
+            return
+        }
+        #endif
+        endOverlapCrossfade()
+        unbindPlayerInstanceObservers()
+        let fresh = AVQueuePlayer()
+        configurePlayerInstance(fresh)
+        player = fresh
+        bindPlayerInstanceObservers()
+        window.removeAll()
+        guard current != nil else { return }
+        if wantsToPlay { activateAudioSession() }
+        performStreamFormatRebuild()
+    }
+
     private func unbindPlayerInstanceObservers() {
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
@@ -4044,6 +4115,8 @@ final class PlayerEngine: ObservableObject {
     /// fall back to a single-stream fade-out when overlap cannot run.
     private func applyMixTransitionFadeIfNeeded(elapsed: TimeInterval) {
         guard fadingPlayer == nil, !overlapHandoffInProgress else { return }
+        // Repeat-one replays this song: no fade, no handoff to the next one.
+        guard repeatMode != .one else { return }
         guard wantsToPlay, let song = current?.song else { return }
         let mode = AudioFXPreferences.mixTransitionMode
         guard mode != .off else { return }
@@ -4207,7 +4280,9 @@ final class PlayerEngine: ObservableObject {
         }
         #endif
         if repeatMode == .one {
+            endOverlapCrossfade()
             player.seek(to: .zero)
+            applyAudioFXVolume(animated: false)
             playCurrentWhenReady()
             scrobbleSubmission(current.song)
             return
@@ -4232,8 +4307,9 @@ final class PlayerEngine: ObservableObject {
     /// Start the next queued song on a fresh player item. Used for Next and
     /// natural end — never AVQueuePlayer.advance (races rebuild / Connect).
     private func advanceAfterCurrentEnds(playImmediately: Bool) {
-        advanceBy(1 + pendingNextCount, playImmediately: playImmediately)
+        let extra = pendingNextCount
         pendingNextCount = 0
+        advanceBy(1 + extra, playImmediately: playImmediately)
     }
 
     private func updateActionAtItemEnd() {
@@ -4708,25 +4784,26 @@ final class PlayerEngine: ObservableObject {
         }
         lastAudioSessionConfigAt = Date()
         #endif
-        if sharePlayActive {
-            // Not .mixWithOthers: a mixable session is "secondary" audio, and
-            // FaceTime asks secondary audio to be silenced and ducks it under
-            // the call (reports showed silenceHint=true, frames rendering, no
-            // sound). A plain .playback session still plays alongside the call
-            // in SharePlay, and the system's smart volume handles the voices.
-            try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-        } else {
-            #if os(tvOS)
-            try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-            #else
-            // Always re-apply .playback/.default — podcasts leave .spokenAudio
-            // sticky, which can force Bluetooth HFP and go silent after ~1 buffer.
+        // One plain .playback session, in a jam or not — what Apple Music
+        // uses. A mixable session (.mixWithOthers) is "secondary" audio that
+        // FaceTime silences under the call; SharePlay already lets a normal
+        // playback session run alongside FaceTime with smart volume.
+        #if os(tvOS)
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        #else
+        // Always re-apply .playback/.default — podcasts leave .spokenAudio
+        // sticky, which can force Bluetooth HFP and go silent after ~1 buffer.
+        // Long-form policy, like Aura and Apple Music: the system treats this
+        // as primary music (FaceTime/SharePlay ducks it, doesn't mute it).
+        do {
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        } catch {
             try? session.setCategory(
                 .playback,
                 mode: .default,
                 options: [.allowBluetoothA2DP])
-            #endif
         }
+        #endif
         activateSessionLoggingFailure(session)
     }
 
@@ -4764,8 +4841,10 @@ final class PlayerEngine: ObservableObject {
         nowPlaying.configureCommands()
         // Play must resume (not toggle) — the old playPause wiring paused
         // mid-buffer when CarPlay / lock screen re-sent Play.
+        // Play / toggle also work with focus vacant (cold launch with a
+        // restored queue, after the podcast player stops) — resume() claims it.
         nowPlaying.onPlay = { [weak self] in
-            guard AudioFocus.shared.isOwner(.music) else { return }
+            guard AudioFocus.shared.allowsRemotePlayback(for: .music) else { return }
             self?.resume()
         }
         nowPlaying.onPause = { [weak self] in
@@ -4773,7 +4852,7 @@ final class PlayerEngine: ObservableObject {
             self?.pause()
         }
         nowPlaying.onToggle = { [weak self] in
-            guard AudioFocus.shared.isOwner(.music) else { return }
+            guard AudioFocus.shared.allowsRemotePlayback(for: .music) else { return }
             self?.playPause()
         }
         nowPlaying.onNext = { [weak self] in
@@ -4841,6 +4920,14 @@ final class PlayerEngine: ObservableObject {
         switch type {
         case .began:
             if sharePlayActive { return }
+            // A stale "began" delivered as the app wakes from suspension has
+            // no matching .ended; acting on it switched recovery off.
+            if #available(iOS 16.0, tvOS 16.0, *),
+               let raw = info[AVAudioSessionInterruptionReasonKey] as? UInt,
+               AVAudioSession.InterruptionReason(rawValue: raw) == .appWasSuspended {
+                DromeDiagnostics.logPlayer("interruption began (app was suspended) → ignored")
+                return
+            }
             // Keep sticky wantsToPlay. Clearing it on began left Saturn paused
             // forever after AirPods route flaps that never delivered .ended /
             // .shouldResume (live report 2026-12-02).
@@ -4889,14 +4976,46 @@ final class PlayerEngine: ObservableObject {
             audioSessionInterrupted = false
             DromeDiagnostics.logPlayer(
                 "interruption ended shouldResume=\(shouldResume) canResume=\(canResume) headphonesLeft=\(headphonesLeft) otherApp=\(tookOver)")
-            if headphonesLeft || tookOver {
+            // The system's .shouldResume beats our "another app took over"
+            // guess (long alarms, Siri, VoIP without CallKit).
+            if headphonesLeft || (tookOver && !shouldResume) {
                 if wantsToPlay { pause() }
             } else if canResume {
                 resume()
+                retryResumeAfterInterruption()
             }
         @unknown default:
             break
         }
+    }
+
+    /// `.ended` often lands before the call has let go of the audio session,
+    /// so the first play is refused — and in the background nothing else
+    /// would try again until the app is opened. Keep the app alive briefly
+    /// and retry a few times.
+    private func retryResumeAfterInterruption() {
+        #if os(iOS)
+        var taskID = UIBackgroundTaskIdentifier.invalid
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "drome.resume") {
+            UIApplication.shared.endBackgroundTask(taskID)
+            taskID = .invalid
+        }
+        Task { @MainActor [weak self] in
+            defer {
+                if taskID != .invalid { UIApplication.shared.endBackgroundTask(taskID) }
+            }
+            for delay in [400, 1_200, 2_500] as [UInt64] {
+                try? await Task.sleep(nanoseconds: delay * 1_000_000)
+                guard let self, self.wantsToPlay, !self.audioSessionInterrupted,
+                      self.current != nil else { return }
+                if self.player.timeControlStatus == .playing, self.player.rate > 0.01 { return }
+                if self.isRebuilding { continue }
+                DromeDiagnostics.logPlayer("interruption resume retry after \(delay)ms \(self.diagnosticStateLine())")
+                self.activateAudioSession()
+                self.forceEngagePlayback(reason: "interruption-retry")
+            }
+        }
+        #endif
     }
 
     /// AirPods / route flaps often skip interruption `.ended`. Clear the
@@ -5007,7 +5126,6 @@ final class PlayerEngine: ObservableObject {
 
     private func scheduleStallRecovery(reason: String, force: Bool = false) {
         guard wantsToPlay, current != nil, !isRebuilding else { return }
-        if waitingForJam, !isHardFailureReason(reason) { return }
         // Don't fight a real phone-call interruption; route/foreground clears
         // audioSessionInterrupted when AirPods omit interruption.ended.
         if audioSessionInterrupted, !reason.contains("underrun") { return }
@@ -5052,7 +5170,6 @@ final class PlayerEngine: ObservableObject {
         // Recovery scheduled before an interruption began must not fire into
         // it (live report 2026-12-04: force-played onto the speaker mid-flap).
         if audioSessionInterrupted, !hard, !reason.contains("underrun") { return }
-        if waitingForJam, !hard { return }
         let piercesQuiet = PlaybackResilience.piercesRecoveryQuiet(reason)
         if isInRecoveryQuietPeriod, !piercesQuiet { return }
 
@@ -5320,6 +5437,7 @@ final class PlayerEngine: ObservableObject {
         if PlaybackResilience.playheadAdvanced(previous: lastObservedPlayhead, next: seconds) {
             if player.timeControlStatus == .playing, player.rate > 0.01 {
                 lastPlayheadAdvanceAt = Date()
+                stallStartedAt = nil
                 // Something really played, so the next refusal is track-specific again.
                 if seconds > 2, consecutiveUnplayableSkips > 0 { consecutiveUnplayableSkips = 0 }
             }
@@ -5401,8 +5519,12 @@ final class PlayerEngine: ObservableObject {
             silentBufferTicks = 0
             return
         }
-        if waitingForJam {
+        // Hard failures pierce the quiet period and a pending resume seek —
+        // a failed item never becomes seekable, so waiting on it sat dead ~10 s.
+        if item.status == .failed {
             silentBufferTicks = 0
+            pendingRecoveryResumeAt = nil
+            _ = recoverFailedItemOrSkip(reason: "failedToEnd")
             return
         }
         // Mid-track rebuild deliberately parks at 0 until seekWhenSeekable —
@@ -5416,14 +5538,15 @@ final class PlayerEngine: ObservableObject {
             silentBufferTicks = 0
             return
         }
-        let failed = item.status == .failed
-        // Hard failures pierce the quiet period — otherwise a bad cache file
-        // that dies during the post-rebuild quiet sits dead until the user skips.
-        if failed {
+        #if !os(tvOS)
+        // Paused on purpose while the first packets arrive — the ready-wait
+        // has its own timeout. Treating it as "stuck" soft-seeked and rebuilt
+        // slow-starting streams until they never started.
+        if itemReadyCancellable != nil, item.status != .failed {
             silentBufferTicks = 0
-            _ = recoverFailedItemOrSkip(reason: "failedToEnd")
             return
         }
+        #endif
         let pausedWhileWanting = PlaybackResilience.isPausedWhileWanting(
             wantsToPlay: true,
             isPaused: player.timeControlStatus == .paused,
@@ -5586,7 +5709,19 @@ final class PlayerEngine: ObservableObject {
                 player: self)
             clearStallRecoveryState(resetForcedResilient: false)
             isSlowConnection = true
-            // Do NOT auto-skip on a slow pipe — surface UI and keep waiting.
+            // Do NOT auto-skip on a slow pipe — surface UI, but keep trying
+            // (slowly). Returning for good left "playing" dead air forever.
+            let songID = song.id
+            slowConnectionRetryTask?.cancel()
+            slowConnectionRetryTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, !Task.isCancelled, self.wantsToPlay,
+                      self.current?.song.id == songID,
+                      !self.playheadRecentlyAdvanced(within: 3) else { return }
+                self.slowConnectionRetryTask = nil
+                self.stallRebuildCountForTrack = PlaybackResilience.maxRebuildsPerTrack - 1
+                self.rebuildFromCacheOrStream(position: self.recoveryElapsed(), reason: "slow-retry")
+            }
             return
         }
         // 2nd+ rebuild: nuke stream cache so we don't reattach a truncated file.
@@ -5805,8 +5940,19 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - SharePlay
 
+    // Done the way Aura does it (GPL-3.0 — see NOTICE): every phone plays the
+    // music itself and the phones keep in step with small state messages —
+    // song + Up Next, position, play/pause. On receipt: load the song if it
+    // differs, seek if more than 2 s off, match play/pause. No AVPlayer
+    // coordinator, so each phone keeps its normal playback and recovery.
+
     func startSharePlay() {
         SharePlayLauncher.start(from: self)
+    }
+
+    /// The launcher calls this before activating: our queue seeds the jam.
+    func markSharePlayStartedHere() {
+        sharePlayStartedHere = true
     }
 
     func attachSharePlaySession(_ session: GroupSession<DromeListenTogether>) {
@@ -5814,363 +5960,303 @@ final class PlayerEngine: ObservableObject {
     }
 
     func leaveSharePlay() {
+        let session = sharePlaySession
+        resetSharePlayState()
+        session?.leave()
+    }
+
+    private func resetSharePlayState() {
         sharePlaySessionTasks.forEach { $0.cancel() }
         sharePlaySessionTasks.removeAll()
-        sharePlayMessenger = nil
-        sharePlaySession?.leave()
+        sharePlaySendTask?.cancel()
+        sharePlaySendTask = nil
+        sharePlaySeekTask?.cancel()
+        sharePlaySeekTask = nil
         sharePlaySession = nil
+        sharePlayMessenger = nil
         sharePlayActive = false
         sharePlayParticipantCount = 0
         sharePlayDidSync = false
-        sharePlayRevision = 0
-        lastSharePlaySnapshot = nil
-        pendingSharePlaySnapshot = nil
-        configureAudioSession()
+        sharePlayStartedHere = false
+        lastSharePlayReceived = nil
+        sharePlayAdoptedUpcoming = nil
+        pendingSharePlayState = nil
     }
 
     private func joinSharePlay(_ session: GroupSession<DromeListenTogether>) {
-        sharePlaySessionTasks.forEach { $0.cancel() }
-        sharePlaySessionTasks.removeAll()
-        sharePlaySession?.leave()
-
+        let startedHere = sharePlayStartedHere
+        if let old = sharePlaySession, old !== session {
+            old.leave()
+        }
+        resetSharePlayState()
+        sharePlayStartedHere = startedHere
         sharePlaySession = session
-        sharePlayDidSync = false
-        sharePlayOrigin = UUID().uuidString
-        sharePlayRevision = 0
-        lastSharePlaySnapshot = nil
         let messenger = GroupSessionMessenger(session: session)
         sharePlayMessenger = messenger
 
-        // Listen before join() so the first catch-up / snapshot is not dropped.
-        sharePlaySessionTasks.append(Task { [weak self] in
-            for await (snapshot, _) in messenger.messages(of: SharePlaySnapshot.self) {
-                await self?.applySharePlaySnapshot(snapshot)
+        // Listen before join() so the first state isn't dropped.
+        sharePlaySessionTasks.append(Task { @MainActor [weak self] in
+            for await (state, _) in messenger.messages(of: SharePlayState.self) {
+                guard let self, self.sharePlaySession === session else { return }
+                self.receiveSharePlayState(state)
             }
         })
-        sharePlaySessionTasks.append(Task { [weak self] in
-            for await (_, _) in messenger.messages(of: SharePlayCatchUp.self) {
-                await MainActor.run {
-                    // Only answer catch-up once we have a queue worth sharing —
-                    // otherwise a cold joiner can echo an empty state.
-                    self?.broadcastSharePlay(force: true)
-                }
-            }
-        })
-        sharePlaySessionTasks.append(Task { [weak self] in
+        sharePlaySessionTasks.append(Task { @MainActor [weak self] in
             for await state in session.$state.values {
-                guard let self else { return }
-                if case .invalidated = state {
-                    self.sharePlaySession = nil
-                    self.sharePlayMessenger = nil
-                    self.sharePlayActive = false
-                    self.sharePlayParticipantCount = 0
-                    self.sharePlayDidSync = false
-                    self.pendingSharePlaySnapshot = nil
-                    self.configureAudioSession()
+                guard let self, self.sharePlaySession === session else { return }
+                if case .invalidated(let reason) = state {
+                    DromeDiagnostics.logPlayer("sharePlay ended (\(reason.localizedDescription))")
+                    self.resetSharePlayState()
+                    return
                 }
             }
         })
-        sharePlaySessionTasks.append(Task { [weak self] in
+        sharePlaySessionTasks.append(Task { @MainActor [weak self] in
             for await participants in session.$activeParticipants.values {
-                guard let self else { return }
-                let count = participants.count
-                let grew = count > self.sharePlayParticipantCount
-                self.sharePlayParticipantCount = count
-                // Existing members push state when someone new arrives.
-                if grew, self.sharePlayDidSync || self.current != nil {
-                    self.broadcastSharePlay(force: true)
+                guard let self, self.sharePlaySession === session else { return }
+                let grew = participants.count > self.sharePlayParticipantCount
+                self.sharePlayParticipantCount = participants.count
+                DromeDiagnostics.logPlayer("sharePlay participants=\(participants.count)")
+                // A newcomer gets the state straight away instead of waiting
+                // for the next change. Only a phone that has the state sends.
+                if grew, self.sharePlayDidSync {
+                    self.sendSharePlayState(force: true)
                 }
             }
         })
 
         session.join()
         sharePlayActive = true
-        configureAudioSession(force: true)
-        // Flip current item onto jam MP3 before coordinating — attaching the
-        // coordinator to a mid-buffer FLAC item caused long one-sided mute.
-        if current != nil {
-            if isPlayerTransitioning {
-                pendingNetworkRebuild = true
-            } else {
-                performStreamFormatRebuild()
-            }
+        if startedHere {
+            // Our queue is the jam's; if nothing is playing yet, the first
+            // song we start goes out to everyone.
+            sharePlayDidSync = true
+            if current != nil { sendSharePlayState(force: true) }
         }
-        player.playbackCoordinator.coordinateWithSession(session)
-        // Do NOT broadcast our local queue on join — a guest mid-song would
-        // overwrite the host. Pull theirs, and only seed if nobody answers.
-        requestSharePlayCatchUp()
-        ensureAutoplayBuffer()
-
-        sharePlaySessionTasks.append(Task { [weak self] in
-            for delay in [350_000_000, 1_000_000_000, 2_500_000_000] as [UInt64] {
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard let self, self.sharePlayActive else { return }
-                    if self.sharePlayDidSync {
-                        // Keep coordinated playhead honest after late joins.
-                        if self.sharePlayParticipantCount > 1 {
-                            self.broadcastSharePlay(force: false)
-                        }
-                        return
-                    }
-                    if self.sharePlayParticipantCount > 1 {
-                        // Others are in the jam — don't push our local queue over
-                        // theirs; keep asking until a snapshot lands.
-                        self.requestSharePlayCatchUp()
-                        return
-                    }
-                    // Nobody else here yet — seed the jam from this phone.
-                    if self.current != nil {
-                        DromeDiagnostics.logPlayer("sharePlay seed as host")
-                        self.sharePlayDidSync = true
-                        self.broadcastSharePlay(force: true)
-                    } else {
-                        self.requestSharePlayCatchUp()
-                    }
-                }
-            }
+        // A joiner waits for someone's state. If nobody answers (they're on
+        // an older Drome, or nobody is playing), seed it from this phone.
+        sharePlaySessionTasks.append(Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !Task.isCancelled, self.sharePlaySession === session,
+                  !self.sharePlayDidSync else { return }
+            DromeDiagnostics.logPlayer("sharePlay: no state from anyone → this phone leads")
+            self.sharePlayDidSync = true
+            if self.current != nil { self.sendSharePlayState(force: true) }
         })
+        DromeDiagnostics.logPlayer("sharePlay joined startedHere=\(startedHere) \(diagnosticStateLine())")
     }
 
-    private func makeSharePlaySnapshot() -> SharePlaySnapshot? {
-        guard let song = current?.song else { return nil }
-        let upcoming = peekUpcoming(limit: 24).map { SharePlayTrack(song: $0.song) }
-        return SharePlaySnapshot(
-            current: SharePlayTrack(song: song),
-            upcoming: upcoming,
-            isPlaying: wantsToPlay)
-    }
-
+    /// Something changed here (song, play/pause, seek, queue). Send once it
+    /// settles — a song change flips the song and the play state in a row.
     private func broadcastSharePlayIfNeeded() {
-        broadcastSharePlay(force: false)
-    }
-
-    private func broadcastSharePlay(force: Bool) {
-        guard sharePlayActive, !applyingSharePlay, let messenger = sharePlayMessenger else { return }
-        guard var snapshot = makeSharePlaySnapshot() else { return }
-        if let last = lastSharePlaySnapshot {
-            let sameTrack = Self.sharePlayContentID(for: last.current)
-                == Self.sharePlayContentID(for: snapshot.current)
-            // Still settling after someone else's change: our rebuild and
-            // track lookups would otherwise bounce their state straight back.
-            if !force, sameTrack, Date() < sharePlayEchoUntil { return }
-            // Play/pause rides on AVPlayer's coordinator; only a song or
-            // queue change needs a message.
-            if !force, sameTrack, snapshot.upcoming == last.upcoming { return }
-            if snapshot == last || (sameTrack && snapshot.upcoming == last.upcoming) {
-                // Re-send (catch-up) without inventing a newer change.
-                snapshot.revision = last.revision
-                snapshot.origin = last.origin
-            }
-        }
-        if snapshot.revision == 0 {
-            sharePlayRevision += 1
-            snapshot.revision = sharePlayRevision
-            snapshot.origin = sharePlayOrigin
-        }
-        lastSharePlaySnapshot = snapshot
-        DromeDiagnostics.logPlayer(
-            "sharePlay broadcast «\(snapshot.current.title)» playing=\(snapshot.isPlaying) upcoming=\(snapshot.upcoming.count) rev=\(snapshot.revision)")
-        Task {
-            try? await messenger.send(snapshot)
+        guard sharePlayActive, sharePlayDidSync, !applyingSharePlay else { return }
+        sharePlaySendTask?.cancel()
+        sharePlaySendTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.sendSharePlayState(force: false)
         }
     }
 
-    private func requestSharePlayCatchUp() {
+    private func makeSharePlayState() -> SharePlayState? {
+        guard let song = current?.song else { return nil }
+        return SharePlayState(
+            current: SharePlayTrack(song: song),
+            upcoming: peekUpcoming(limit: 50).map { SharePlayTrack(song: $0.song) },
+            position: max(0, accurateElapsed()),
+            isPlaying: wantsToPlay,
+            sentAt: Date())
+    }
+
+    private func sendSharePlayState(force: Bool, attempt: Int = 0) {
         guard sharePlayActive, let messenger = sharePlayMessenger else { return }
-        let ping = SharePlayCatchUp(token: UUID().uuidString)
-        Task {
-            try? await messenger.send(ping)
+        guard sharePlayDidSync, !applyingSharePlay else { return }
+        // Mid-load the playhead reads 0 — sending it would yank everyone back.
+        // Wait until the new song is actually in the player.
+        let loading = isPlayerTransitioning
+            || (wantsToPlay && player.currentItem?.status != .readyToPlay)
+            || sharePlaySeekTask != nil
+        if loading, attempt < 30 {
+            sharePlaySendTask?.cancel()
+            sharePlaySendTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.sendSharePlayState(force: force, attempt: attempt + 1)
+            }
+            return
         }
+        guard let state = makeSharePlayState() else { return }
+        if !force, isEchoOfLastReceived(state) { return }
+        DromeDiagnostics.logPlayer(String(
+            format: "sharePlay send «%@» pos=%.1f playing=%@ upcoming=%d",
+            state.current.title, state.position, state.isPlaying ? "yes" : "no", state.upcoming.count))
+        Task {
+            try? await messenger.send(state)
+        }
+    }
+
+    /// Our state is just what someone else told us (we adopted it): don't
+    /// send it back. Matches Aura's "same as they have, so it stops there"
+    /// without the round trip.
+    private func isEchoOfLastReceived(_ state: SharePlayState) -> Bool {
+        guard let (last, at) = lastSharePlayReceived else { return false }
+        guard last.current.contentID == state.current.contentID,
+              last.isPlaying == state.isPlaying else { return false }
+        let expected = last.isPlaying ? last.position + Date().timeIntervalSince(at) : last.position
+        guard abs(expected - state.position) < 2 else { return false }
+        let ours = state.upcoming.map(\.contentID)
+        let theirs = last.upcoming.map(\.contentID)
+        if ours == theirs || ours == sharePlayAdoptedUpcoming { return true }
+        // Still resolving their Up Next (or some songs aren't in our library):
+        // ours is their list with gaps. Sending it back would shrink theirs.
+        return Date().timeIntervalSince(at) < 15 && Self.isSubsequence(ours, of: theirs)
+    }
+
+    private static func isSubsequence(_ small: [String], of big: [String]) -> Bool {
+        var index = big.startIndex
+        for item in small {
+            guard let found = big[index...].firstIndex(of: item) else { return false }
+            index = big.index(after: found)
+        }
+        return true
+    }
+
+    private func receiveSharePlayState(_ state: SharePlayState) {
+        if isPlayerTransitioning || applyingSharePlay {
+            pendingSharePlayState = state
+            return
+        }
+        applySharePlayState(state)
     }
 
     /// Snapshots deferred during rebuild / buffer-wait used to sit forever.
-    private func flushPendingSharePlaySnapshotIfNeeded() {
-        guard sharePlayActive,
-              let pending = pendingSharePlaySnapshot,
-              !applyingSharePlay,
-              !isPlayerTransitioning else { return }
-        #if !os(tvOS)
-        // Don't tear down mid stall-recovery for a jam queue update unless the
-        // remote track actually changed.
-        if isInRecoveryQuietPeriod || stallForcedResilient {
-            let remoteID = Self.sharePlayContentID(for: pending.current)
-            let localID = current.map { Self.sharePlayContentID(for: $0.song) }
-            if localID == remoteID {
-                return
-            }
-        }
-        #endif
-        pendingSharePlaySnapshot = nil
-        Task { await applySharePlaySnapshot(pending) }
+    private func flushPendingSharePlayQueueIfNeeded() {
+        guard sharePlayActive, let pending = pendingSharePlayState,
+              !applyingSharePlay, !isPlayerTransitioning else { return }
+        pendingSharePlayState = nil
+        applySharePlayState(pending)
     }
 
-    private func applySharePlaySnapshot(_ snapshot: SharePlaySnapshot) async {
-        if isPlayerTransitioning || applyingSharePlay {
-            pendingSharePlaySnapshot = snapshot
-            return
-        }
-        if let last = lastSharePlaySnapshot, !snapshot.supersedes(last) {
-            DromeDiagnostics.logPlayer(
-                "sharePlay ignore stale «\(snapshot.current.title)» rev=\(snapshot.revision) ≤ \(last.revision)")
-            return
-        }
-        sharePlayRevision = max(sharePlayRevision, snapshot.revision)
+    private func applySharePlayState(_ state: SharePlayState) {
+        lastSharePlayReceived = (state, Date())
         let firstSync = !sharePlayDidSync
-        if snapshot == lastSharePlaySnapshot {
-            lastSharePlaySnapshot = snapshot
-            sharePlayDidSync = true
-            return
-        }
-        sharePlayEchoUntil = Date().addingTimeInterval(4)
-
-        applyingSharePlay = true
-        defer {
-            applyingSharePlay = false
-            if let pending = pendingSharePlaySnapshot {
-                pendingSharePlaySnapshot = nil
-                Task { await applySharePlaySnapshot(pending) }
-            } else {
-                ensureAutoplayBuffer()
-                flushPendingSharePlaySnapshotIfNeeded()
-            }
-        }
-
-        let currentMatches = current.map {
-            Self.sharePlayContentID(for: $0.song) == Self.sharePlayContentID(for: snapshot.current)
+        sharePlayDidSync = true
+        let sameSong = current.map {
+            Self.sharePlayContentID(for: $0.song) == state.current.contentID
         } ?? false
 
-        if currentMatches {
-            lastSharePlaySnapshot = snapshot
-            sharePlayDidSync = true
-            // Once in sync, AVPlayer's coordinator carries play/pause; doing
-            // it here too made the two phones fight over the state.
-            if firstSync, snapshot.isPlaying != wantsToPlay {
-                if snapshot.isPlaying {
-                    resume(bypassConnectGate: true)
-                } else {
-                    pause()
-                }
+        guard !sameSong else {
+            applyingSharePlay = true
+            let target = state.expectedPosition()
+            if abs(accurateElapsed() - target) > 2 {
+                DromeDiagnostics.logPlayer(String(
+                    format: "sharePlay seek %.1f → %.1f", accurateElapsed(), target))
+                seek(to: target)
             }
-            let upcoming = snapshot.upcoming
-            Task { @MainActor [weak self] in
-                guard let self, self.sharePlayActive else { return }
-                let upcomingSongs = await self.resolveSharePlayTracks(upcoming)
-                guard self.current.map({
-                    Self.sharePlayContentID(for: $0.song) == Self.sharePlayContentID(for: snapshot.current)
-                }) == true else { return }
-                self.userQueue = upcomingSongs.map { QueueItem(song: $0) }
-                self.contextQueue.removeAll()
-                self.resyncUpcomingWindow()
-                self.rebaselineSharePlay()
+            if state.isPlaying != wantsToPlay {
+                DromeDiagnostics.logPlayer("sharePlay \(state.isPlaying ? "play" : "pause") from another phone")
+                if state.isPlaying { resume(bypassConnectGate: true) } else { pause() }
             }
+            applyingSharePlay = false
+            adoptSharePlayUpcoming(state)
             return
         }
 
-        DromeDiagnostics.logPlayer(
-            "sharePlay apply «\(snapshot.current.title)» playing=\(snapshot.isPlaying)")
-        // Resolve the current track first and start immediately — waiting on
-        // the whole upcoming queue was the multi-second jam start lag.
-        guard let currentSong = await resolveSharePlayTrack(snapshot.current) else {
-            // Fall back to first resolvable upcoming track.
-            let upcomingSongs = await resolveSharePlayTracks(Array(snapshot.upcoming.prefix(4)))
-            guard let fallback = upcomingSongs.first else {
-                sharePlayNotice = "“\(snapshot.current.title)” isn’t in your library."
-                return
-            }
-            sharePlayNotice = "“\(snapshot.current.title)” isn’t in your library — playing the next shared track."
-            await startSharePlayQueue(
-                current: fallback,
-                upcoming: Array(upcomingSongs.dropFirst()),
-                snapshot: snapshot)
-            return
-        }
-
-        lastSharePlaySnapshot = snapshot
-        sharePlayDidSync = true
-        cancelAutoplayWork()
-        context = PlaybackContext(label: "Jam", kind: .mix)
-        fullContextSongs = [currentSong]
-        originalContextOrder = []
-        contextQueue = []
-        userQueue.removeAll()
-        history.removeAll()
-        setCurrent(QueueItem(song: currentSong), startPlaying: snapshot.isPlaying, allowLowRated: true)
-        NowPlayingPresenter.open()
-        sharePlayNotice = nil
-
-        let upcoming = snapshot.upcoming
+        DromeDiagnostics.logPlayer(String(
+            format: "sharePlay apply «%@» pos=%.1f playing=%@",
+            state.current.title, state.expectedPosition(), state.isPlaying ? "yes" : "no"))
+        applyingSharePlay = true
         Task { @MainActor [weak self] in
-            guard let self, self.sharePlayActive else { return }
-            let upcomingSongs = await self.resolveSharePlayTracks(upcoming)
-            guard self.current.map({
-                Self.sharePlayContentID(for: $0.song) == Self.sharePlayContentID(for: snapshot.current)
-            }) == true else { return }
-            self.userQueue = upcomingSongs.map { QueueItem(song: $0) }
-            self.contextQueue.removeAll()
-            self.fullContextSongs = [currentSong] + upcomingSongs
-            self.originalContextOrder = upcomingSongs.map { QueueItem(song: $0) }
+            guard let self else { return }
+            defer {
+                self.applyingSharePlay = false
+                self.flushPendingSharePlayQueueIfNeeded()
+            }
+            var currentSong = await self.resolveSharePlayTrack(state.current)
+            var rest = state.upcoming
+            if currentSong == nil {
+                while currentSong == nil, !rest.isEmpty {
+                    currentSong = await self.resolveSharePlayTrack(rest.removeFirst())
+                }
+                self.sharePlayNotice = currentSong == nil
+                    ? "“\(state.current.title)” isn’t in your library."
+                    : "“\(state.current.title)” isn’t in your library — playing the next shared song."
+            } else {
+                self.sharePlayNotice = nil
+            }
+            guard let currentSong, self.sharePlayActive,
+                  self.lastSharePlayReceived?.state == state else { return }
+            self.cancelAutoplayWork()
+            self.context = PlaybackContext(label: "Jam", kind: .mix)
+            self.fullContextSongs = [currentSong]
+            self.originalContextOrder = []
+            self.contextQueue = []
+            self.userQueue.removeAll()
+            self.history.removeAll()
+            if state.isPlaying {
+                AudioFocus.shared.claim(.music)
+                self.onWillStartPlayback?()
+            }
+            self.setCurrent(QueueItem(song: currentSong), startPlaying: state.isPlaying, allowLowRated: true)
+            if !state.isPlaying { self.pause() }
+            if firstSync { NowPlayingPresenter.open() }
+            // Join mid-song: seek once the new item can, using the sender's
+            // playhead as of *then* (opening the stream takes a moment).
+            if currentSong.id == state.current.id || Self.sharePlayContentID(for: currentSong) == state.current.contentID {
+                self.seekIntoSharedSong(state, songID: currentSong.id)
+            }
+            let upcoming = await self.resolveSharePlayTracks(rest)
+            guard self.current?.song.id == currentSong.id else { return }
+            self.userQueue = upcoming.map { QueueItem(song: $0) }
+            self.fullContextSongs = [currentSong] + upcoming
             self.resyncUpcomingWindow()
-            self.rebaselineSharePlay()
+            self.sharePlayAdoptedUpcoming = self.peekUpcoming(limit: 50).map {
+                Self.sharePlayContentID(for: $0.song)
+            }
         }
     }
 
-    /// After adopting someone else's queue, treat what we ended up with
-    /// (minus songs this library doesn't have) as the shared state, so the
-    /// difference isn't broadcast back as a new change.
-    private func rebaselineSharePlay() {
-        guard let last = lastSharePlaySnapshot, var local = makeSharePlaySnapshot() else { return }
-        guard Self.sharePlayContentID(for: local.current) == Self.sharePlayContentID(for: last.current)
-        else { return }
-        local.revision = last.revision
-        local.origin = last.origin
-        local.isPlaying = last.isPlaying
-        lastSharePlaySnapshot = local
-    }
-
-    /// Someone else in the jam pressed play/pause (the coordinator changed our
-    /// rate for them). Follow it in our own intent, otherwise the stall
-    /// watchdog sees "wants to play but paused" and un-pauses everyone.
-    private func observeCoordinatedRateChanges() {
-        NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] note in
-                // The engine swaps AVQueuePlayers; only listen to the live one.
-                guard let self, self.sharePlayActive, (note.object as AnyObject?) === self.player else { return }
-                guard note.userInfo?[AVPlayer.rateDidChangeOriginatingParticipantKey] != nil else { return }
-                let playing = self.player.rate > 0
-                guard playing != self.wantsToPlay else { return }
-                DromeDiagnostics.logPlayer("sharePlay group \(playing ? "play" : "pause") from another phone")
-                self.setPlaybackIntent(playing)
-                self.persistSessionSoon()
+    /// Seek the freshly loaded shared song to where the group is, once the
+    /// item is ready (seeking before that is lost).
+    private func seekIntoSharedSong(_ state: SharePlayState, songID: String) {
+        sharePlaySeekTask?.cancel()
+        guard state.expectedPosition() > 2 else { return }
+        sharePlaySeekTask = Task { @MainActor [weak self] in
+            defer { self?.sharePlaySeekTask = nil }
+            for _ in 0..<80 { // ~8 s
+                guard let self, !Task.isCancelled, self.current?.song.id == songID else { return }
+                if !self.isRebuilding, self.rebuildDepth == 0,
+                   self.player.currentItem?.status == .readyToPlay {
+                    let target = state.expectedPosition()
+                    DromeDiagnostics.logPlayer(String(format: "sharePlay join seek → %.1f", target))
+                    self.seek(to: target)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
             }
-            .store(in: &cancellables)
+        }
     }
 
-    /// The coordinator is holding playback until everyone has buffered the
-    /// same spot. That's not a stall; recovering from it restarts the song
-    /// for the whole group.
-    private var waitingForJam: Bool {
-        sharePlayActive && player.reasonForWaitingToPlay == .waitingForCoordinatedPlayback
-    }
-
-    private func startSharePlayQueue(
-        current: Song,
-        upcoming: [Song],
-        snapshot: SharePlaySnapshot
-    ) async {
-        lastSharePlaySnapshot = snapshot
-        sharePlayDidSync = true
-        cancelAutoplayWork()
-        context = PlaybackContext(label: "Jam", kind: .mix)
-        fullContextSongs = [current] + upcoming
-        originalContextOrder = upcoming.map { QueueItem(song: $0) }
-        contextQueue = originalContextOrder
-        userQueue.removeAll()
-        history.removeAll()
-        setCurrent(QueueItem(song: current), startPlaying: snapshot.isPlaying, allowLowRated: true)
-        NowPlayingPresenter.open()
+    /// Same song, new Up Next from someone else.
+    private func adoptSharePlayUpcoming(_ state: SharePlayState) {
+        let theirs = state.upcoming.map(\.contentID)
+        let ours = peekUpcoming(limit: 50).map { Self.sharePlayContentID(for: $0.song) }
+        guard theirs != ours, theirs != sharePlayAdoptedUpcoming else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let songs = await self.resolveSharePlayTracks(state.upcoming)
+            guard self.lastSharePlayReceived?.state == state,
+                  self.current.map({ Self.sharePlayContentID(for: $0.song) }) == state.current.contentID
+            else { return }
+            self.applyingSharePlay = true
+            self.userQueue = songs.map { QueueItem(song: $0) }
+            self.contextQueue.removeAll()
+            self.resyncUpcomingWindow()
+            self.applyingSharePlay = false
+            self.sharePlayAdoptedUpcoming = self.peekUpcoming(limit: 50).map {
+                Self.sharePlayContentID(for: $0.song)
+            }
+        }
     }
 
     private func resolveSharePlayTracks(_ tracks: [SharePlayTrack]) async -> [Song] {
@@ -6209,7 +6295,7 @@ final class PlayerEngine: ObservableObject {
         sharePlayContentID(title: track.title, artist: track.artist)
     }
 
-    static func sharePlayContentID(title: String, artist: String) -> String {
+    nonisolated static func sharePlayContentID(title: String, artist: String) -> String {
         "\(LibraryMatcher.normalize(title))|\(LibraryMatcher.normalize(artist))"
     }
 }
