@@ -1,13 +1,11 @@
 import SwiftUI
 
 /// Listen → Meditate: a greeting with your practice numbers, then Continue,
-/// Sleep, and every pack. Search covers pack and session titles, teachers
-/// and genres.
+/// Sleep, and every pack. The magnifying glass opens Find Meditations.
 struct MeditationsView: View {
     @EnvironmentObject private var library: MeditationLibrary
     @EnvironmentObject private var player: MeditationPlayer
     @Environment(\.dromeAccent) private var accent
-    @State private var query = ""
 
     var body: some View {
         ScrollView {
@@ -20,8 +18,6 @@ struct MeditationsView: View {
                     } else {
                         setupState
                     }
-                } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    searchResults
                 } else {
                     header
                     let resume = library.continueSessions
@@ -41,9 +37,19 @@ struct MeditationsView: View {
             .padding(.bottom, DromeTheme.Space.xl)
         }
         .refreshable { await library.refresh() }
-        .modifier(MeditationSearch(enabled: !library.packs.isEmpty, query: $query))
         .navigationTitle("Meditate")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    MeditationFinderView()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("Find meditations")
+                .accessibilityIdentifier("drome.meditation.find")
+            }
+        }
         .onAppear { library.refreshIfNeeded() }
     }
 
@@ -216,37 +222,6 @@ struct MeditationsView: View {
         }
     }
 
-    // MARK: Search
-
-    @ViewBuilder
-    private var searchResults: some View {
-        let results = library.search(query)
-        if results.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("Nothing matches “\(query)”.")
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 60)
-        } else {
-            if !results.packs.isEmpty {
-                packGrid("Packs", results.packs)
-            }
-            if !results.sessions.isEmpty {
-                sectionTitle("Sessions")
-                VStack(spacing: 4) {
-                    ForEach(results.sessions) { session in
-                        SessionRow(session: session, showPack: true)
-                    }
-                }
-                .padding(.horizontal, DromeTheme.Space.screen)
-            }
-        }
-    }
-
     // MARK: Setup
 
     private var setupState: some View {
@@ -300,21 +275,6 @@ struct MeditationsView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct MeditationSearch: ViewModifier {
-    let enabled: Bool
-    @Binding var query: String
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.searchable(text: $query,
-                               placement: .navigationBarDrawer(displayMode: .automatic),
-                               prompt: "Sleep, breathing, a teacher…")
-        } else {
-            content
         }
     }
 }

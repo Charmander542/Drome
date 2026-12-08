@@ -1,14 +1,19 @@
 import SwiftUI
 
-/// Full-screen session player: one calm color field, the art breathing in
-/// the middle, big round play button, ±15 s, a thin scrubber, and — for
-/// layered sessions — the voice slider.
+/// Full-screen session player. A calm drawn backdrop (nested arches by day,
+/// a crescent and sparkles at night), the title, the Ambiance ↔ Voice
+/// slider for layered sessions, one big play button, then a thin scrubber
+/// and a bottom row with AirPlay, the sleep timer and download.
 struct MeditationPlayerView: View {
     var onClose: () -> Void
 
     @EnvironmentObject private var player: MeditationPlayer
     @EnvironmentObject private var library: MeditationLibrary
+    @EnvironmentObject private var sleepTimer: SleepTimerController
+    @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showSleep = false
+    @State private var toast: String?
 
     var body: some View {
         if let session = player.session {
@@ -21,38 +26,60 @@ struct MeditationPlayerView: View {
     private func content(_ session: MeditationSession) -> some View {
         let palette = MeditationPalette.forSession(session)
         return ZStack {
-            LinearGradient(
-                colors: [palette.backdrop, palette.backdrop.opacity(0.82), Color.black.opacity(palette.isNight ? 0.55 : 0.28)],
-                startPoint: .top, endPoint: .bottom)
-                .background(Color.black)
+            MeditationPlayerBackdrop(
+                palette: palette,
+                seed: session.id,
+                night: palette.isNight,
+                animate: player.isPlaying && !reduceMotion)
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar(session)
-                Spacer(minLength: 12)
-                ZStack {
-                    BreathingHalo(color: palette.orb, active: player.isPlaying && !reduceMotion)
-                    MeditationArtwork(session: session, cornerRadius: 30, pixelSize: 900)
-                        .frame(width: 236, height: 236)
-                        .shadow(color: .black.opacity(0.22), radius: 24, y: 12)
-                }
-                .frame(height: 300)
 
-                VStack(spacing: 6) {
-                    Text(session.title)
-                        .font(.system(.title2, design: .rounded).weight(.bold))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                    Text(subtitle(session))
-                        .font(.subheadline.weight(.medium))
+                Spacer(minLength: 20)
+
+                VStack(spacing: 10) {
+                    Text(kicker(session))
+                        .font(.subheadline.weight(.semibold))
                         .opacity(0.8)
                         .lineLimit(1)
+                    Text(session.title)
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.7)
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 28)
-                .padding(.top, 8)
+                .padding(.horizontal, 32)
+                .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
 
-                Spacer(minLength: 16)
+                if !player.didFinish {
+                    if session.isLayered {
+                        VoiceMixSlider(
+                            value: player.voiceLevel,
+                            ink: .white,
+                            onChange: { player.setVoiceLevel($0) })
+                            .padding(.horizontal, 36)
+                            .padding(.top, 30)
+                    } else {
+                        lengthPill(session)
+                            .padding(.top, 18)
+                    }
+                }
+
+                if let error = player.errorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.black.opacity(0.3)))
+                        .padding(.top, 14)
+                        .padding(.horizontal, 24)
+                }
+
+                Spacer(minLength: 24)
 
                 if player.didFinish {
                     FinishedCard(
@@ -64,156 +91,362 @@ struct MeditationPlayerView: View {
                             player.stop()
                             onClose()
                         })
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, 24)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                } else if player.isPreparing {
-                    PreparingView(layered: session.isLayered)
-                        .padding(.bottom, 24)
+                    Spacer(minLength: 24)
                 } else {
+                    transport(palette)
+                    Spacer(minLength: 24)
                     MeditationScrubber(player: player, clock: player.clock)
                         .padding(.horizontal, 28)
-                    transport(palette)
-                        .padding(.top, 18)
+                        .opacity(player.isPreparing ? 0.4 : 1)
+                        .disabled(player.isPreparing)
                 }
 
-                if session.isLayered && !player.didFinish {
-                    VoiceMixSlider(
-                        value: player.voiceLevel,
-                        tint: palette.backdrop,
-                        ink: .white,
-                        onChange: { player.setVoiceLevel($0) })
-                        .padding(16)
-                        .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(Color.white.opacity(0.14)))
-                        .padding(.horizontal, 20)
-                        .padding(.top, 22)
-                }
-
-                if let error = player.errorMessage {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.white)
-                        .padding(10)
-                        .background(Capsule().fill(Color.black.opacity(0.3)))
-                        .padding(.top, 12)
-                }
-                Spacer(minLength: 24)
+                bottomRow(session)
+                    .padding(.top, 18)
+                    .padding(.bottom, 8)
             }
             .animation(.easeInOut(duration: 0.3), value: player.didFinish)
-            .animation(.easeInOut(duration: 0.3), value: player.isPreparing)
         }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Color.black.opacity(0.45)))
+                    .padding(.top, 60)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: toast)
         .preferredColorScheme(.dark)
+        .onChange(of: player.didFinish) { _, finished in
+            // "End of session" timers are spent once the session ends.
+            if finished { sleepTimer.consumeNaturalTrackEnd() }
+        }
+        .sheet(isPresented: $showSleep) {
+            SleepTimerSheet(
+                onSet: { minutes in
+                    flash(minutes > 0 ? "Sleep in \(minutes) min" : "Stops when the session ends")
+                },
+                onCleared: { flash("Sleep timer off") },
+                endOfTrackTitle: "End of session")
+                .environmentObject(sleepTimer)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
     }
 
-    private func subtitle(_ session: MeditationSession) -> String {
-        let length = MeditationFormat.minutes(player.duration > 0 ? player.duration : session.duration)
-        if let teacher = session.displayTeacher, teacher != session.packTitle {
-            return "\(teacher) · \(length)"
+    private func kicker(_ session: MeditationSession) -> String {
+        if let teacher = session.displayTeacher, teacher != session.packTitle, session.title == session.packTitle {
+            return teacher
         }
-        return session.title == session.packTitle ? length : "\(session.packTitle) · \(length)"
+        if session.title != session.packTitle { return session.packTitle }
+        return session.isSleep ? "Sleep" : "Meditation"
     }
+
+    private func lengthPill(_ session: MeditationSession) -> some View {
+        let length = player.duration > 0 ? player.duration : session.duration
+        return Label(MeditationFormat.minutes(length), systemImage: "clock")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color.white.opacity(0.14)))
+            .accessibilityLabel("Length \(MeditationFormat.minutes(length))")
+    }
+
+    // MARK: Top
 
     private func topBar(_ session: MeditationSession) -> some View {
         HStack {
-            Button(action: onClose) {
-                Image(systemName: "chevron.down")
-                    .font(.body.weight(.bold))
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Color.white.opacity(0.16)))
-            }
-            .accessibilityLabel("Close player")
-            Spacer()
-            Text(session.isSleep ? "SLEEP" : "MEDITATE")
-                .font(.caption.weight(.heavy))
-                .tracking(2)
-                .opacity(0.8)
-            Spacer()
             Menu {
                 Button(role: .destructive) {
                     player.stop()
                     onClose()
                 } label: {
-                    Label("End Session", systemImage: "xmark")
+                    Label("End Session", systemImage: "stop.fill")
+                }
+                if library.progress(for: session) != nil {
+                    Button {
+                        library.resetProgress(session)
+                    } label: {
+                        Label("Start Over Next Time", systemImage: "arrow.counterclockwise")
+                    }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.bold))
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(Color.white.opacity(0.16)))
+                circleIcon("ellipsis")
             }
             .accessibilityLabel("More")
+            Spacer()
+            Button(action: onClose) {
+                circleIcon("xmark")
+            }
+            .accessibilityLabel("Close player")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 20)
         .padding(.top, 8)
     }
 
+    private func circleIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.bold))
+            .frame(width: 42, height: 42)
+            .background(Circle().fill(Color.white.opacity(0.14)))
+    }
+
+    // MARK: Transport
+
     private func transport(_ palette: MeditationPalette) -> some View {
-        HStack(spacing: 44) {
+        HStack(spacing: 34) {
             Button { player.skipBackward() } label: {
                 Image(systemName: "gobackward.15")
-                    .font(.system(size: 28, weight: .semibold))
-                    .frame(width: 56, height: 56)
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(width: 52, height: 52)
             }
             .accessibilityLabel("Back 15 seconds")
 
             Button { player.playPause() } label: {
                 ZStack {
-                    Circle().fill(Color.white).frame(width: 86, height: 86)
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundStyle(palette.backdrop)
-                        .offset(x: player.isPlaying ? 0 : 3)
+                    Circle()
+                        .fill(Color(white: 0.92))
+                        .frame(width: 112, height: 112)
+                    if player.isPreparing {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(palette.isNight ? palette.backdrop : .black.opacity(0.7))
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 40, weight: .bold))
+                            .foregroundStyle(Color(white: 0.16))
+                            .offset(x: player.isPlaying ? 0 : 4)
+                    }
                 }
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+                .shadow(color: .black.opacity(0.2), radius: 16, y: 8)
             }
-            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(player.isPreparing ? "Loading" : (player.isPlaying ? "Pause" : "Play"))
 
             Button { player.skipForward() } label: {
                 Image(systemName: "goforward.15")
-                    .font(.system(size: 28, weight: .semibold))
-                    .frame(width: 56, height: 56)
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(width: 52, height: 52)
             }
             .accessibilityLabel("Forward 15 seconds")
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.white.opacity(0.9))
         .buttonStyle(.plain)
+    }
+
+    // MARK: Bottom row
+
+    private func bottomRow(_ session: MeditationSession) -> some View {
+        HStack {
+            AirPlayRoutePicker()
+                .frame(width: 44, height: 44)
+                .accessibilityLabel("Audio output")
+            Spacer()
+            sleepButton
+            Spacer()
+            downloadButton(session)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 28)
+    }
+
+    private var sleepButton: some View {
+        Button { showSleep = true } label: {
+            TimelineView(.periodic(from: .now, by: 15)) { _ in
+                HStack(spacing: 8) {
+                    Image(systemName: sleepTimer.isActive ? "moon.zzz.fill" : "moon.zzz")
+                    Text(sleepLabel)
+                        .monospacedDigit()
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(sleepTimer.isActive ? Color(white: 0.16) : .white)
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+                .background(Capsule().fill(sleepTimer.isActive ? Color(white: 0.92) : Color.white.opacity(0.14)))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sleep timer")
+        .accessibilityValue(sleepTimer.remainingLabel ?? "Off")
+    }
+
+    private var sleepLabel: String {
+        guard sleepTimer.isActive else { return "Sleep Timer" }
+        if sleepTimer.isEndOfTrack { return "End of session" }
+        guard let endsAt = sleepTimer.endsAt else { return "Sleep Timer" }
+        let minutes = max(1, Int(ceil(endsAt.timeIntervalSinceNow / 60)))
+        if minutes >= 60 {
+            let h = minutes / 60, m = minutes % 60
+            return m == 0 ? "\(h) hr" : "\(h) hr \(m) min"
+        }
+        return "\(minutes) min"
+    }
+
+    @ViewBuilder
+    private func downloadButton(_ session: MeditationSession) -> some View {
+        let ids = session.songs.map(\.id)
+        let downloaded = ids.allSatisfy { downloads.isDownloaded($0) }
+        let inFlight = ids.contains { downloads.liveProgress.contains($0) }
+        Button {
+            if downloaded {
+                for id in ids { downloads.remove(songId: id) }
+                flash("Download removed")
+            } else if inFlight {
+                downloads.cancel(songIds: ids)
+                flash("Download canceled")
+            } else {
+                downloads.download(session.songs, albumId: session.packID, albumName: session.packTitle)
+                flash("Downloading for offline")
+            }
+        } label: {
+            Group {
+                if inFlight && !downloaded {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: downloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
+                        .font(.title3.weight(.semibold))
+                }
+            }
+            .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(downloaded ? "Remove download" : (inFlight ? "Cancel download" : "Download"))
+    }
+
+    private func flash(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            if toast == text { toast = nil }
+        }
     }
 }
 
-/// Soft rings that slowly grow and shrink behind the art — breathe along.
-private struct BreathingHalo: View {
-    let color: Color
-    let active: Bool
-    @State private var inhale = false
+// MARK: - Backdrop
+
+/// Our own calm scene for the player: day sessions get nested arches rising
+/// from the bottom; sleep sessions get a big crescent and four-point
+/// sparkles that slowly twinkle while playing.
+struct MeditationPlayerBackdrop: View {
+    let palette: MeditationPalette
+    let seed: String
+    let night: Bool
+    let animate: Bool
 
     var body: some View {
         ZStack {
-            Circle().fill(color.opacity(0.16)).frame(width: 330, height: 330)
-                .scaleEffect(inhale ? 1.0 : 0.82)
-            Circle().fill(color.opacity(0.22)).frame(width: 290, height: 290)
-                .scaleEffect(inhale ? 1.0 : 0.86)
-        }
-        .onAppear { if active { start() } }
-        .onChange(of: active) { _, on in
-            if on {
-                start()
-            } else {
-                withAnimation(.easeInOut(duration: 1.2)) { inhale = false }
+            LinearGradient(
+                colors: night
+                    ? [palette.skyTop, palette.backdrop, palette.hillFront]
+                    : [palette.backdrop, palette.hillBack],
+                startPoint: .top, endPoint: .bottom)
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animate)) { context in
+                Canvas { ctx, size in
+                    let t = context.date.timeIntervalSinceReferenceDate
+                    if night {
+                        drawNight(&ctx, size: size, t: animate ? t : 0)
+                    } else {
+                        drawDay(&ctx, size: size, t: animate ? t : 0)
+                    }
+                }
             }
+            // Keep the controls readable near the bottom.
+            LinearGradient(colors: [.clear, .black.opacity(night ? 0.35 : 0.22)],
+                           startPoint: .center, endPoint: .bottom)
         }
+        .background(Color.black)
         .accessibilityHidden(true)
     }
 
-    private func start() {
-        // ~5 s in, ~5 s out: a slow, comfortable breath.
-        withAnimation(.easeInOut(duration: 5).repeatForever(autoreverses: true)) {
-            inhale = true
+    private func drawDay(_ ctx: inout GraphicsContext, size: CGSize, t: TimeInterval) {
+        // Nested arches like a doorway into the distance.
+        let bands = 6
+        let maxWidth = size.width * 1.25
+        let baseY = size.height * 0.30
+        let breathe = sin(t * 2 * .pi / 10) * 0.012   // ~10 s breath
+        for i in 0..<bands {
+            let f = CGFloat(i) / CGFloat(bands)
+            let w = maxWidth * (1 - f * 0.78) * (1 + breathe)
+            let x = (size.width - w) / 2
+            let top = baseY + f * size.height * 0.16
+            var arch = Path()
+            arch.move(to: CGPoint(x: x, y: size.height + 2))
+            arch.addLine(to: CGPoint(x: x, y: top + w / 2))
+            arch.addArc(center: CGPoint(x: size.width / 2, y: top + w / 2), radius: w / 2,
+                        startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+            arch.addLine(to: CGPoint(x: x + w, y: size.height + 2))
+            arch.closeSubpath()
+            let color = i.isMultiple(of: 2) ? palette.skyBottom : palette.hillFront
+            ctx.fill(arch, with: .color(color.opacity(0.16 + Double(f) * 0.12)))
         }
+    }
+
+    private func drawNight(_ ctx: inout GraphicsContext, size: CGSize, t: TimeInterval) {
+        // Crescent: a disc with an offset disc cut out, plus a faint glow.
+        let r = size.width * 0.34
+        let drift = sin(t * 2 * .pi / 14) * 4
+        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.24 + drift)
+        let glow = Path(ellipseIn: CGRect(x: center.x - r * 1.5, y: center.y - r * 1.5, width: r * 3, height: r * 3))
+        ctx.fill(glow, with: .radialGradient(
+            Gradient(colors: [palette.orb.opacity(0.14), .clear]),
+            center: center, startRadius: r * 0.6, endRadius: r * 1.5))
+        ctx.drawLayer { layer in
+            layer.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
+                       with: .color(palette.orb.opacity(0.32)))
+            layer.blendMode = .destinationOut
+            let cut = CGPoint(x: center.x + r * 0.42, y: center.y - r * 0.18)
+            layer.fill(Path(ellipseIn: CGRect(x: cut.x - r * 0.92, y: cut.y - r * 0.92, width: r * 1.84, height: r * 1.84)),
+                       with: .color(.black))
+        }
+
+        // Sparkles, placed the same way every time for this session.
+        var rng = SeededRandom(seed: MeditationPalette.stableHash(seed))
+        for i in 0..<14 {
+            let x = CGFloat(rng.next()) * size.width
+            let y = CGFloat(rng.next()) * size.height * 0.62
+            let s = 3 + CGFloat(rng.next()) * (i < 3 ? 9 : 4)
+            let phase = rng.next() * 2 * .pi
+            let twinkle = 0.55 + 0.45 * sin(t * 1.1 + phase)
+            ctx.fill(sparkle(at: CGPoint(x: x, y: y), size: s), with: .color(palette.orb.opacity(0.65 * twinkle)))
+        }
+    }
+
+    private func sparkle(at p: CGPoint, size s: CGFloat) -> Path {
+        var path = Path()
+        let inner = s * 0.22
+        for k in 0..<8 {
+            let angle = Double(k) * .pi / 4 - .pi / 2
+            let radius = k.isMultiple(of: 2) ? s : inner
+            let point = CGPoint(x: p.x + CGFloat(cos(angle)) * radius, y: p.y + CGFloat(sin(angle)) * radius)
+            if k == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        path.closeSubpath()
+        return path
     }
 }
 
-/// Thin progress bar with times; drag to scrub, the seek lands on release.
+private struct SeededRandom {
+    var state: UInt64
+    init(seed: UInt64) { state = seed == 0 ? 0x9E3779B97F4A7C15 : seed }
+    /// 0..<1
+    mutating func next() -> Double {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        return Double(state % 1_000_000) / 1_000_000
+    }
+}
+
+// MARK: - Scrubber
+
+/// Thin track with a round knob; elapsed and total underneath. Drag to
+/// scrub — the seek lands on release.
 private struct MeditationScrubber: View {
     let player: MeditationPlayer
     @ObservedObject var clock: PlaybackClock
@@ -223,13 +456,18 @@ private struct MeditationScrubber: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !clock.isPlaying || scrub != nil)) { context in
             let total = max(1, clock.duration)
             let elapsed = scrub.map { $0 * total } ?? min(total, clock.displayElapsed(at: context.date))
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 GeometryReader { geo in
                     let fraction = min(1, max(0, elapsed / total))
+                    let knob: CGFloat = scrub == nil ? 14 : 22
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.25)).frame(height: scrub == nil ? 4 : 8)
+                        Capsule().fill(Color.white.opacity(0.28)).frame(height: 3)
                         Capsule().fill(Color.white)
-                            .frame(width: max(4, geo.size.width * fraction), height: scrub == nil ? 4 : 8)
+                            .frame(width: max(3, geo.size.width * fraction), height: 3)
+                        Circle().fill(Color.white)
+                            .frame(width: knob, height: knob)
+                            .shadow(color: .black.opacity(0.2), radius: 4, y: 1)
+                            .offset(x: geo.size.width * fraction - knob / 2)
                     }
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
@@ -242,13 +480,13 @@ private struct MeditationScrubber: View {
                                 if let scrub { player.seek(to: scrub * total) }
                                 scrub = nil
                             })
-                    .animation(.easeOut(duration: 0.15), value: scrub == nil)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.75), value: scrub == nil)
                 }
-                .frame(height: 24)
+                .frame(height: 28)
                 HStack {
                     Text(MeditationFormat.clock(elapsed))
                     Spacer()
-                    Text("-" + MeditationFormat.clock(max(0, total - elapsed)))
+                    Text(MeditationFormat.clock(total))
                 }
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.8))
@@ -267,22 +505,7 @@ private struct MeditationScrubber: View {
     }
 }
 
-private struct PreparingView: View {
-    let layered: Bool
-
-    var body: some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.large)
-                .tint(.white)
-                .frame(width: 72, height: 72)
-            Text(layered ? "Bringing in the voice and music…" : "Loading your session…")
-                .font(.subheadline.weight(.medium))
-                .opacity(0.85)
-        }
-        .foregroundStyle(.white)
-    }
-}
+// MARK: - Finished
 
 private struct FinishedCard: View {
     let session: MeditationSession
