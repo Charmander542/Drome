@@ -337,6 +337,11 @@ struct RadioNowPlayingView: View {
     @Environment(\.dromeAccent) private var accent
     @Environment(\.dismiss) private var dismiss
     @State private var showOutput = false
+    @State private var wishBusy = false
+    @State private var wishAdded: Set<String> = []
+    @State private var wishChoices: [SpotifySearchHit] = []
+    @State private var wishChoicesFor: String?
+    @State private var toast: String?
 
     var body: some View {
         VStack(spacing: 24) {
@@ -367,6 +372,10 @@ struct RadioNowPlayingView: View {
                         .animation(.easeInOut, value: radio.streamTitle)
                     if radio.isBuffering && !radio.isPlaying {
                         Text("Tuning in…").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let song = RadioSongTitle(radio.streamTitle, station: station.name), session.wishlist != nil {
+                        wishlistButton(song)
+                            .padding(.top, 6)
                     }
                 }
             }
@@ -419,6 +428,224 @@ struct RadioNowPlayingView: View {
         }
         .onChange(of: radio.current?.id) { _, id in
             if id == nil { dismiss() }
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Color.black.opacity(0.6)))
+                    .padding(.top, 28)
+                    .padding(.horizontal, 24)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: toast)
+        .sheet(isPresented: Binding(
+            get: { wishChoicesFor != nil },
+            set: { if !$0 { wishChoicesFor = nil } })
+        ) {
+            RadioWishlistPicker(heard: wishChoicesFor ?? "", hits: wishChoices) { hit in
+                wishChoicesFor = nil
+                Task { await add(hit, key: radio.streamTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: Wishlist the song on air
+
+    private func wishlistButton(_ song: RadioSongTitle) -> some View {
+        let added = wishAdded.contains(song.raw)
+        return Button {
+            Task { await wishlist(song) }
+        } label: {
+            HStack(spacing: 6) {
+                if wishBusy {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: added ? "checkmark.circle.fill" : "plus.circle")
+                }
+                Text(added ? "On Your Wishlist" : "Add Song to Wishlist")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(added ? DromeTheme.contrastingInk(on: accent) : .white)
+            .padding(.horizontal, 16)
+            .frame(height: 38)
+            .background(Capsule().fill(added ? accent : Color.white.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+        .disabled(wishBusy || added)
+        .accessibilityLabel(added ? "On your wishlist" : "Add \(song.raw) to wishlist")
+        .accessibilityIdentifier("drome.radio.wishlist")
+    }
+
+    private func wishlist(_ song: RadioSongTitle) async {
+        guard let client = session.wishlist else { return }
+        wishBusy = true
+        defer { wishBusy = false }
+        do {
+            let hits = try await client.searchSpotify(query: song.query, limit: 8)
+                .filter { $0.kind.isEmpty || $0.kind == "track" }
+            let onAir = radio.streamTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard onAir == song.raw else {
+                flash("The song changed. Tap again for the new one.")
+                return
+            }
+            if let best = hits.first, song.matches(best) {
+                await add(best, key: song.raw)
+            } else if hits.isEmpty {
+                flash("Couldn't find “\(song.raw)” on Spotify")
+            } else {
+                wishChoices = hits
+                wishChoicesFor = song.raw
+            }
+        } catch {
+            flash(CompanionNetworkError.shortReason(for: error))
+        }
+    }
+
+    private func add(_ hit: SpotifySearchHit, key: String) async {
+        guard let client = session.wishlist else { return }
+        let link = hit.spotifyUrl.isEmpty ? "https://open.spotify.com/track/\(hit.spotifyId)" : hit.spotifyUrl
+        wishBusy = true
+        defer { wishBusy = false }
+        do {
+            _ = try await client.add(spotifyLink: link)
+            wishAdded.insert(key)
+            flash("Added “\(hit.title)” by \(hit.artist)")
+        } catch {
+            flash(CompanionNetworkError.shortReason(for: error))
+        }
+    }
+
+    private func flash(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            if toast == text { toast = nil }
+        }
+    }
+}
+
+/// The song a station says is on air ("Artist - Title"), cleaned up for a
+/// Spotify search and for checking that a result is really that song.
+struct RadioSongTitle {
+    let raw: String
+    let artist: String?
+    let title: String
+
+    init?(_ streamTitle: String?, station: String? = nil) {
+        let raw = (streamTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.count >= 3 else { return nil }
+        self.raw = raw
+        // Drop pieces that are the station plugging itself: "… - Classic Vinyl on walmradio.com".
+        let stationKey = Self.normalize(station ?? "")
+        let pieces = raw.components(separatedBy: " - ")
+            .flatMap { $0.components(separatedBy: " – ") }
+            .flatMap { $0.components(separatedBy: " — ") }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { piece in
+                guard !piece.isEmpty else { return false }
+                if piece.range(of: #"(https?://|www\.|\.(com|net|org|fm|radio|de|uk|ca)\b)"#,
+                               options: [.regularExpression, .caseInsensitive]) != nil { return false }
+                let key = Self.normalize(piece)
+                return stationKey.isEmpty || !(key.contains(stationKey) || stationKey.contains(key))
+            }
+        guard !pieces.isEmpty else { return nil }
+        if pieces.count >= 2 {
+            artist = pieces[0]
+            title = pieces[1...].joined(separator: " - ")
+        } else if let by = pieces[0].range(of: " by ", options: [.caseInsensitive, .backwards]) {
+            let t = pieces[0][..<by.lowerBound].trimmingCharacters(in: .whitespaces)
+            let a = pieces[0][by.upperBound...].trimmingCharacters(in: .whitespaces)
+            title = t.isEmpty ? pieces[0] : t
+            artist = a.isEmpty ? nil : a
+        } else {
+            artist = nil
+            title = pieces[0]
+        }
+    }
+
+    var query: String {
+        [artist, Self.stripExtras(title)].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// Title words match, and (when the station names one) the artist too.
+    func matches(_ hit: SpotifySearchHit) -> Bool {
+        let wantTitle = Self.normalize(Self.stripExtras(title))
+        let gotTitle = Self.normalize(Self.stripExtras(hit.title))
+        guard !wantTitle.isEmpty, !gotTitle.isEmpty,
+              wantTitle == gotTitle || wantTitle.contains(gotTitle) || gotTitle.contains(wantTitle) else { return false }
+        guard let artist else { return true }
+        let want = Self.normalize(artist)
+        let artists = hit.artist.split(separator: ",").map { Self.normalize(String($0)) }.filter { !$0.isEmpty }
+        return artists.contains { want.contains($0) || $0.contains(want) }
+    }
+
+    /// Drops "(Radio Edit)", "[Live]", "feat. …" and similar.
+    static func stripExtras(_ text: String) -> String {
+        var s = text.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*[\)\]]"#, with: "", options: .regularExpression)
+        if let r = s.range(of: #"\s+(feat\.?|ft\.?|featuring)\s+.*$"#, options: [.regularExpression, .caseInsensitive]) {
+            s.removeSubrange(r)
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func normalize(_ text: String) -> String {
+        let folded = text.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+            .replacingOccurrences(of: "&", with: "and")
+        return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+}
+
+/// When the station's title doesn't clearly match one Spotify track, pick it.
+private struct RadioWishlistPicker: View {
+    let heard: String
+    let hits: [SpotifySearchHit]
+    let onPick: (SpotifySearchHit) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(hits) { hit in
+                        Button { onPick(hit) } label: {
+                            HStack(spacing: 12) {
+                                AsyncImage(url: URL(string: hit.coverUrl)) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color.white.opacity(0.08)
+                                }
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(hit.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    Text([hit.artist, hit.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "plus.circle").foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("On air: \(heard)")
+                        .textCase(nil)
+                }
+            }
+            .navigationTitle("Which song?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
         }
     }
 }
