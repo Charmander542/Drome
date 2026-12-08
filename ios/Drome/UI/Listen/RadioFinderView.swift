@@ -127,7 +127,7 @@ struct RadioFinderView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    StationTile(monogram: station.previewStation.monogram, cornerRadius: 8)
+                    StationTile(station: station.previewStation, cornerRadius: 8, directoryFavicon: station.favicon)
                         .frame(width: 56, height: 56)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(station.displayName)

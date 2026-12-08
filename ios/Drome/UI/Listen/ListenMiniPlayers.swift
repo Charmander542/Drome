@@ -55,7 +55,8 @@ struct RadioMiniPlayerBar: View {
                 onOpen: onOpen,
                 onPlayPause: { radio.playPause() },
                 onSecondary: { radio.stop() },
-                clock: nil)
+                clock: nil,
+                artOverride: AnyView(StationTile(station: station, cornerRadius: 6)))
                 .accessibilityIdentifier("radio-mini-player")
         }
     }
@@ -238,10 +239,54 @@ struct LiveBadge: View {
 struct StationTile: View {
     let monogram: String
     var cornerRadius: CGFloat = DromeTheme.Radius.sm
+    /// When set, the station's logo (looked up online) covers the monogram.
+    var station: InternetRadioStation? = nil
+    var directoryFavicon: String? = nil
     @Environment(\.dromeAccent) private var accent
+    @State private var logo: UIImage?
+
+    init(monogram: String, cornerRadius: CGFloat = DromeTheme.Radius.sm) {
+        self.monogram = monogram
+        self.cornerRadius = cornerRadius
+    }
+
+    init(station: InternetRadioStation, cornerRadius: CGFloat = DromeTheme.Radius.sm,
+         directoryFavicon: String? = nil) {
+        monogram = station.monogram
+        self.cornerRadius = cornerRadius
+        self.station = station
+        self.directoryFavicon = directoryFavicon
+        _logo = State(initialValue: RadioLogos.shared.cachedLogo(for: station))
+    }
 
     var body: some View {
         GeometryReader { geo in
+            ZStack {
+                if let logo {
+                    // Logos are often transparent or not square: center on white.
+                    Color.white
+                    Image(uiImage: logo)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .padding(geo.size.width * 0.08)
+                } else {
+                    monogramTile(geo)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .accessibilityHidden(true)
+        .task(id: station?.streamUrl) {
+            guard let station, logo == nil else { return }
+            if let found = await RadioLogos.shared.logo(for: station, directoryFavicon: directoryFavicon),
+               !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.2)) { logo = found }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func monogramTile(_ geo: GeometryProxy) -> some View {
             ZStack {
                 LinearGradient(
                     colors: [accent.opacity(0.95), accent.opacity(0.45), Color.black.opacity(0.85)],
@@ -258,8 +303,5 @@ struct StationTile: View {
                     .lineLimit(1)
                     .padding(geo.size.width * 0.1)
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .accessibilityHidden(true)
     }
 }

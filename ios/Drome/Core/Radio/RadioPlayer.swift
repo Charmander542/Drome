@@ -357,9 +357,22 @@ final class RadioPlayer: NSObject, ObservableObject {
         info[MPNowPlayingInfoPropertyIsLiveStream] = true
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        if let logo = RadioLogos.shared.cachedLogo(for: current) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: logo.size) { _ in logo }
+        } else if logoLookupFor != current.streamUrl {
+            // Look the logo up once, then redraw the lock screen with it.
+            logoLookupFor = current.streamUrl
+            let station = current
+            Task { @MainActor [weak self] in
+                guard await RadioLogos.shared.logo(for: station) != nil,
+                      self?.current?.streamUrl == station.streamUrl else { return }
+                self?.updateNowPlaying()
+            }
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         #endif
     }
+    private var logoLookupFor: String?
 
     private func setupRemoteCommands() {
         #if os(iOS)

@@ -95,7 +95,7 @@ struct RadioView: View {
 
     private func onAirCard(_ station: InternetRadioStation) -> some View {
         HStack(spacing: 14) {
-            StationTile(monogram: station.monogram, cornerRadius: DromeTheme.Radius.md)
+            StationTile(station: station, cornerRadius: DromeTheme.Radius.md)
                 .frame(width: 84, height: 84)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -151,7 +151,7 @@ struct RadioView: View {
                             radio.play(station)
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                StationTile(monogram: station.monogram)
+                                StationTile(station: station)
                                     .frame(width: 120, height: 120)
                                 Text(station.name)
                                     .font(.caption.weight(.semibold))
@@ -183,7 +183,7 @@ struct RadioView: View {
                     if current { radio.playPause() } else { radio.play(station) }
                 } label: {
                     HStack(spacing: 12) {
-                        StationTile(monogram: station.monogram, cornerRadius: 6)
+                        StationTile(station: station, cornerRadius: 6)
                             .frame(width: 48, height: 48)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(station.name)
@@ -351,7 +351,7 @@ struct RadioNowPlayingView: View {
                 .padding(.top, 10)
             Spacer(minLength: 0)
             if let station = radio.current {
-                StationTile(monogram: station.monogram, cornerRadius: 18)
+                StationTile(station: station, cornerRadius: 18)
                     .frame(width: 240, height: 240)
                     .shadow(color: accent.opacity(0.35), radius: 30, y: 12)
                     .scaleEffect(radio.isPlaying ? 1 : 0.94)

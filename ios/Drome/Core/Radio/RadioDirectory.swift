@@ -14,11 +14,12 @@ struct DirectoryStation: Decodable, Identifiable, Hashable {
     let codec: String?
     let bitrate: Int?
     let clickcount: Int?
+    let favicon: String?
 
     var id: String { stationuuid }
 
     private enum CodingKeys: String, CodingKey {
-        case stationuuid, name, url, homepage, tags, country, countrycode, codec, bitrate, clickcount
+        case stationuuid, name, url, homepage, tags, country, countrycode, codec, bitrate, clickcount, favicon
         case urlResolved = "url_resolved"
     }
 
