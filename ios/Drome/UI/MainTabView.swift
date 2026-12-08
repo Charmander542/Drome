@@ -322,7 +322,7 @@ struct MainTabView: View {
                 popToRootTrigger: tabPopTriggers[AppNavigationRouter.Tab.home.rawValue],
                 isSelected: selectedTab == .home
             ) {
-                HomeView()
+                HomeView(isSelected: selectedTab == .home)
             }
             .opacity(selectedTab == .home ? 1 : 0)
             .allowsHitTesting(selectedTab == .home)

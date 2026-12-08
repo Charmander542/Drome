@@ -26,6 +26,14 @@ struct HomeView: View {
     @StateObject private var handoffs = HandoffInbox()
     @StateObject private var housemates = HousematesShelf()
     @Environment(\.scenePhase) private var scenePhase
+    /// Home stays mounted behind the other tabs (MainTabView's ZStack), so
+    /// `.task` runs once per login. Aura's TabView reloads Home each time
+    /// you come back to it — this is how Drome does the same.
+    var isSelected: Bool
+
+    init(isSelected: Bool = true) {
+        self.isSelected = isSelected
+    }
 
     private var hasCompanion: Bool { session.wishlist != nil }
     private var onPublicDemo: Bool { session.account.isPublicDemo }
@@ -144,6 +152,21 @@ struct HomeView: View {
             // while the app stayed alive never showed up. The 60s cache
             // throttle in loadHome keeps this cheap.
             Task { await loadHome(force: false) }
+        }
+        .onChange(of: isSelected) { _, selected in
+            // Back on Home: pick up albums added since (60 s throttle in loadHome).
+            guard selected else { return }
+            Task { await loadHome(force: false) }
+        }
+        .task(id: isSelected && scenePhase == .active) {
+            // Sitting on Home with the app open: check now and then, so new
+            // downloads show up without leaving the tab.
+            guard isSelected, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 180_000_000_000)
+                guard !Task.isCancelled else { return }
+                await loadHome(force: false)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeLibraryIndexUpdated)) { note in
             // Navidrome finished a scan with new music — refetch newest now.
