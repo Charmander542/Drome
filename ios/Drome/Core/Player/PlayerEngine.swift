@@ -2765,7 +2765,7 @@ final class PlayerEngine: ObservableObject {
         eagerFormatRebuildSeek = false
         #if !os(tvOS)
         clearStallRecoveryState(resetForcedResilient: true)
-        streamCache.cancelPrefetch()
+        streamCache.cancelPrefetch(keeping: playItem.song.id)
         firstBufferLadderAttempt = 0
         forcedStreamBitRate = nil
         isSlowConnection = false
@@ -4204,7 +4204,36 @@ final class PlayerEngine: ObservableObject {
 
         let beatAligned = mode == .beatAligned
         crossfadeTask = Task { @MainActor [weak self] in
-            let steps = max(1, Int(length * 20))
+            // The next song is inserted async (EQ attach + first packets). Hold
+            // the outgoing song at its level until the incoming one is really
+            // playing — ramping on a schedule faded out into silence and then
+            // the next song popped in at full volume on remote streams.
+            var waited: TimeInterval = 0
+            while waited < 8 {
+                guard let self else { return }
+                if Task.isCancelled {
+                    self.endOverlapCrossfade()
+                    return
+                }
+                if self.player.timeControlStatus == .playing, self.player.rate > 0.01,
+                   self.player.currentItem?.status == .readyToPlay {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+                waited += 0.05
+            }
+            // Blend over what's left of the outgoing song (short bloom if it
+            // already ran out while we waited).
+            var rampLength = length
+            if waited > 0.1, let item = outgoing.currentItem {
+                let left = item.duration.seconds - item.currentTime().seconds
+                rampLength = left.isFinite ? min(length, max(0.5, left)) : length
+            }
+            if waited > 0.1 {
+                DromeDiagnostics.logPlayer(String(
+                    format: "overlap crossfade: incoming started after %.1fs → ramp %.1fs", waited, rampLength))
+            }
+            let steps = max(1, Int(rampLength * 20))
             for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(50))
                 guard let self else { return }
@@ -4693,20 +4722,54 @@ final class PlayerEngine: ObservableObject {
             return
         }
 
-        var excluding = Set(history.suffix(60).map(\.song.id))
-        excluding.formUnion(userQueue.map(\.song.id))
-        excluding.formUnion(contextQueue.map(\.song.id))
-        if let currentID = current?.song.id { excluding.insert(currentID) }
-        let seeds = history.suffix(8).map(\.song) + [current?.song].compactMap { $0 }
-        let songs: [Song]
-        if isNonstop {
-            songs = await provider.nonstopBatch(
-                seeds: seeds, excluding: excluding, session: nonstopSession, count: 20)
-        } else {
-            songs = await provider.nextBatch(seeds: seeds, excluding: excluding, count: 20)
+        // Between songs nothing is playing, so iOS may suspend us mid-fetch.
+        #if os(iOS)
+        var backgroundID = UIBackgroundTaskIdentifier.invalid
+        backgroundID = UIApplication.shared.beginBackgroundTask(withName: "drome.autoplay") {
+            UIApplication.shared.endBackgroundTask(backgroundID)
+            backgroundID = .invalid
         }
-        guard !Task.isCancelled, autoplayGeneration == generation else { return }
+        defer {
+            if backgroundID != .invalid { UIApplication.shared.endBackgroundTask(backgroundID) }
+        }
+        #endif
+        let seeds = history.suffix(8).map(\.song) + [current?.song].compactMap { $0 }
+        var songs: [Song] = []
+        // Infinite Shuffle must not stop on one bad fetch (server blip, a
+        // network hop, or a small library where the recent-history exclusion
+        // leaves nothing). Retry with backoff, loosening the exclusion.
+        for attempt in 0..<4 {
+            if attempt > 0 {
+                let delays: [UInt64] = [1, 3, 8]
+                DromeDiagnostics.logPlayer("autoplay: empty batch → retry #\(attempt) in \(delays[attempt - 1])s")
+                try? await Task.sleep(nanoseconds: delays[attempt - 1] * 1_000_000_000)
+                guard !Task.isCancelled, autoplayGeneration == generation else { return }
+                // Something got queued meanwhile (or the user moved on).
+                if playImmediately, !wantsToPlay { return }
+                if playImmediately, let next = peekUpcoming(limit: 1).first {
+                    consumeFromQueues(next)
+                    setCurrent(next, startPlaying: true)
+                    return
+                }
+            }
+            var excluding: Set<String> = []
+            if let currentID = current?.song.id { excluding.insert(currentID) }
+            if attempt < 2 {
+                excluding.formUnion(history.suffix(attempt == 0 ? 60 : 15).map(\.song.id))
+                excluding.formUnion(userQueue.map(\.song.id))
+                excluding.formUnion(contextQueue.map(\.song.id))
+            }
+            if isNonstop {
+                songs = await provider.nonstopBatch(
+                    seeds: seeds, excluding: excluding, session: nonstopSession, count: 20)
+            } else {
+                songs = await provider.nextBatch(seeds: seeds, excluding: excluding, count: 20)
+            }
+            guard !Task.isCancelled, autoplayGeneration == generation else { return }
+            if !songs.isEmpty { break }
+        }
         guard !songs.isEmpty else {
+            DromeDiagnostics.logIncident("autoplay: no songs after retries → pause", player: self)
             if playImmediately {
                 player.pause()
                 player.rate = 0
@@ -5650,7 +5713,7 @@ final class PlayerEngine: ObservableObject {
 
     private func rebuildFromCacheOrStream(position: TimeInterval, reason: String) {
         guard wantsToPlay, let song = current?.song else { return }
-        streamCache.cancelPrefetch()
+        streamCache.cancelPrefetch(keeping: song.id)
         // Instrumental trouble: fall back to the normal track first; the
         // ladder below then runs against that like any other rebuild.
         abandonSingAlongIfNeeded(reason: reason)

@@ -12,6 +12,10 @@ final class StreamCache {
     private let directory: URL
     private var inflight: [String: Task<URL, Error>] = [:]
     private var lastPrefetchIDs: [String] = []
+    /// Downloads started as background prefetch — the only ones
+    /// `cancelPrefetch` may kill. A download the player is waiting on (the
+    /// download-only fallback for a slow link) must survive rebuilds.
+    private var prefetchIDs: Set<String> = []
 
     /// Max files kept on disk.
     private let maxFiles = 24
@@ -46,12 +50,14 @@ final class StreamCache {
     }
 
     /// Download (or return cached) compressed MP3 for `song`.
-    func fileURL(for song: Song, maxBitRate: Int) async throws -> URL {
+    func fileURL(for song: Song, maxBitRate: Int, prefetch: Bool = false) async throws -> URL {
         if let cached = cachedURL(for: song.id) {
             touch(cached)
             return cached
         }
         if let existing = inflight[song.id] {
+            // The player needs a song we were only prefetching: keep it.
+            if !prefetch { prefetchIDs.remove(song.id) }
             return try await existing.value
         }
         let bitRate = maxBitRate
@@ -63,7 +69,14 @@ final class StreamCache {
                 maxBitRate: bitRate)
         }
         inflight[song.id] = task
-        defer { inflight[song.id] = nil }
+        if prefetch { prefetchIDs.insert(song.id) } else { prefetchIDs.remove(song.id) }
+        defer {
+            // Only clear our own entry — a newer download may have replaced it.
+            if inflight[song.id] == task {
+                inflight[song.id] = nil
+                prefetchIDs.remove(song.id)
+            }
+        }
         let url = try await task.value
         trim()
         DromeDiagnostics.logNetwork(
@@ -82,18 +95,21 @@ final class StreamCache {
         cancelPrefetch()
         lastPrefetchIDs = [song.id]
         Task { [weak self] in
-            _ = try? await self?.fileURL(for: song, maxBitRate: maxBitRate)
+            _ = try? await self?.fileURL(for: song, maxBitRate: maxBitRate, prefetch: true)
         }
         DromeDiagnostics.logNetwork("streamCache prefetch next \(song.id)")
     }
 
-    /// Cancel in-flight prefetch downloads (rebuild / skip).
-    func cancelPrefetch() {
-        let ids = Array(inflight.keys)
-        for id in ids {
+    /// Cancel in-flight prefetch downloads (rebuild / skip). Downloads the
+    /// player is waiting on, and `keeping` (the song now playing — a
+    /// prefetch of it is now its own download), are left alone.
+    func cancelPrefetch(keeping keepID: String? = nil) {
+        for id in prefetchIDs where id != keepID {
             inflight[id]?.cancel()
             inflight[id] = nil
         }
+        // A kept prefetch is promoted to a normal download.
+        prefetchIDs.removeAll()
         lastPrefetchIDs = []
     }
 

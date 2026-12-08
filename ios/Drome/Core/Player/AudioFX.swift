@@ -755,6 +755,11 @@ private struct BiquadCoeffs {
     static func peaking(freq: Float, gainDB: Float, sampleRate: Float, q: Float = 1.1) -> BiquadCoeffs {
         var c = BiquadCoeffs()
         if abs(gainDB) < 0.05 { return c }
+        // A band at or above Nyquist (16 kHz on 32 kHz audio, say) makes an
+        // unstable filter that blows up to NaN over and over — clicks and
+        // dropouts. Such a band has nothing to shape there: leave it flat.
+        let nyquistSafe = 0.45 * max(sampleRate, 1)
+        guard freq > 0, freq < nyquistSafe else { return c }
         let A = pow(10 as Float, gainDB / 40)
         let w0 = 2 * Float.pi * (freq / max(sampleRate, 1))
         let alpha = sin(w0) / (2 * q)
@@ -791,6 +796,10 @@ private final class TapStorage {
     private var sampleRate: Float = 44_100
     private var channelCount: Int = 2
     private var nonInterleaved = true
+    /// The filters work on Float32 samples. Anything else passes through
+    /// untouched instead of being misread as floats.
+    private var isFloat32 = true
+    private var bitsPerChannel = 32
     private var bandCount: Int = 10
 
     /// Flat coefficient banks: [channel * bandCount + band]
@@ -824,6 +833,8 @@ private final class TapStorage {
         sampleRate = format.mSampleRate > 0 ? Float(format.mSampleRate) : 44_100
         channelCount = max(1, Int(format.mChannelsPerFrame))
         nonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        bitsPerChannel = Int(format.mBitsPerChannel)
+        isFloat32 = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && format.mBitsPerChannel == 32
         wet = 0
         bandCount = processor?.bandFrequencies.count ?? 10
         let coeffCount = channelCount * bandCount
@@ -859,6 +870,30 @@ private final class TapStorage {
 
     private func peak(of bufferList: UnsafeMutablePointer<AudioBufferList>) -> Float {
         var peak: Float = 0
+        if !isFloat32 {
+            // Integer PCM: only tell silence (all zero) from sound.
+            for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
+                guard let raw = buffer.mData else { continue }
+                if bitsPerChannel == 16 {
+                    let data = raw.assumingMemoryBound(to: Int16.self)
+                    let n = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
+                    var i = 0
+                    while i < n {
+                        peak = max(peak, Float(abs(Int32(data[i]))) / Float(Int16.max))
+                        i += 4
+                    }
+                } else {
+                    let data = raw.assumingMemoryBound(to: UInt8.self)
+                    let n = Int(buffer.mDataByteSize)
+                    var i = 0
+                    while i < n {
+                        if data[i] != 0 { return 1 }
+                        i += 4
+                    }
+                }
+            }
+            return peak
+        }
         for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
             guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let n = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
@@ -877,6 +912,7 @@ private final class TapStorage {
             processor.noteRendered(frames: frameCount, sampleRate: sampleRate, peak: peak(of: bufferList))
         }
         guard frameCount > 0,
+              isFloat32,
               let processor,
               let smoothedGains,
               let targetGains,
