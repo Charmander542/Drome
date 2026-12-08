@@ -2,6 +2,9 @@ import Foundation
 import AVFoundation
 #if os(iOS)
 import UIKit
+#if os(iOS) && canImport(CallKit)
+import CallKit
+#endif
 #endif
 
 /// Lightweight on-disk breadcrumb log for post-crash / playback debugging.
@@ -210,11 +213,27 @@ enum DromeDiagnostics {
                    session.isOtherAudioPlaying ? "true" : "false",
                    session.secondaryAudioShouldBeSilencedHint ? "true" : "false",
                    session.sampleRate))
+        lines.append("audio options=\(session.categoryOptions.rawValue) outputMuted=\(Self.outputMutedLabel(session))")
+        #if os(iOS) && canImport(CallKit)
+        // A FaceTime or phone call owns the audio route; media under it can be
+        // ducked to near-silent even though the player is rendering.
+        let calls = CXCallObserver().calls
+        lines.append("calls active=\(calls.filter { !$0.hasEnded }.count) connected=\(calls.filter { $0.hasConnected && !$0.hasEnded }.count) onHold=\(calls.filter { $0.isOnHold }.count) outgoing=\(calls.filter { $0.isOutgoing && !$0.hasEnded }.count)")
+        #endif
         lines.append("audioFocus=\(AudioFocus.shared.ownerLabel) lastFocus=\(AudioFocus.shared.lastOwnerLabel)")
         lines.append(
             "prefs compressCellular=\(PlaybackPreferences.compressOnCellular) resilientRemote=\(PlaybackPreferences.resilientRemoteStreaming) cellularBitRate=\(PlaybackPreferences.cellularMaxBitRate) remoteBitRate=\(PlaybackPreferences.remoteMaxBitRate) remoteCoverMax=\(PlaybackPreferences.remoteCoverMaxSize)"
         )
         return lines
+    }
+
+    private static func outputMutedLabel(_ session: AVAudioSession) -> String {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            return session.isOutputMuted ? "true" : "false"
+        }
+        #endif
+        return "n/a"
     }
 
     private static func formatLine(_ message: String, category: Category) -> String {
