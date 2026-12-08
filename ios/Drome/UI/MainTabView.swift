@@ -464,7 +464,8 @@ struct MainTabView: View {
             solidTabItem(tab: .home, title: "Home", systemImage: "house.fill")
             solidTabItem(tab: .search, title: "Search", systemImage: "magnifyingglass")
             solidTabItem(tab: .library, title: "Your Library", systemImage: "rectangle.stack.fill")
-            solidTabItem(tab: .podcasts, title: "Listen", systemImage: "headphones")
+            solidTabItem(tab: .podcasts, title: "Podcasts, books, meditation and radio",
+                         systemImage: "headphones", showsTitle: false)
         }
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -483,7 +484,11 @@ struct MainTabView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func solidTabItem(tab: AppNavigationRouter.Tab, title: String, systemImage: String) -> some View {
+    /// `showsTitle: false` draws the icon alone; the label is kept invisible
+    /// so the icon sits at the same height as its neighbours, and VoiceOver
+    /// still reads `title`.
+    private func solidTabItem(tab: AppNavigationRouter.Tab, title: String, systemImage: String,
+                              showsTitle: Bool = true) -> some View {
         let selected = selectedTab == tab
         let ax = dynamicTypeSize.isAccessibilitySize
         return Button {
@@ -498,12 +503,14 @@ struct MainTabView: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                         .minimumScaleFactor(0.85)
+                        .opacity(showsTitle ? 1 : 0)
                 } else {
-                    Text(title)
+                    Text(showsTitle ? title : "Home")
                         .font(.system(size: 10, weight: .medium))
                         // Match main exactly at default/XXXL (no multilineTextAlignment).
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                        .opacity(showsTitle ? 1 : 0)
                 }
             }
             .foregroundStyle(selected ? dromeAccent : DromeTheme.muted)

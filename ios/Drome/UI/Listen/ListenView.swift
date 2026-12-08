@@ -72,49 +72,45 @@ struct ListenView: View {
         }
     }
 
-    /// Four pills don't fit a small phone, so the row scrolls sideways.
+    /// The selected section shows its icon and name; the others shrink to
+    /// icon-only circles, so all four fit on the narrowest phone.
     private var switcher: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                pills
-                    .padding(.horizontal, DromeTheme.Space.screen)
-            }
-            .onAppear { proxy.scrollTo(section, anchor: .center) }
-            .onChange(of: section) { _, next in
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(next, anchor: .center) }
-            }
-        }
-        .dromeIgnoreMiniPlayerScrollMargin()
-        .padding(.vertical, 8)
-        .background(DromeTheme.background.opacity(0.96))
-    }
-
-    private var pills: some View {
         HStack(spacing: 8) {
             ForEach(sections) { item in
                 let selected = item == section
                 Button {
-                    var txn = Transaction()
-                    txn.disablesAnimations = true
-                    withTransaction(txn) { storedSection = item.rawValue }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                        storedSection = item.rawValue
+                    }
                 } label: {
-                    Label(item.title, systemImage: item.symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .labelStyle(.titleAndIcon)
-                        .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(selected ? DromeTheme.contrastingInk(on: accent) : Color.white)
-                        .background(
-                            Capsule().fill(selected ? accent : Color.white.opacity(0.1)))
-                        .contentShape(Capsule())
+                    HStack(spacing: 6) {
+                        Image(systemName: item.symbol)
+                            .font(.subheadline.weight(.semibold))
+                        if selected {
+                            Text(item.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .leading)))
+                        }
+                    }
+                    .frame(minWidth: 20)
+                    .padding(.horizontal, selected ? 14 : 11)
+                    .frame(height: 38)
+                    .foregroundStyle(selected ? DromeTheme.contrastingInk(on: accent) : Color.white)
+                    .background(Capsule().fill(selected ? accent : Color.white.opacity(0.1)))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("drome.listen.\(item.rawValue)")
-                .id(item)
             }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, DromeTheme.Space.screen)
+        .padding(.vertical, 8)
+        .background(DromeTheme.background.opacity(0.96))
     }
 }
 
