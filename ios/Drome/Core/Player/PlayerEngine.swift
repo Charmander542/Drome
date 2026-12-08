@@ -1465,11 +1465,39 @@ final class PlayerEngine: ObservableObject {
     // MARK: - Public API: transport
 
     func playPause() {
-        if wantsToPlay { pause() } else { resume() }
+        if wantsToPlay, !isSilentlyStuck { pause() } else { resume() }
     }
 
+    /// Intent says play but nothing is coming out: an interruption whose
+    /// `.ended` never arrived, or a stall recovery that gave up. Toggling on
+    /// intent alone made the headphone button *pause* here, so a press did
+    /// nothing and only opening the app (which cleared the intent) worked.
+    /// A brand-new item still loading (ready-wait) is not stuck — a press
+    /// there should pause. A second press soon after a stuck kick pauses,
+    /// so the listener can always stop it.
+    private var isSilentlyStuck: Bool {
+        guard wantsToPlay, current != nil else { return false }
+        if let kicked = lastStuckResumeAt, Date().timeIntervalSince(kicked) < 8 { return false }
+        if audioSessionInterrupted || resumeAfterInterruption { return true }
+        #if os(tvOS)
+        return false
+        #else
+        if isRebuilding || itemReadyCancellable != nil { return false }
+        let audible = player.timeControlStatus == .playing && player.rate > 0.01
+        return !audible && !playheadRecentlyAdvanced(within: 4)
+        #endif
+    }
+
+    private var lastStuckResumeAt: Date?
+    private var resumeVerifyTask: Task<Void, Never>?
+
     func resume(bypassConnectGate: Bool = false) {
+        let wasStuck = isSilentlyStuck
         let body = { [self] in
+            if wasStuck {
+                lastStuckResumeAt = Date()
+                DromeDiagnostics.logPlayer("resume while silently stuck → hard kick \(diagnosticStateLine())")
+            }
             AudioFocus.shared.claim(.music)
             onWillStartPlayback?()
             clearRemotePlayheadMirror()
@@ -1484,7 +1512,20 @@ final class PlayerEngine: ObservableObject {
                 return
             }
             #endif
+            #if os(tvOS)
             playCurrentWhenReady()
+            #else
+            if wasStuck {
+                // play() alone no-ops when AVPlayer is parked after a session
+                // blip; re-seat the session and force the transport.
+                configureAudioSession(force: true)
+                if player.currentItem?.status == .readyToPlay { player.pause() }
+                forceEngagePlayback(reason: "user-play paused-wanting")
+            } else {
+                playCurrentWhenReady()
+            }
+            #endif
+            verifyResumeStarted(stuck: wasStuck)
             persistSessionSoon()
         }
         if bypassConnectGate {
@@ -1494,7 +1535,43 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// A Play from headphones / lock screen usually arrives while Drome is in
+    /// the background. If that first attempt doesn't produce sound, nothing
+    /// else would try again until the app was opened — so keep the app awake
+    /// briefly and hand off to stall recovery.
+    private func verifyResumeStarted(stuck: Bool) {
+        #if os(iOS)
+        resumeVerifyTask?.cancel()
+        var taskID = UIBackgroundTaskIdentifier.invalid
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "drome.verify-resume") {
+            UIApplication.shared.endBackgroundTask(taskID)
+            taskID = .invalid
+        }
+        resumeVerifyTask = Task { @MainActor [weak self] in
+            defer {
+                if taskID != .invalid { UIApplication.shared.endBackgroundTask(taskID) }
+            }
+            for delay in [2_500, 4_000] as [UInt64] {
+                try? await Task.sleep(nanoseconds: delay * 1_000_000)
+                guard !Task.isCancelled, let self, self.wantsToPlay, self.current != nil else { return }
+                if self.playheadRecentlyAdvanced(within: 2) { return }
+                // Still opening a fresh item — its own timeout handles that.
+                if self.isRebuilding || (!stuck && self.itemReadyCancellable != nil) { continue }
+                let paused = self.player.timeControlStatus == .paused
+                DromeDiagnostics.logPlayer(
+                    "resume produced no audio after \(delay)ms → recover \(self.diagnosticStateLine())")
+                self.activateAudioSession()
+                self.scheduleStallRecovery(
+                    reason: paused ? "user-play paused-wanting" : "user-play waiting",
+                    force: true)
+            }
+        }
+        #endif
+    }
+
     func pause() {
+        resumeVerifyTask?.cancel()
+        resumeVerifyTask = nil
         setPlaybackIntent(false)
         resumeAfterInterruption = false
         // A ready-wait or seek finishing after this must not start audio.
