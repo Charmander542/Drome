@@ -319,11 +319,13 @@ struct SessionRow: View {
     @EnvironmentObject private var player: MeditationPlayer
     @EnvironmentObject private var downloads: DownloadManager
 
-    private var downloaded: Bool { session.songs.allSatisfy { downloads.isDownloaded($0.id) } }
+    /// The length a tap would play — what Download fetches too.
+    private var target: MeditationSession { library.preferredLength(of: session) }
+    private var downloaded: Bool { target.songs.allSatisfy { downloads.isDownloaded($0.id) } }
 
     var body: some View {
         let palette = MeditationPalette.forSession(session)
-        let current = player.session?.id == session.id
+        let current = player.session.map { session.isSameItem(as: $0) } ?? false
         let finished = library.isFinished(session)
         Button {
             if current { player.playPause() } else { player.play(session) }
@@ -371,15 +373,16 @@ struct SessionRow: View {
         .contextMenu {
             if downloaded {
                 Button(role: .destructive) {
-                    for song in session.songs { downloads.remove(songId: song.id) }
+                    for song in target.songs { downloads.remove(songId: song.id) }
                 } label: {
                     Label("Remove Download", systemImage: "trash")
                 }
             } else {
                 Button {
-                    downloads.download(session.songs, albumId: session.packID, albumName: session.packTitle)
+                    downloads.download(target.songs, albumId: session.packID, albumName: session.packTitle)
                 } label: {
-                    Label("Download", systemImage: "arrow.down.circle")
+                    Label(session.hasLengths ? "Download \(MeditationFormat.minutes(target.duration))" : "Download",
+                          systemImage: "arrow.down.circle")
                 }
             }
             if library.progress(for: session) != nil {

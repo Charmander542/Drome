@@ -194,23 +194,55 @@ final class MeditationLibrary: ObservableObject {
 
     // MARK: Progress & stats
 
+    /// For a session with several lengths, the most recently played one's.
     func progress(for session: MeditationSession) -> MeditationProgress? {
         _ = revision
-        return store.progress(for: session.id)
+        return session.allLengths
+            .compactMap { store.progress(for: $0.id) }
+            .max { $0.updatedAt < $1.updatedAt }
     }
 
     func isFinished(_ session: MeditationSession) -> Bool {
-        progress(for: session)?.finished == true
+        _ = revision
+        return session.allLengths.contains { store.progress(for: $0.id)?.finished == true }
+    }
+
+    /// Which length to start when a multi-length row is tapped: one you're
+    /// partway through, else the length you picked last time, else the shortest.
+    func preferredLength(of session: MeditationSession) -> MeditationSession {
+        let lengths = session.allLengths
+        guard lengths.count > 1 else { return session }
+        let started = lengths
+            .compactMap { length in store.progress(for: length.id).map { (length, $0) } }
+            .filter { !$0.1.finished && $0.1.position > 30 }
+            .max { $0.1.updatedAt < $1.1.updatedAt }
+        if let started { return started.0 }
+        if let key = session.groupKey,
+           let picked = UserDefaults.standard.string(forKey: "meditation.length." + key),
+           let match = lengths.first(where: { $0.id == picked }) {
+            return match
+        }
+        return lengths[0]
+    }
+
+    func rememberLength(_ session: MeditationSession) {
+        guard let key = session.groupKey else { return }
+        UserDefaults.standard.set(session.id, forKey: "meditation.length." + key)
     }
 
     /// Started but not finished, most recent first.
     var continueSessions: [MeditationSession] {
         _ = revision
-        let byID = Dictionary(allSessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Index every length, but list each session once.
+        let byID = Dictionary(
+            allSessions.flatMap { session in session.allLengths.map { ($0.id, session) } },
+            uniquingKeysWith: { a, _ in a })
+        var seen = Set<String>()
         return store.progress
             .filter { !$0.value.finished && $0.value.position > 30 }
             .sorted { $0.value.updatedAt > $1.value.updatedAt }
             .compactMap { byID[$0.key] }
+            .filter { seen.insert($0.id).inserted }
     }
 
     var stats: MeditationStats {
@@ -223,7 +255,7 @@ final class MeditationLibrary: ObservableObject {
     }
 
     func resetProgress(_ session: MeditationSession) {
-        store.clearProgress(for: session.id)
+        for length in session.allLengths { store.clearProgress(for: length.id) }
         revision &+= 1
     }
 }

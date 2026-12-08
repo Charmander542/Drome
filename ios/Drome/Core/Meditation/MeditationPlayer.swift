@@ -111,7 +111,20 @@ final class MeditationPlayer: ObservableObject {
     // MARK: - Public transport
 
     /// Load a session and start it from its resume point (or `position`).
-    func play(_ next: MeditationSession, from requested: TimeInterval? = nil) {
+    /// A session with several lengths starts the preferred one unless
+    /// `exactLength` (the player's length pill picked this one).
+    func play(_ chosen: MeditationSession, from requested: TimeInterval? = nil, exactLength: Bool = false) {
+        var next = chosen
+        if chosen.hasLengths {
+            if exactLength {
+                library.rememberLength(chosen)
+            } else if let session, chosen.isSameItem(as: session), voicePlayer.currentItem != nil {
+                // Tapping the row of what's playing: keep the current length.
+                next = session
+            } else {
+                next = library.preferredLength(of: chosen)
+            }
+        }
         if let session, session.id == next.id, voicePlayer.currentItem != nil {
             if didFinish && requested == nil {
                 seek(to: 0)
@@ -715,6 +728,13 @@ final class MeditationPlayer: ObservableObject {
         artworkTask = Task { [weak self] in
             // ImageLoader falls back to catalogue art when the server has none.
             guard let image = await ImageLoader.shared.image(for: url) else { return }
+            #if !os(tvOS)
+            // No lock-screen art beats Navidrome's grey record stand-in.
+            if let self {
+                let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: self.client)
+                if NavidromePlaceholderArt.matches(image, placeholder) { return }
+            }
+            #endif
             let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             guard let self, !Task.isCancelled, self.session?.id == session.id else { return }
             self.artwork = art

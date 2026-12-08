@@ -48,6 +48,24 @@ struct MeditationSession: Codable, Identifiable, Hashable {
     var duration: TimeInterval
     /// Position in the pack, from 0.
     var index: Int
+    /// The same session recorded in several lengths ("Session 3 · 10 min",
+    /// "· 15 min", …), shortest first, this one included. The pack lists one
+    /// row; the player's length pill switches between them. Nil when there's
+    /// only one length.
+    var lengths: [MeditationSession]?
+    /// Shared by every length of one session.
+    var groupKey: String?
+
+    /// Every length of this session (just itself when there's one).
+    var allLengths: [MeditationSession] { lengths ?? [self] }
+    var hasLengths: Bool { (lengths?.count ?? 0) > 1 }
+
+    /// Same row in a list: the same file, or another length of it.
+    func isSameItem(as other: MeditationSession) -> Bool {
+        if id == other.id { return true }
+        guard let groupKey else { return false }
+        return groupKey == other.groupKey
+    }
 
     var isLayered: Bool { voice != nil && background != nil }
     var isSleep: Bool { MeditationPairing.looksLikeSleep([title, packTitle, genre]) }
@@ -60,8 +78,78 @@ struct MeditationSession: Codable, Identifiable, Hashable {
         return trimmed
     }
 
-    /// "12 min"
-    var lengthText: String { MeditationFormat.minutes(duration) }
+    /// "12 min", or "10 · 15 · 20 min" / "1 hr · 8 hr" for several lengths.
+    var lengthText: String {
+        guard hasLengths, let lengths else { return MeditationFormat.minutes(duration) }
+        let labels = lengths.map { MeditationFormat.minutes($0.duration) }
+        if labels.allSatisfy({ $0.hasSuffix(" min") && !$0.contains("hr") }) {
+            return labels.map { $0.replacingOccurrences(of: " min", with: "") }
+                .joined(separator: " · ") + " min"
+        }
+        return labels.joined(separator: " · ")
+    }
+
+    /// "Session 3 · 10 min" → ("Session 3", "10 min"); also "Pack · 1 hr 2".
+    static func splitLength(_ title: String) -> (base: String, length: String)? {
+        let pattern = #"^(.+?)\s+·\s+(\d+(?:\.\d+)?\s*(?:hr|min)(?:\s+\d+\s*min)?)(?:\s+\d+)?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+              let base = Range(match.range(at: 1), in: title),
+              let length = Range(match.range(at: 2), in: title) else { return nil }
+        return (String(title[base]), String(title[length]))
+    }
+
+    /// Fold "<name> · <length>" sessions that share a name into one item.
+    static func mergingLengths(_ sessions: [MeditationSession], packID: String) -> [MeditationSession] {
+        var order: [String] = []
+        var groups: [String: [MeditationSession]] = [:]
+        var singles: [String: MeditationSession] = [:]
+        for session in sessions {
+            if !session.isLayered, let split = splitLength(session.title) {
+                let key = "len:" + split.base.lowercased()
+                if groups[key] == nil { order.append(key) }
+                var renamed = session
+                renamed.title = split.base
+                groups[key, default: []].append(renamed)
+            } else {
+                order.append("id:" + session.id)
+                singles["id:" + session.id] = session
+            }
+        }
+        var out: [MeditationSession] = []
+        for key in order {
+            if let single = singles[key] {
+                out.append(single)
+                continue
+            }
+            guard var members = groups[key] else { continue }
+            if members.count == 1 {
+                // One length only: keep its full title ("Pack · 1 hr").
+                out.append(sessions.first { $0.id == members[0].id } ?? members[0])
+                continue
+            }
+            members.sort { $0.duration < $1.duration }
+            let groupKey = packID + "|" + key
+            for i in members.indices { members[i].groupKey = groupKey }
+            var lead = members[0]
+            lead.lengths = members
+            out.append(lead)
+        }
+        for i in out.indices {
+            out[i].index = i
+            if var lengths = out[i].lengths {
+                for j in lengths.indices {
+                    lengths[j].index = i
+                    lengths[j].lengths = nil
+                }
+                // Each length can reach the others from the player.
+                let all = lengths
+                for j in lengths.indices { lengths[j].lengths = all }
+                out[i].lengths = lengths
+            }
+        }
+        return out
+    }
 
     static func sessions(for pack: MeditationPack, songs: [Song]) -> [MeditationSession] {
         let byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -74,7 +162,7 @@ struct MeditationSession: Codable, Identifiable, Hashable {
                 disc: $0.discNumber ?? 0,
                 number: $0.track ?? 0)
         }
-        return MeditationPairing.group(tracks).enumerated().map { index, group in
+        let grouped = MeditationPairing.group(tracks).enumerated().map { index, group in
             let voice = (group.single ?? group.voice).flatMap { byID[$0.id] }
             let background = group.isLayered ? group.background.flatMap { byID[$0.id] } : nil
             let id = [voice?.id, background?.id].compactMap { $0 }.joined(separator: "+")
@@ -92,6 +180,7 @@ struct MeditationSession: Codable, Identifiable, Hashable {
                 duration: group.duration,
                 index: index)
         }
+        return mergingLengths(grouped, packID: pack.id)
     }
 }
 
@@ -175,7 +264,7 @@ final class MeditationStore {
         statsKey = "meditation.stats.\(serverKey)"
         mixKey = "meditation.voiceLevel.\(serverKey)"
         packsKey = "meditation.packs.\(serverKey)"
-        sessionsKey = "meditation.sessions.\(serverKey)"
+        sessionsKey = "meditation.sessions.v2.\(serverKey)"
         let decoder = JSONDecoder()
         progress = defaults.data(forKey: progressKey)
             .flatMap { try? decoder.decode([String: MeditationProgress].self, from: $0) } ?? [:]

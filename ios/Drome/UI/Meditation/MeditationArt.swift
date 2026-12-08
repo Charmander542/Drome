@@ -180,14 +180,65 @@ struct MeditationArtwork: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: url) {
             guard let url else { return }
+            let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: session.client)
             if let cached = ImageLoader.shared.cachedImage(for: url) {
-                image = cached
+                if !NavidromePlaceholderArt.matches(cached, placeholder) { image = cached }
                 return
             }
             if let loaded = await ImageLoader.shared.image(for: url), !Task.isCancelled {
+                // Packs with no art get Navidrome's stock record image —
+                // keep the drawn scene instead.
+                guard !NavidromePlaceholderArt.matches(loaded, placeholder) else { return }
                 withAnimation(.easeOut(duration: 0.25)) { image = loaded }
             }
         }
+    }
+}
+
+/// Recognizes Navidrome's stand-in cover (the grey record) by asking the
+/// server for art that doesn't exist and remembering what comes back.
+@MainActor
+final class NavidromePlaceholderArt {
+    static let shared = NavidromePlaceholderArt()
+    private var cache: [String: [UInt8]] = [:]
+    private var inflight: [String: Task<[UInt8]?, Never>] = [:]
+
+    func fingerprint(client: SubsonicClient) async -> [UInt8]? {
+        guard let probe = client.coverArtURL(id: "al-drome-no-such-art", size: 300) else { return nil }
+        let key = probe.host ?? probe.absoluteString
+        if let known = cache[key] { return known }
+        if let running = inflight[key] { return await running.value }
+        let task = Task<[UInt8]?, Never> {
+            guard let image = await ImageLoader.shared.image(for: probe) else { return nil }
+            return Self.thumbnail(image)
+        }
+        inflight[key] = task
+        let print = await task.value
+        inflight[key] = nil
+        if let print { cache[key] = print }
+        return print
+    }
+
+    /// 8×8 greyscale, enough to tell one fixed image from real artwork.
+    nonisolated static func thumbnail(_ image: UIImage) -> [UInt8]? {
+        guard let cg = image.cgImage else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 64)
+        let made: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: 8, height: 8, bitsPerComponent: 8,
+                bytesPerRow: 8, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+            return true
+        }
+        return made ? pixels : nil
+    }
+
+    nonisolated static func matches(_ image: UIImage, _ placeholder: [UInt8]?) -> Bool {
+        guard let placeholder, let print = thumbnail(image) else { return false }
+        let diff = zip(print, placeholder).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        return diff / 64 < 6
     }
 }
 

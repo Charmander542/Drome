@@ -148,15 +148,47 @@ struct MeditationPlayerView: View {
         return session.isSleep ? "Sleep" : "Meditation"
     }
 
+    @ViewBuilder
     private func lengthPill(_ session: MeditationSession) -> some View {
         let length = player.duration > 0 ? player.duration : session.duration
-        return Label(MeditationFormat.minutes(length), systemImage: "clock")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Capsule().fill(Color.white.opacity(0.14)))
-            .accessibilityLabel("Length \(MeditationFormat.minutes(length))")
+        if session.hasLengths {
+            // Same session in other lengths: pick one right here.
+            Menu {
+                ForEach(session.allLengths) { option in
+                    Button {
+                        guard option.id != session.id else { return }
+                        player.play(option, exactLength: true)
+                    } label: {
+                        if option.id == session.id {
+                            Label(MeditationFormat.minutes(option.duration), systemImage: "checkmark")
+                        } else {
+                            Text(MeditationFormat.minutes(option.duration))
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                    Text(MeditationFormat.minutes(session.duration))
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.white.opacity(0.22)))
+            }
+            .accessibilityLabel("Length \(MeditationFormat.minutes(session.duration)). Change length")
+        } else {
+            Label(MeditationFormat.minutes(length), systemImage: "clock")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+                .accessibilityLabel("Length \(MeditationFormat.minutes(length))")
+        }
     }
 
     // MARK: Top
