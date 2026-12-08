@@ -77,7 +77,14 @@ final class StreamCache {
                 prefetchIDs.remove(song.id)
             }
         }
-        let url = try await task.value
+        let url: URL
+        do {
+            url = try await task.value
+        } catch {
+            DromeDiagnostics.logNetwork(
+                "streamCache failed \(song.id) «\(song.title)» prefetch=\(prefetch) \((error as NSError).domain)#\((error as NSError).code)")
+            throw error
+        }
         trim()
         DromeDiagnostics.logNetwork(
             "streamCache ready \(song.id) «\(song.title)» bytes=\(fileSize(url))")

@@ -3571,11 +3571,40 @@ final class PlayerEngine: ObservableObject {
                 && (self.shouldUseResilientStream || self.isBluetoothRouteActive)
             if shouldWarm, self.streamCache.cachedURL(for: song.id) == nil {
                 Task { [weak self] in
-                    _ = try? await self?.streamCache.fileURL(
-                        for: song, maxBitRate: self?.resilientMaxBitRate ?? 192)
+                    guard (try? await self?.streamCache.fileURL(
+                        for: song, maxBitRate: self?.resilientMaxBitRate ?? 192)) != nil else { return }
+                    self?.handOffToCachedFile(songID: song.id)
                 }
             }
             self.scheduleLosslessAhead()
+        }
+    }
+
+    /// The whole song is now on disk but AVPlayer is still reading the live
+    /// HTTP transcode. That stream is the fragile part: it stops loading
+    /// partway (buffer runs dry → pause) and, because a transcode can't
+    /// honour byte ranges, a re-request can hand back the song from the top
+    /// (the "random restart"). Move to the file at the current position as
+    /// soon as it's safe, instead of waiting for it to break.
+    private func handOffToCachedFile(songID: String) {
+        Task { @MainActor [weak self] in
+            for _ in 0..<40 { // up to ~20 s
+                guard let self, let song = self.current?.song, song.id == songID,
+                      let item = self.player.currentItem,
+                      let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL else { return }
+                if !self.isRebuilding, !self.isPlayerTransitioning, !self.isInRecoveryQuietPeriod,
+                   self.pendingRecoveryResumeAt == nil, !self.audioSessionInterrupted,
+                   item.status == .readyToPlay {
+                    guard let target = self.playbackURL(for: song), target.isFileURL else { return }
+                    let position = self.recoveryElapsed()
+                    if self.duration > 0, self.duration - position < 8 { return }
+                    DromeDiagnostics.logPlayer(
+                        "stream cache complete → hand off HTTP to file at \(Int(position))s")
+                    self.performStreamFormatRebuild()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         }
     }
 
@@ -4049,8 +4078,12 @@ final class PlayerEngine: ObservableObject {
                         // probes used to trip this and rebuild mid-start).
                         // A phone call / Siri paused us (resume comes at .ended),
                         // or the ready-wait is holding play until packets land.
+                        // A rebuild's resume seek holds play until the new item
+                        // reaches the old position — that's not a dead state
+                        // (it triggered a second rebuild mid-recovery).
                         if !self.isRebuilding, !self.audioSessionInterrupted,
-                           self.itemReadyCancellable == nil {
+                           self.itemReadyCancellable == nil,
+                           self.pendingRecoveryResumeAt == nil {
                             let loadingLocal: Bool = {
                                 guard let item = self.player.currentItem,
                                       let url = (item.asset as? AVURLAsset)?.url,
@@ -5866,7 +5899,11 @@ final class PlayerEngine: ObservableObject {
         }
         // 2nd+ rebuild: nuke stream cache so we don't reattach a truncated file.
         // Skip for paused-wanting — the buffer was healthy; keep the warm file.
-        if PlaybackResilience.shouldInvalidateCache(
+        // Only when the stalled item *was* the cached file — an HTTP stall
+        // says nothing about it, and deleting a complete copy sent recovery
+        // back onto the same dying HTTP stream (and re-downloaded the song).
+        let playingFromFile = (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
+        if playingFromFile, PlaybackResilience.shouldInvalidateCache(
             rebuildAttempt: stallRebuildCountForTrack, reason: reason)
         {
             streamCache.invalidate(songID: song.id)
