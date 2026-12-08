@@ -3904,7 +3904,7 @@ final class PlayerEngine: ObservableObject {
                         if self.stallStartedAt == nil {
                             self.stallStartedAt = Date()
                             self.stallSoftSeekCount = 0
-                            DromeDiagnostics.logPlayer("stall begin \(self.diagnosticStateLine())")
+                            DromeDiagnostics.logPlayer("stall begin waiting=\(self.player.reasonForWaitingToPlay?.rawValue ?? "nil") \(self.diagnosticStateLine())")
                         }
                         self.scheduleStallRecovery(reason: "waiting")
                     }
@@ -4709,8 +4709,12 @@ final class PlayerEngine: ObservableObject {
         lastAudioSessionConfigAt = Date()
         #endif
         if sharePlayActive {
-            // Mix with FaceTime so Drome can play on each phone during the call.
-            try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+            // Not .mixWithOthers: a mixable session is "secondary" audio, and
+            // FaceTime asks secondary audio to be silenced and ducks it under
+            // the call (reports showed silenceHint=true, frames rendering, no
+            // sound). A plain .playback session still plays alongside the call
+            // in SharePlay, and the system's smart volume handles the voices.
+            try? session.setCategory(.playback, mode: .moviePlayback, options: [])
         } else {
             #if os(tvOS)
             try? session.setCategory(.playback, mode: .moviePlayback, options: [])
