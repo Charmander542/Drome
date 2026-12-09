@@ -351,6 +351,9 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 			}
 			w.setPhase("finishing", "syncing playlists")
 			w.syncSourcePlaylist(parent, e, e, true)
+			if err := w.store.recordArrival(e, time.Now()); err != nil {
+				logf("record arrival id=%d: %v", e.ID, err)
+			}
 			if err := w.store.delete(e.ID); err != nil {
 				logf("delete completed wishlist entry id=%d: %v", e.ID, err)
 				_ = w.store.setAcquired(e.ID, true)
@@ -439,6 +442,10 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 		// Use retagEntry (may be a Spotify Singles alternate) so findSongID
 		// matches the file we actually wrote; still refresh the source playlist.
 		w.syncSourcePlaylist(parent, e, &retagEntry, true)
+	}
+	// Tags as written (retagEntry may be a Spotify Singles alternate).
+	if err := w.store.recordArrival(&retagEntry, time.Now()); err != nil {
+		logf("record arrival id=%d: %v", e.ID, err)
 	}
 	if err := w.store.delete(e.ID); err != nil {
 		logf("delete completed wishlist entry id=%d: %v", e.ID, err)

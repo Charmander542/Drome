@@ -58,6 +58,7 @@ func (s *server) routes() http.Handler {
 	s.registerHousemateRoutes(mux)
 	s.registerSingalongRoutes(mux)
 	s.registerBookRoutes(mux)
+	s.registerArrivalRoutes(mux)
 	return logRequests(mux)
 }
 

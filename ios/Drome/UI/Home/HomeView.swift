@@ -319,6 +319,8 @@ struct HomeView: View {
         // Aura 60s throttle — keep the snapshot unless the user pulled.
         if !force, paintedFromCache, let savedAt = newestSavedAt,
            HomeRailCache.isFresh(savedAt) {
+            DromeDiagnostics.logNetwork(
+                "home newest: kept (\(Int(Date().timeIntervalSince(savedAt)))s old)")
             return
         }
 
@@ -327,7 +329,23 @@ struct HomeView: View {
             // leave Home hung forever on a wedged host.
             async let n = session.client.albumList(type: .newest, size: 20, timeout: 12)
             async let p = session.client.playlists(timeout: 12)
-            let (neu, lists) = try await (n, p)
+            let (fetched, lists) = try await (n, p)
+            var neu = fetched
+            // Songs from your wishlist join albums you may already have, and
+            // Navidrome only dates an album by when it first appeared — put
+            // the albums they just landed in up front.
+            if let wishlist = session.wishlist {
+                let arrived = await WishlistArrivals.albums(
+                    wishlist: wishlist, library: session.client, serverKey: serverKey)
+                if !arrived.isEmpty {
+                    neu = NewInLibrary.merge(
+                        arrived: arrived,
+                        newest: fetched.map { (item: $0, at: NewInLibrary.date($0.created)) },
+                        id: \.id)
+                }
+            }
+            DromeDiagnostics.logNetwork(
+                "home newest: fetched \(fetched.count), showing \(neu.count), first “\(neu.first?.name ?? "-")”\(force ? " (forced)" : "")")
             newest = neu
             HomeRailCache.storeNewest(neu, serverKey: serverKey)
             LibraryListCatalog.storePlaylists(lists, serverKey: serverKey)

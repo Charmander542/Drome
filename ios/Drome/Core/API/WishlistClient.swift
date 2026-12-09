@@ -28,6 +28,18 @@ struct WishlistEntry: Codable, Identifiable, Hashable {
     var sharedBy: String?
 }
 
+/// A wishlist song the companion finished downloading into the library.
+struct WishlistArrival: Codable, Identifiable, Hashable {
+    let id: Int64
+    var title: String
+    var artist: String
+    var album: String
+    var albumArtist: String?
+    var coverUrl: String?
+    var spotifyUrl: String?
+    var arrivedAt: String
+}
+
 /// A track the companion found outside the Navidrome library.
 struct OutsidePick: Codable, Identifiable, Hashable {
     var title: String
@@ -365,6 +377,14 @@ struct DromeWishlistClient {
     /// Live SpotiFLAC / wishlist download progress for the signed-in user.
     func downloadStatus() async throws -> WishlistDownloadStatus {
         try await send(WishlistDownloadStatus.self, path: "/wishlist/downloads", method: "GET")
+    }
+
+    /// Wishlist songs that finished downloading, newest first. Older
+    /// companion servers don't have this (HTTP 404 → error).
+    func arrivals(limit: Int = 40) async throws -> [WishlistArrival] {
+        struct Response: Decodable { var arrivals: [WishlistArrival] }
+        return try await send(Response.self, path: "/wishlist/arrivals", method: "GET",
+                              extraQuery: [URLQueryItem(name: "limit", value: String(limit))]).arrivals
     }
 
     func search(query: String, types: String = "track,album,playlist", limit: Int = 10) async throws -> [SpotifySearchHit] {
