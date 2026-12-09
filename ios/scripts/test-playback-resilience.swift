@@ -93,10 +93,11 @@ enum PlaybackResilienceTests {
             "empty buffer recovers at ~3s")
 
         print("=== corrupt cache loop ===")
-        expect(PlaybackResilience.shouldInvalidateCache(rebuildAttempt: 1), "1st rebuild nukes cache")
+        expect(!PlaybackResilience.shouldInvalidateCache(rebuildAttempt: 1), "1st rebuild reuses the saved copy")
+        expect(PlaybackResilience.shouldInvalidateCache(rebuildAttempt: 2), "2nd rebuild fetches it again")
         expect(
             !PlaybackResilience.shouldInvalidateCache(
-                rebuildAttempt: 1, reason: "paused-wanting-retry"),
+                rebuildAttempt: 2, reason: "paused-wanting-retry"),
             "paused-wanting keeps warm cache")
         expect(PlaybackResilience.maxRebuildsPerTrack == 3, "circuit breaker at 3")
 
@@ -172,11 +173,15 @@ enum PlaybackResilienceTests {
             "underrun never force-plays even if bufEmpty flag cleared")
         expect(
             PlaybackResilience.shouldInvalidateCache(
-                rebuildAttempt: 1, reason: "paused-wanting-underrun"),
-            "underrun rebuild may invalidate dead stream cache")
+                rebuildAttempt: 2, reason: "paused-wanting-underrun"),
+            "repeat underrun rebuild may refetch the saved copy")
         expect(
             !PlaybackResilience.shouldInvalidateCache(
-                rebuildAttempt: 1, reason: "paused-wanting"),
+                rebuildAttempt: 1, reason: "paused-wanting-underrun"),
+            "first underrun rebuild reuses the saved copy")
+        expect(
+            !PlaybackResilience.shouldInvalidateCache(
+                rebuildAttempt: 2, reason: "paused-wanting"),
             "healthy paused-wanting still keeps warm cache")
 
         print("=== soft seek policy ===")

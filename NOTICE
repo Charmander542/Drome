@@ -52,7 +52,12 @@ Adapted files include (non-exhaustive):
      dual-player overlap crossfade handoff from Aura crossfadeIfDue /
      equal-power cos/sin volume blend — Soft/Beat timing is Drome’s;
      SharePlay state sync from Aura SharePlay: messenger state on song /
-     play-pause / seek, 2 s drift correction, long-form audio policy)
+     play-pause / seek, 2 s drift correction, long-form audio policy;
+     gapless next-song queueing from Aura's queued-next AVQueuePlayer item)
+  - ios/Drome/Core/Player/TrackStreamLoader.swift
+    (resource-loader playback of songs saved to disk as they download, with
+     content type sniffed from the file's first bytes, from Aura
+     AudioCacheManager; resume / reconnect / transcode handling is Drome's)
   - ios/Drome/Core/Player/SharePlay.swift
     (Listen Together activity + shared state message from Aura SharePlay)
   - ios/Drome/UI/Player/NowPlayingView.swift

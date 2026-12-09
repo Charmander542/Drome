@@ -234,6 +234,9 @@ final class AppEnvironment: ObservableObject {
             session.player.shouldPauseAtNaturalTrackEnd = { [weak self] in
                 self?.sleepTimer.consumeNaturalTrackEnd() ?? false
             }
+            session.player.holdsNaturalTrackEnd = { [weak self] in
+                self?.sleepTimer.isEndOfTrack ?? false
+            }
         }
 
         NotificationCenter.default.post(name: .dromeSessionChanged, object: nil)

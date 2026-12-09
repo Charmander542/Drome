@@ -93,7 +93,7 @@ struct SettingsPlaybackView: View {
                 }
                 .pickerStyle(.menu)
             } footer: {
-                Text("Uses loudness tags from your server when present; otherwise a gentle fallback.")
+                Text("Uses loudness tags from your server when present; otherwise a gentle fallback. An album played in order is levelled as a whole.")
             }
             .listRowBackground(DromeTheme.elevated)
 

@@ -90,6 +90,9 @@ final class PlayerEngine: ObservableObject {
     var onWillStartPlayback: (() -> Void)?
     /// Sleep timer “end of track”: return `true` to pause instead of advancing.
     var shouldPauseAtNaturalTrackEnd: (() -> Bool)?
+    /// Sleep timer is set to stop after this song (read-only peek, unlike
+    /// `shouldPauseAtNaturalTrackEnd`): don't line up the next song gaplessly.
+    var holdsNaturalTrackEnd: (() -> Bool)?
     /// Connect gate: run `action` immediately and return `true`, or defer and return `false`.
     var localPlaybackGate: ((@escaping () -> Void) -> Bool)?
 
@@ -139,6 +142,8 @@ final class PlayerEngine: ObservableObject {
     /// Insert dry (no EQ tap) for the rest of this track — a late step of the
     /// paused-wanting ladder, in case the tap is what AVPlayer rejects.
     private var skipEqualizerForTrack = false
+    /// Album vs track ReplayGain for the playing song (see currentReplayGainVolume).
+    private var albumGainDecision: (itemID: UUID, useAlbum: Bool)?
     /// Last `setActive` failure, so a stuck loop logs it once, not every tick.
     private var lastAudioSessionActivationError: String?
     /// Last "forceEngage refused" detail, so repeats don't flood the report.
@@ -173,15 +178,13 @@ final class PlayerEngine: ObservableObject {
     private var overlapHandoffInProgress = false
     /// First-buffer ladder attempt for the current item (0 = baseline).
     private var firstBufferLadderAttempt = 0
-    /// Override bitrate for the next rebuildWindow (ladder / probe).
+    /// Override bitrate for the next direct-HTTP rebuild (first-buffer ladder).
     private var forcedStreamBitRate: Int?
     /// Wall-clock when the current item was inserted (first-byte watchdog).
     private var itemInsertedAt: Date?
     /// Separate from decode stalls — no loaded ranges yet.
     private var awaitingFirstByte = false
     private var firstByteWatchTask: Task<Void, Never>?
-    /// Cached link-probe result for the current host.
-    private var lastLinkProbe: (rttMs: Double, firstByteMs: Double, at: Date)?
     /// KVO / time-observer bindings for the current `player` instance only.
     private var playerInstanceCancellables = Set<AnyCancellable>()
     private var seekEpoch = 0
@@ -253,12 +256,21 @@ final class PlayerEngine: ObservableObject {
     /// swap (Content-Length streams) instead of waiting on seekable growth.
     private var eagerFormatRebuildSeek = false
     #if !os(tvOS)
-    /// Disk cache of compressed MP3 for Tailscale / cellular resilience.
-    private let streamCache: StreamCache
-    /// Finished original file for the next LAN track, so the changeover
-    /// doesn't wait on a fresh HTTP buffer.
-    private let losslessAhead: LosslessAheadCache
-    private var losslessWarmTask: Task<Void, Never>?
+    /// Downloads every streamed song to disk; AVPlayer reads from there and
+    /// never touches the network itself (see TrackStreamLoader).
+    private let trackLoader: TrackStreamLoader
+    /// The saved copy the current queue item reads, so a mid-song rebuild
+    /// keeps the same file instead of switching formats partway.
+    private var currentLoaderBinding: (itemID: UUID, variant: String)?
+    /// Songs whose original wouldn't decode: always fetch an MP3 copy.
+    private var loaderForceTranscode: Set<String> = []
+    private var loaderTargetsTask: Task<Void, Never>?
+    /// Fallback when a queued successor never took over at a track end.
+    private var gaplessEndWatchTask: Task<Void, Never>?
+    private var eqLateAttachTask: Task<Void, Never>?
+    /// Debounced attempt to line up the next song for a gapless hand-off.
+    private var successorTask: Task<Void, Never>?
+    private var lastLoaderStallLogAt: Date = .distantPast
     /// Coalesce stall recoveries so we don't rebuild in a loop.
     private var stallRecoveryTask: Task<Void, Never>?
     /// Escalation to rebuild — kept separate so soft seeks can't cancel it.
@@ -351,8 +363,7 @@ final class PlayerEngine: ObservableObject {
         #if os(tvOS)
         self.tvCache = TVPlaybackCache(client: client)
         #else
-        self.streamCache = StreamCache(client: client)
-        self.losslessAhead = LosslessAheadCache(client: client)
+        self.trackLoader = TrackStreamLoader(client: client)
         #endif
 
         // Prefer stalling briefly over underrunning / glitching on hiccups.
@@ -374,6 +385,9 @@ final class PlayerEngine: ObservableObject {
         observeNetworkStreamChanges()
         #if !os(tvOS)
         startPlaybackHealthProbe()
+        trackLoader.onCompleted = { [weak self] key in
+            Task { @MainActor [weak self] in self?.loaderDidComplete(key: key) }
+        }
         #endif
         lastAirPlayActive = isAirPlayRouteActive
         lastBluetoothRoute = isBluetoothRouteActive
@@ -453,6 +467,13 @@ final class PlayerEngine: ObservableObject {
         }
         #if !os(tvOS)
         parts.append("path:\(ConnectivityMonitor.lastInterfaceSummary)")
+        if let key = loaderKey(of: item), let load = trackLoader.status(key: key) {
+            let mb = { (bytes: Int64) in String(format: "%.1f", Double(bytes) / 1_048_576) }
+            let starved = load.starvedSince.map { String(format: " starved%.0fs", Date().timeIntervalSince($0)) } ?? ""
+            parts.append(
+                "load:\(TrackStreamLoader.variant(fromKey: key) ?? "?") \(mb(load.downloadedBytes))/\(load.totalBytes.map(mb) ?? "?")MB"
+                    + "\(load.isComplete ? " saved" : "")\(load.attempt > 0 ? " try\(load.attempt)" : "")\(starved)")
+        }
         parts.append("stallRebuilds:\(stallRebuildCountForTrack)")
         parts.append("softSeek:\(stallSoftSeekCount)")
         parts.append("forcedMP3:\(stallForcedResilient)")
@@ -468,9 +489,10 @@ final class PlayerEngine: ObservableObject {
         let assetURL = (item?.asset as? AVURLAsset)?.url
         let urlKind: String = {
             guard let assetURL else { return "none" }
-            if assetURL.isFileURL {
-                return assetURL.path.contains("DromeStreamCache") ? "streamCache" : "localFile"
-            }
+            if assetURL.isFileURL { return "localFile" }
+            #if !os(tvOS)
+            if TrackStreamLoader.isLoaderURL(assetURL) { return "loader" }
+            #endif
             return "http"
         }()
         var lines: [String] = [
@@ -479,11 +501,11 @@ final class PlayerEngine: ObservableObject {
             "  format suffix=\(song?.suffix ?? "?") contentType=\(song?.contentType ?? "?") duration=\(song?.duration.map(String.init) ?? "?")s bitRate=\(song?.bitRate.map(String.init) ?? "?")",
             "  playhead elapsed=\(String(format: "%.2f", elapsed)) accurate=\(String(format: "%.2f", accurateElapsed())) duration=\(String(format: "%.2f", duration))",
             "  intent wantsToPlay=\(wantsToPlay) isPlaying=\(isPlaying) rate=\(String(format: "%.2f", player.rate)) tcs=\(player.timeControlStatus.rawValue)",
-            "  volume player=\(String(format: "%.3f", player.volume)) fadeIn=\(String(format: "%.3f", fadeInGain)) replayGain=\(String(format: "%.3f", AudioFXController.shared.volume(for: song)))",
+            "  volume player=\(String(format: "%.3f", player.volume)) fadeIn=\(String(format: "%.3f", fadeInGain)) replayGain=\(String(format: "%.3f", currentReplayGainVolume())) albumGain=\(albumGainDecision?.useAlbum ?? false)",
             "  queues user=\(userQueue.count) context=\(contextQueue.count) history=\(history.count) window=\(window.count) contextLabel=\(context?.label ?? "nil")",
             "  transport rebuild=\(isRebuilding) depth=\(rebuildDepth) handlingEnd=\(isHandlingTrackEnd) pendingNext=\(pendingNextCount) pendingAdvance=\(pendingAdvanceAfterRebuild)",
             "  seek epoch=\(seekEpoch)/applied=\(appliedSeekEpoch)",
-            "  routes airPlay=\(isAirPlayRouteActive) bluetooth=\(isBluetoothRouteActive) resilient=\(shouldUseResilientStream)",
+            "  routes airPlay=\(isAirPlayRouteActive) bluetooth=\(isBluetoothRouteActive) compressed=\(prefersCompressedStream)",
             "  sharePlay active=\(sharePlayActive) participants=\(sharePlayParticipantCount) synced=\(sharePlayDidSync)",
             "  source kind=\(urlKind) url=\(DromeDiagnostics.redactedURL(assetURL))",
         ]
@@ -510,13 +532,18 @@ final class PlayerEngine: ObservableObject {
         let meter = EqualizerProcessor.shared.meter
         lines.append(
             "  output tap=\(player.currentItem?.audioMix != nil) silentRun=\(meter.silentRunMs)ms rendered=\(meter.renderedMs / 1000)s srcErrors=\(meter.sourceErrors) eqSilentRun=\(EqualizerProcessor.shared.eqMeter.silentRunMs)ms eqResets=\(EqualizerProcessor.shared.eqMeter.resets)")
-        if let song, let cached = streamCache.cachedURL(
-            for: song.id,
-            minimumBytes: Self.minimumStreamCacheBytes(for: song)) {
-            lines.append("  streamCache=hit \(DromeDiagnostics.redactedURL(cached))")
-        } else if song != nil {
-            lines.append("  streamCache=miss")
+        var loadKeys: [String] = []
+        if let key = loaderKey(of: item) { loadKeys.append(key) }
+        for entry in window.dropFirst() {
+            if let key = loaderKey(of: entry.playerItem) { loadKeys.append("\(key)") }
         }
+        for upcoming in peekUpcoming(limit: 2) {
+            if let source = loaderSource(for: upcoming.song), !loadKeys.contains(source.key) {
+                loadKeys.append(source.key)
+            }
+        }
+        lines.append(contentsOf: trackLoader.diagnosticLines(keys: loadKeys))
+        lines.append("  gapless window=\(window.count) actionAtEnd=\(player.actionAtItemEnd == .advance ? "advance" : "pause")")
         #endif
         let session = AVAudioSession.sharedInstance()
         let outs = session.currentRoute.outputs
@@ -586,24 +613,14 @@ final class PlayerEngine: ObservableObject {
         }
 
         if airFlip || btFlip {
+            // Bluetooth never changes the format any more (the phone decodes
+            // the saved file either way), so only AirPlay can land here.
             if currentStreamNeedsFormatRebuild() {
-                // MP3→FLAC (BT/AirPlay → phone speaker) mid-song is optional —
-                // keep the compressed stream until the next track so the
-                // playhead never tears down. Downgrades (FLAC→MP3) still rebuild.
-                let deferBluetooth = btFlip && !PlaybackResilience.shouldRebuildForBluetoothRouteChange(
-                    airPlayChanged: airFlip,
-                    itemFailed: player.currentItem?.status == .failed,
-                    stalledOrForcedResilient: stallForcedResilient)
-                if deferBluetooth || shouldDeferLosslessUpgradeRebuild() {
-                    DromeDiagnostics.logPlayer(
-                        deferBluetooth
-                            ? "bluetooth format change deferred → next track"
-                            : "route lossless upgrade deferred → next track")
-                    lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
-                        currentStreamCompressed: currentStreamIsCompressed(),
-                        routeWantsCompressed: shouldUseResilientStream
-                            || isBluetoothRouteActive
-                            || isAirPlayRouteActive)
+                if shouldDeferRouteFormatChange() {
+                    // AirPlay ended mid-song: the server MP3 plays fine on the
+                    // phone too — move to the saved-file path at the next song
+                    // instead of tearing the playhead down now.
+                    DromeDiagnostics.logPlayer("route format change deferred → next track")
                 } else {
                     let pending: ReferenceWritableKeyPath<PlayerEngine, Bool> =
                         airFlip ? \.pendingAirPlayRebuild : \.pendingBluetoothRebuild
@@ -631,28 +648,21 @@ final class PlayerEngine: ObservableObject {
         #endif
     }
 
-    /// True when the live item is compressed MP3 and the new route wants FLAC,
-    /// but playback is healthy — defer the upgrade to the next track.
-    private func shouldDeferLosslessUpgradeRebuild() -> Bool {
-        let wasCompressed = currentStreamIsCompressed() == true
-        guard let song = current?.song else { return false }
-        let wantCompressed = desiredStreamIsCompressed(for: song)
-        guard wasCompressed, !wantCompressed else { return false }
-        let itemFailed = player.currentItem?.status == .failed
-        return !PlaybackResilience.shouldRebuildForLosslessUpgrade(
-            wasCompressed: true,
-            nowCompressed: false,
-            itemFailed: itemFailed,
-            stalledOrForcedResilient: stallForcedResilient)
+    #if !os(tvOS)
+    /// The live item streams straight from the server and the route no
+    /// longer needs that (AirPlay ended): keep it until the next song unless
+    /// it's already in trouble.
+    private func shouldDeferRouteFormatChange() -> Bool {
+        guard !isAirPlayRouteActive,
+              let item = player.currentItem,
+              let url = (item.asset as? AVURLAsset)?.url,
+              !url.isFileURL, !TrackStreamLoader.isLoaderURL(url) else { return false }
+        return item.status != .failed && !stallForcedResilient
     }
+    #endif
 
-    private func desiredStreamIsCompressed(for song: Song) -> Bool {
-        let signature = desiredStreamFormatSignature(for: song)
-        return signature.hasPrefix("server-mp3") || signature == "cache-mp3"
-    }
-
-    /// True when the live item's format class differs from what `playbackURL`
-    /// would pick for the current route (skip no-op AirPlay↔BT rebuilds).
+    /// True when the live item's source class differs from what
+    /// `playbackSource` would pick for the current route.
     private func currentStreamNeedsFormatRebuild() -> Bool {
         guard let song = current?.song else { return false }
         let desired = desiredStreamFormatSignature(for: song)
@@ -661,30 +671,16 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func desiredStreamFormatSignature(for song: Song) -> String {
+        if song.isPreview { return "preview" }
         if singAlongURL(for: song) != nil { return "singalong" }
         #if os(tvOS)
         return "tv"
         #else
-        let airPlay = isAirPlayRouteActive
-        let bluetooth = isBluetoothRouteActive
-        if !airPlay, downloads.localURL(songId: song.id) != nil {
-            return "local"
-        }
-        let wantCompressed = shouldUseResilientStream || bluetooth
-        if !airPlay, wantCompressed,
-           streamCache.cachedURL(
-            for: song.id,
-            minimumBytes: Self.minimumStreamCacheBytes(for: song)) != nil {
-            return "cache-mp3"
-        }
-        if airPlay || bluetooth {
-            return "server-mp3-320"
-        }
-        if shouldUseResilientStream {
-            let bitRate = forcedStreamBitRate ?? probedOrBaselineBitRate()
-            return "server-mp3-\(bitRate)"
-        }
-        return "server-raw"
+        // AirPlay receivers fetch a plain server MP3 themselves.
+        if isAirPlayRouteActive { return "server-mp3-320" }
+        if downloads.localURL(songId: song.id) != nil { return "local" }
+        if trackLoader.isUsable { return "loader" }
+        return prefersCompressedStream ? "server-mp3-\(resilientMaxBitRate)" : "server-raw"
         #endif
     }
 
@@ -693,10 +689,13 @@ final class PlayerEngine: ObservableObject {
               let url = (player.currentItem?.asset as? AVURLAsset)?.url else {
             return nil
         }
+        if song.isPreview { return "preview" }
         if Self.isSingAlongURL(url) { return "singalong" }
+        #if !os(tvOS)
+        if TrackStreamLoader.isLoaderURL(url) { return "loader" }
+        #endif
         if url.isFileURL {
-            if downloads.localURL(songId: song.id) == url { return "local" }
-            return "cache-mp3"
+            return downloads.localURL(songId: song.id) == url ? "local" : "file"
         }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let format = items.first(where: { $0.name == "format" })?.value ?? "raw"
@@ -712,10 +711,14 @@ final class PlayerEngine: ObservableObject {
     /// Whether the live AVPlayer item is a compressed stream (nil if unknown).
     private func currentStreamIsCompressed() -> Bool? {
         guard let url = (player.currentItem?.asset as? AVURLAsset)?.url else { return nil }
+        #if !os(tvOS)
+        if let key = TrackStreamLoader.key(fromAssetURL: url) {
+            return TrackStreamLoader.variant(fromKey: key) != TrackStreamLoader.rawVariant
+        }
+        #endif
         if url.isFileURL {
-            // Local downloads are typically the original format; stream-cache MP3
-            // files live under DromeStreamCache and count as compressed.
-            return url.path.contains("DromeStreamCache")
+            // Local downloads are the original format.
+            return false
         }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let format = (items.first(where: { $0.name == "format" })?.value ?? "raw").lowercased()
@@ -732,67 +735,64 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func handlePossibleCellularStreamChange(regained: Bool = false) {
-        let compressed = shouldUseResilientStream
+        let compressed = prefersCompressedStream
         if compressed != lastCellularCompressed {
-            let wasCompressed = lastCellularCompressed
             lastCellularCompressed = compressed
-            if wasCompressed, !compressed {
-                let itemFailed = player.currentItem?.status == .failed
-                if PlaybackResilience.shouldRebuildForLosslessUpgrade(
-                    wasCompressed: true,
-                    nowCompressed: false,
-                    itemFailed: itemFailed,
-                    stalledOrForcedResilient: stallForcedResilient)
-                {
-                    DromeDiagnostics.logPlayer(
-                        "resilient stream → off (LAN/Wi‑Fi) → rebuild FLAC (stalled)")
-                    scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
-                } else {
-                    // Healthy play — keep MP3 until the next track.
-                    DromeDiagnostics.logPlayer(
-                        "resilient stream → off (LAN/Wi‑Fi) → defer FLAC to next track")
-                    lastCellularCompressed = PlaybackResilience.syncedCompressedFlag(
-                        currentStreamCompressed: currentStreamIsCompressed(),
-                        routeWantsCompressed: compressed)
-                }
-            } else {
-                // Downgrade to MP3 waits for the next track to avoid mid-song stutter.
-                DromeDiagnostics.logPlayer("resilient stream → \(compressed) (next track)")
-            }
+            // The playing song keeps the copy it's already saving (or the
+            // stream it's on); the new network's format starts with the next
+            // song, so nothing tears down mid-song.
+            DromeDiagnostics.logPlayer("compressed stream → \(compressed) (from next track)")
         }
         #if !os(tvOS)
+        if ConnectivityMonitor.lastIsOnline {
+            // Downloads waiting out a backoff reconnect right away.
+            trackLoader.retryNow(reason: regained ? "network regained" : "network changed")
+        }
         if regained, wantsToPlay {
             DromeDiagnostics.logPlayer("network regained → stall check \(diagnosticStateLine())")
             // Pierce quiet period — we may have been mid-rebuild when the path died.
             scheduleStallRecovery(reason: "network-regained", force: true)
         }
-        // Keep warm-caching upcoming tracks whenever the path is usable.
-        if ConnectivityMonitor.lastIsOnline {
-            prefetchUpcomingIntoCache()
-        }
+        updateLoaderTargets()
         #endif
     }
 
-    /// User toggled Compress / resilient prefs — rebuild current item once.
+    /// User toggled Compress / resilient prefs.
     private func rebuildForStreamPreferenceChange() {
-        lastCellularCompressed = shouldUseResilientStream
+        lastCellularCompressed = prefersCompressedStream
+        #if !os(tvOS)
+        if isLoaderItem(player.currentItem) || itemPlaysFromDisk(player.currentItem) {
+            // Swapping mid-song would restart the download at 0:00 and stall;
+            // the new quality starts with the next song instead.
+            DromeDiagnostics.logPlayer("stream preference changed → applies from next track")
+            updateLoaderTargets()
+            return
+        }
+        #endif
         DromeDiagnostics.logPlayer("stream preference changed → rebuild")
         scheduleStreamFormatRebuild(pending: \.pendingNetworkRebuild)
     }
 
     /// Home ↔ away flip after reachability re-probe. Local downloads keep
-    /// playing; remote HTTP items must rebuild against the new base URL.
+    /// playing; downloads move to the new address; direct HTTP items rebuild.
     private func handleServerBaseURLChanged() {
-        #if !os(tvOS)
-        lastLinkProbe = nil
-        refreshLinkProbeIfNeeded()
-        #endif
         guard let current else { return }
         if downloads.localURL(songId: current.song.id) != nil {
             DromeDiagnostics.logPlayer(
                 "server base URL changed — keeping local download \(diagnosticStateLine())")
             return
         }
+        #if !os(tvOS)
+        // Fresh URLs for the playing / upcoming downloads; running ones
+        // reconnect to the new address at the byte they reached.
+        pushLoaderTargets()
+        trackLoader.retryNow(reason: "server address changed")
+        if isLoaderItem(player.currentItem) {
+            DromeDiagnostics.logPlayer(
+                "server base URL changed — download continues on the new address \(diagnosticStateLine())")
+            return
+        }
+        #endif
         let playingFile = (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
         if playingFile {
             DromeDiagnostics.logPlayer(
@@ -1139,7 +1139,7 @@ final class PlayerEngine: ObservableObject {
             // Muted by a rebuild near the end: lift it; the fade tick then
             // brings it back down to the curve instead of staying silent.
             || (isInOutgoingCrossfadeWindow() && player.volume > 0.001)
-        let rg = AudioFXController.shared.volume(for: current?.song)
+        let rg = currentReplayGainVolume()
         guard let target = PlaybackResilience.replayGainRestoreTarget(
             currentVolume: player.volume,
             replayGainVolume: rg,
@@ -1206,6 +1206,14 @@ final class PlayerEngine: ObservableObject {
             .sink { [weak self] _ in
                 self?.applyAudioFXVolume()
                 self?.refreshEqualizerOnWindow()
+                #if !os(tvOS)
+                // Crossfade turned on: the queued next song can't stay queued.
+                if let self, self.window.count > 1, let next = self.window.last?.queueItem,
+                   self.gaplessSuccessorPolicyBlock(next: next) != nil {
+                    self.dropQueuedSuccessor(reason: "audio settings changed")
+                }
+                self?.queueSuccessorSoon()
+                #endif
             }
             .store(in: &cancellables)
 
@@ -1249,6 +1257,16 @@ final class PlayerEngine: ObservableObject {
         healthProbeCancellable = nil
         routeSampleTask?.cancel()
         routeSampleTask = nil
+        successorTask?.cancel()
+        successorTask = nil
+        gaplessEndWatchTask?.cancel()
+        gaplessEndWatchTask = nil
+        eqLateAttachTask?.cancel()
+        eqLateAttachTask = nil
+        loaderTargetsTask?.cancel()
+        loaderTargetsTask = nil
+        trackLoader.onCompleted = nil
+        trackLoader.shutdown()
         #endif
         silenceAndClearPlayerQueue(reason: "shutdown")
         restorePlayerOutputVolume()
@@ -1633,7 +1651,7 @@ final class PlayerEngine: ObservableObject {
             if isBuffering { isBuffering = false }
             return
         }
-        let length = max(duration, item.duration.seconds.isFinite ? item.duration.seconds : 0, 0.1)
+        let length = max(duration, liveItemDuration(item) ?? 0, 0.1)
         var loadedEnd: Double = 0
         for value in item.loadedTimeRanges {
             let range = value.timeRangeValue
@@ -1642,7 +1660,17 @@ final class PlayerEngine: ObservableObject {
             guard start.isFinite, dur.isFinite else { continue }
             loadedEnd = max(loadedEnd, start + dur)
         }
-        let nextBuffer = min(max(0, loadedEnd / length), 1)
+        var nextBuffer = min(max(0, loadedEnd / length), 1)
+        #if !os(tvOS)
+        // Saved-to-phone progress, not just AVPlayer's short read-ahead.
+        if let key = loaderKey(of: item), let status = trackLoader.status(key: key) {
+            if status.isComplete {
+                nextBuffer = 1
+            } else if let total = status.totalBytes, total > 0 {
+                nextBuffer = max(nextBuffer, min(1, Double(status.downloadedBytes) / Double(total)))
+            }
+        }
+        #endif
         if abs(nextBuffer - bufferProgress) >= 0.02 {
             bufferProgress = nextBuffer
         }
@@ -1908,10 +1936,10 @@ final class PlayerEngine: ObservableObject {
             if recoverFailedItemOrSkip(reason: "current-item-failed") { return }
             return
         }
-        // Downloaded / local files: play immediately. Waiting on readyToPlay with
-        // PreferPreciseDuration forced multi-second FLAC probes before any sound.
-        let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
-        if isFile {
+        // Downloaded / fully saved songs: play immediately. Waiting on
+        // readyToPlay with PreferPreciseDuration forced multi-second FLAC
+        // probes before any sound.
+        if itemPlaysFromDisk(item) {
             itemReadyCancellable = nil
             itemReadyTimeout?.cancel()
             guard generation == playbackGeneration, item === player.currentItem else { return }
@@ -2052,7 +2080,6 @@ final class PlayerEngine: ObservableObject {
                         || self.bufferedAheadSeconds(item) >= 8)
                 self.startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
                 self.flushPendingSharePlayQueueIfNeeded()
-                self.schedulePrefetchAfterPlayable()
             }
         }
     }
@@ -2060,8 +2087,7 @@ final class PlayerEngine: ObservableObject {
 
     /// Local files can start immediately; remote streams need a real buffer.
     private func itemIsSafeToStart(_ item: AVPlayerItem) -> Bool {
-        let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
-        if isFile { return item.status != .failed }
+        if itemPlaysFromDisk(item) { return item.status != .failed }
         guard item.status == .readyToPlay else { return false }
         if item.isPlaybackBufferEmpty { return false }
         if item.isPlaybackLikelyToKeepUp { return true }
@@ -2302,7 +2328,7 @@ final class PlayerEngine: ObservableObject {
         // Scrubbing back out of the end-of-song fade: bring the volume back
         // (the fade only ever writes it down).
         if !isInOutgoingCrossfadeWindow(at: time) {
-            let full = min(1.0, AudioFXController.shared.volume(for: current?.song)) * fadeInGain
+            let full = min(1.0, currentReplayGainVolume()) * fadeInGain
             if player.volume < full - 0.01, player.volume > 0.001 {
                 applyAudioFXVolume(animated: false)
             }
@@ -2351,7 +2377,7 @@ final class PlayerEngine: ObservableObject {
         // seek (scrub) is what made HDMI audio fall apart (HLS-FASB).
         // Near the end, tighten slack so we don't land tens of seconds early.
         let slack: CMTime
-        if let url = (item.asset as? AVURLAsset)?.url, url.isFileURL {
+        if itemPlaysFromDisk(item) {
             slack = .zero
         } else if itemDuration > 0, requested >= itemDuration - 12 {
             slack = CMTime(seconds: 0.25, preferredTimescale: 600)
@@ -2372,10 +2398,7 @@ final class PlayerEngine: ObservableObject {
                 } else {
                     nextElapsed = requested
                 }
-                let itemDuration = self.player.currentItem?.duration.seconds
-                let reported = (itemDuration?.isFinite == true && (itemDuration ?? 0) > 0)
-                    ? itemDuration : nil
-                self.setPlayhead(elapsed: nextElapsed, duration: reported)
+                self.setPlayhead(elapsed: nextElapsed, duration: self.liveItemDuration(self.player.currentItem))
                 self.markSeekApplied(epoch: epoch)
                 self.pushNowPlayingInfo()
                 if finished, shouldResume {
@@ -2423,8 +2446,7 @@ final class PlayerEngine: ObservableObject {
     /// Returns true once a recovery seek has been issued (or is impossible).
     private func tryCommitRecoverySeek(to target: TimeInterval, thenPlay: Bool) -> Bool {
         guard let item = player.currentItem, item.status != .failed else { return false }
-        let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
-        if isFile {
+        if itemPlaysFromDisk(item) {
             commitRecoverySeek(to: target, thenPlay: thenPlay)
             return true
         }
@@ -2596,11 +2618,9 @@ final class PlayerEngine: ObservableObject {
 
     /// Resolved length for seek clamps and UI — never shorter than the live playhead.
     private func resolvedItemDuration(fallback: TimeInterval = 0) -> TimeInterval {
-        let live = player.currentItem?.duration.seconds
-        let reported = (live?.isFinite == true && (live ?? 0) > 0) ? live : nil
-        return PlaybackResilience.reconciledDuration(
+        PlaybackResilience.reconciledDuration(
             metadata: TimeInterval(current?.song.duration ?? 0),
-            reported: reported,
+            reported: liveItemDuration(player.currentItem),
             elapsed: max(elapsed, accurateElapsed()),
             current: duration > 0 ? duration : fallback)
     }
@@ -2610,24 +2630,29 @@ final class PlayerEngine: ObservableObject {
     private func refineDurationMatchingSong(for item: AVPlayerItem, song: Song) {
         durationRefineTask?.cancel()
         durationObservation?.cancel()
+        durationObservation = nil
         let songID = song.id
 
         durationObservation = item.publisher(for: \.duration)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] cmDuration in
+            .sink { [weak self, weak item] cmDuration in
                 guard let self, self.current?.song.id == songID else { return }
+                // A transcode still downloading was given an estimated size,
+                // so AVPlayer's duration runs long — keep the library length.
+                guard !self.isEstimatedLengthItem(item) else { return }
                 let seconds = CMTimeGetSeconds(cmDuration)
                 guard seconds.isFinite, seconds > 0 else { return }
                 self.setPlayhead(elapsed: self.elapsed, duration: seconds)
             }
 
-        guard let urlAsset = item.asset as? AVURLAsset, urlAsset.url.isFileURL else { return }
-        durationRefineTask = Task { @MainActor [weak self] in
+        guard let urlAsset = item.asset as? AVURLAsset, itemPlaysFromDisk(item) else { return }
+        durationRefineTask = Task { @MainActor [weak self, weak item] in
             guard let self else { return }
             // Brief yield so decode/start wins over the duration probe.
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, self.current?.song.id == songID else { return }
             guard let cmDuration = try? await urlAsset.load(.duration) else { return }
+            guard !self.isEstimatedLengthItem(item) else { return }
             let seconds = CMTimeGetSeconds(cmDuration)
             guard seconds.isFinite, seconds > 0 else { return }
             self.setPlayhead(elapsed: self.elapsed, duration: seconds)
@@ -2842,15 +2867,15 @@ final class PlayerEngine: ObservableObject {
         eagerFormatRebuildSeek = false
         #if !os(tvOS)
         clearStallRecoveryState(resetForcedResilient: true)
-        streamCache.cancelPrefetch(keeping: playItem.song.id)
         firstBufferLadderAttempt = 0
         forcedStreamBitRate = nil
         isSlowConnection = false
-        refreshLinkProbeIfNeeded()
+        successorTask?.cancel()
+        successorTask = nil
         #endif
         // Align sticky compressed flag with the route for the *new* track so a
         // leftover stallForced MP3 flag can't trigger a mid-song FLAC rebuild.
-        lastCellularCompressed = shouldUseResilientStream
+        lastCellularCompressed = prefersCompressedStream
         DromeDiagnostics.logPlayer(
             "setCurrent \(playItem.song.id) «\(playItem.song.title)» play=\(startPlaying) \(diagnosticStateLine())")
         if startPlaying {
@@ -2862,12 +2887,10 @@ final class PlayerEngine: ObservableObject {
         // Play first — session pin / artwork / scrobble used to run before
         // rebuild and added noticeable delay on downloaded taps.
         rebuildWindow(startPlaying: startPlaying)
-        // After insert, prefer the live item format when known.
-        if let live = currentStreamIsCompressed() {
-            lastCellularCompressed = live
-        }
         #if !os(tvOS)
-        if startPlaying, shouldUseResilientStream || isBluetoothRouteActive {
+        // Saved-file playback reconnects on its own; the first-byte ladder is
+        // only for direct server streams (AirPlay / fallback).
+        if startPlaying, usesDirectServerStream(for: playItem.song) {
             armFirstByteWatch()
         }
         #endif
@@ -2957,29 +2980,35 @@ final class PlayerEngine: ObservableObject {
         #endif
     }
 
-    /// Prefer compressed MP3 when on cellular, or when streaming from a
-    /// Tailscale / non-LAN host with resilient mode on. Raw FLAC over a flaky
-    /// VPN is what made "music dies after a network hop" feel permanent.
-    private var shouldUseResilientStream: Bool {
+    /// Prefs + network say "fetch a smaller MP3 transcode": cellular only, or
+    /// a remote (non-LAN) host with resilient streaming on.
+    private var prefersCompressedStream: Bool {
         #if os(tvOS)
         return false
         #else
-        // Stall recovery forces MP3/cache for the rest of this track so a
-        // rebuild doesn't just reattach the same dying HTTP pipe.
-        if stallForcedResilient { return true }
         // Dual-stack phones often report cellular even on Wi‑Fi — only
         // compress when there's no Wi‑Fi/Ethernet path.
         if PlaybackPreferences.compressOnCellular, ConnectivityMonitor.lastIsCellularOnly {
             return true
         }
-        if PlaybackPreferences.resilientRemoteStreaming {
-            // Use the *active* base URL (home LAN after reachability), not
-            // the away serverURL — otherwise LAN home streaming still got MP3.
-            if !PlaybackPreferences.isLocalNetworkHost(activeStreamHost) {
-                return true
-            }
+        // Use the *active* base URL (home LAN after reachability), not the
+        // away serverURL — otherwise LAN home streaming still got MP3.
+        if PlaybackPreferences.resilientRemoteStreaming,
+           !PlaybackPreferences.isLocalNetworkHost(activeStreamHost) {
+            return true
         }
         return false
+        #endif
+    }
+
+    /// Direct server streams only (AirPlay / loader fallback): stall
+    /// recovery also forces MP3 for the rest of a track so a rebuild doesn't
+    /// reattach the same dying HTTP pipe.
+    private var shouldUseResilientStream: Bool {
+        #if os(tvOS)
+        return false
+        #else
+        return stallForcedResilient || prefersCompressedStream
         #endif
     }
 
@@ -2988,62 +3017,165 @@ final class PlayerEngine: ObservableObject {
         client.baseURL.host ?? client.account.homeURL?.host ?? client.account.serverURL.host
     }
 
-    private func makePlayerItem(for song: Song) -> AVPlayerItem? {
-        guard let url = playbackURL(for: song) else { return nil }
-        return makePlayerItem(for: song, url: url)
+    /// Where a song's bytes come from.
+    private enum PlaybackSource {
+        /// A file, a preview / karaoke URL, or a direct server stream.
+        case url(URL)
+        #if !os(tvOS)
+        /// Saved to disk by `trackLoader` as it downloads; AVPlayer reads there.
+        case loader(TrackSource)
+        #endif
     }
 
-    private func playbackURL(for song: Song) -> URL? {
+    private func makePlayerItem(for song: Song) -> AVPlayerItem? {
+        guard let source = playbackSource(for: song) else { return nil }
+        return makePlayerItem(for: song, source: source)
+    }
+
+    private func playbackSource(for song: Song) -> PlaybackSource? {
         // Deezer (etc.) 30s preview — never go through Navidrome stream.
         if let preview = song.preview?.trimmingCharacters(in: .whitespacesAndNewlines),
            !preview.isEmpty,
            let url = URL(string: preview) {
-            return url
+            return .url(url)
         }
         // Karaoke on and the instrumental is ready: it beats downloads,
         // caches and route formats (it's a small AAC file either way).
         if let singAlong = singAlongURL(for: song) {
-            return singAlong
+            return .url(singAlong)
         }
         #if os(tvOS)
-        return tvHTTPStreamURL(for: song)
+        return tvHTTPStreamURL(for: song).map(PlaybackSource.url)
         #else
         let airPlay = isAirPlayRouteActive
-        let bluetooth = isBluetoothRouteActive
-        // Local files decode on-device — fine over A2DP. AirPlay still needs a
-        // remote MP3 (can't ship local FLAC to the Apple TV / speaker).
+        // Local files decode on-device. AirPlay gets a server MP3 the
+        // receiver can fetch itself (it can't take local FLAC / our loader).
         if !airPlay, let local = downloads.localURL(songId: song.id) {
-            return local
+            return .url(local)
         }
-        // Prefer a warm stream-cache MP3 only when we'd stream compressed
-        // anyway (remote / cellular / BT). On LAN Wi‑Fi, skip the cache so
-        // we don't keep playing leftover MP3 instead of FLAC.
-        let wantCompressed = shouldUseResilientStream || bluetooth
-        if !airPlay, wantCompressed,
-           let cached = streamCache.cachedURL(
-            for: song.id,
-            minimumBytes: Self.minimumStreamCacheBytes(for: song)) {
-            return cached
-        }
-        // AirPlay and Bluetooth prefer server-side MP3 — faster to start,
-        // and A2DP stays reliable past the first buffer.
-        if airPlay || bluetooth {
+        if airPlay {
             return client.streamURL(songId: song.id, compatibleWithAirPlay: true)
+                .map(PlaybackSource.url)
         }
+        // Everything else downloads to disk first and plays from there.
+        if let track = loaderSource(for: song) {
+            return .loader(track)
+        }
+        // Loader unavailable (disk trouble): stream directly like before.
         if shouldUseResilientStream {
-            let bitRate = forcedStreamBitRate ?? probedOrBaselineBitRate()
             return client.streamURL(
                 songId: song.id,
                 format: "mp3",
-                maxBitRate: bitRate,
+                maxBitRate: forcedStreamBitRate ?? resilientMaxBitRate,
                 estimateContentLength: true)
-        }
-        // A finished original on disk starts like a download. Anything still
-        // downloading is ignored — playback stays on HTTP until the file is whole.
-        if let ahead = losslessAhead.cachedURL(for: song.id) {
-            return ahead
+                .map(PlaybackSource.url)
         }
         return client.streamURL(songId: song.id, compatibleWithAirPlay: false)
+            .map(PlaybackSource.url)
+        #endif
+    }
+
+    #if !os(tvOS)
+    /// Which copy of `song` the loader fetches. A finished copy already on
+    /// the phone wins; a mid-song rebuild keeps the copy it was reading;
+    /// otherwise the original, or an MP3 transcode when prefs / network want
+    /// small files or iOS can't decode the original (Ogg, Opus, WMA…).
+    private func loaderSource(for song: Song) -> TrackSource? {
+        guard trackLoader.isUsable, !song.isPreview else { return nil }
+        let forceTranscode = loaderForceTranscode.contains(song.id)
+        if let bound = currentLoaderBinding, let current,
+           current.id == bound.itemID, current.song.id == song.id,
+           !(forceTranscode && bound.variant == TrackStreamLoader.rawVariant) {
+            return loaderSource(for: song, variant: bound.variant)
+        }
+        let native = !forceTranscode
+            && TrackLoaderMath.playsNatively(suffix: song.suffix, contentType: song.contentType)
+        let compressed = prefersCompressedStream
+        let saved = trackLoader.completeVariants(songID: song.id)
+        if native, saved.contains(TrackStreamLoader.rawVariant) {
+            return loaderSource(for: song, variant: TrackStreamLoader.rawVariant)
+        }
+        if compressed || !native,
+           let mp3 = saved.first(where: { $0 != TrackStreamLoader.rawVariant }) {
+            return loaderSource(for: song, variant: mp3)
+        }
+        if native, !compressed {
+            return loaderSource(for: song, variant: TrackStreamLoader.rawVariant)
+        }
+        let kbps = compressed ? adaptiveBitRate(resilientMaxBitRate) : 320
+        return loaderSource(for: song, variant: "mp3-\(kbps)")
+    }
+
+    /// A fresh source (current server address + auth) for one variant.
+    private func loaderSource(for song: Song, variant: String) -> TrackSource? {
+        let url: URL?
+        if variant == TrackStreamLoader.rawVariant {
+            url = client.streamURL(songId: song.id, format: "raw", maxBitRate: nil,
+                                   estimateContentLength: true)
+        } else {
+            let kbps = variant.split(separator: "-").last.flatMap { Int($0) } ?? resilientMaxBitRate
+            url = client.streamURL(songId: song.id, format: "mp3", maxBitRate: kbps,
+                                   estimateContentLength: true)
+        }
+        guard let url else { return nil }
+        return TrackSource(
+            songID: song.id,
+            variant: variant,
+            remoteURL: url,
+            durationSeconds: song.duration.map(Double.init),
+            suffixHint: variant == TrackStreamLoader.rawVariant ? song.suffix : "mp3")
+    }
+
+    /// One step down when recent downloads barely keep up with playback.
+    private func adaptiveBitRate(_ base: Int) -> Int {
+        guard let rate = trackLoader.recentBytesPerSecond, rate > 0, base > 128 else { return base }
+        let realtime = Double(base) * 125 // bytes/s the song plays at
+        return rate < realtime * 1.5 ? 128 : base
+    }
+
+    /// Cache key when `item` reads through the track loader.
+    private func loaderKey(of item: AVPlayerItem?) -> String? {
+        TrackStreamLoader.key(fromAssetURL: (item?.asset as? AVURLAsset)?.url)
+    }
+
+    private func isLoaderItem(_ item: AVPlayerItem?) -> Bool {
+        loaderKey(of: item) != nil
+    }
+
+    /// The song will stream straight from the server (AirPlay / fallback).
+    private func usesDirectServerStream(for song: Song) -> Bool {
+        guard !song.isPreview, case .url(let url)? = playbackSource(for: song) else { return false }
+        return !url.isFileURL && !Self.isSingAlongURL(url)
+    }
+    #endif
+
+    /// Every byte is already on the phone: a downloaded file, or a loader
+    /// song that finished saving. Starts and seeks need no network.
+    private func itemPlaysFromDisk(_ item: AVPlayerItem?) -> Bool {
+        guard let url = (item?.asset as? AVURLAsset)?.url else { return false }
+        if url.isFileURL { return true }
+        #if !os(tvOS)
+        if let key = TrackStreamLoader.key(fromAssetURL: url) {
+            return trackLoader.isComplete(key: key)
+        }
+        #endif
+        return false
+    }
+
+    /// AVPlayer's own duration, unless it came from a transcode length
+    /// estimate (then it's a few seconds long — the library length is right).
+    private func liveItemDuration(_ item: AVPlayerItem?) -> TimeInterval? {
+        guard let item, !isEstimatedLengthItem(item) else { return nil }
+        let seconds = item.duration.seconds
+        return seconds.isFinite && seconds > 0 ? seconds : nil
+    }
+
+    /// AVPlayer was told an estimated size for this item (live transcode).
+    private func isEstimatedLengthItem(_ item: AVPlayerItem?) -> Bool {
+        #if os(tvOS)
+        return false
+        #else
+        return trackLoader.assetUsesEstimatedLength((item?.asset as? AVURLAsset)?.url)
         #endif
     }
 
@@ -3177,20 +3309,6 @@ final class PlayerEngine: ObservableObject {
         PlaybackPreferences.preferredMaxBitRate(serverHost: activeStreamHost)
     }
 
-    /// Baseline resilient bitrate, optionally lowered by a quick link probe.
-    private func probedOrBaselineBitRate() -> Int {
-        let baseline = resilientMaxBitRate
-        guard let probe = lastLinkProbe,
-              Date().timeIntervalSince(probe.at) < 60 else {
-            return baseline
-        }
-        let picked = PlaybackResilience.probedStartingBitRate(
-            rttMs: probe.rttMs, firstByteMs: probe.firstByteMs, baseline: baseline)
-        DromeDiagnostics.logPlayer(
-            "bitrate \(picked.bitRate) reason=\(picked.reason)")
-        return picked.bitRate
-    }
-
     private var remoteAwareCoverSize: Int {
         PlaybackPreferences.clampedCoverSize(1200, serverHost: activeStreamHost)
     }
@@ -3209,21 +3327,34 @@ final class PlayerEngine: ObservableObject {
     }
     #endif
 
-    private func makePlayerItem(for song: Song, url: URL) -> AVPlayerItem {
-        let isFile = url.isFileURL
-        activeStreamBadge = Self.streamQualityBadge(
-            for: song,
-            url: url,
-            resilientBitRate: resilientMaxBitRate)
-        // Never force precise duration on the hot path — library metadata is
-        // good enough for UI, and probing FLAC delayed every downloaded tap.
-        let asset = AVURLAsset(url: url, options: [
-            AVURLAssetPreferPreciseDurationAndTimingKey: false,
-        ])
-        let item = AVPlayerItem(asset: asset)
-        // Hi-res FLAC needs a deep buffer on the network; local files should
-        // start with no artificial forward-buffer wait.
+    private func makePlayerItem(for song: Song, source: PlaybackSource) -> AVPlayerItem {
+        let item: AVPlayerItem
+        switch source {
+        case .url(let url):
+            // Never force precise duration on the hot path — library metadata
+            // is good enough for UI, and probing FLAC delayed every tap.
+            item = AVPlayerItem(asset: AVURLAsset(url: url, options: [
+                AVURLAssetPreferPreciseDurationAndTimingKey: false,
+            ]))
+            configureDirectBuffering(item, song: song, isFile: url.isFileURL)
+        #if !os(tvOS)
+        case .loader(let track):
+            item = AVPlayerItem(asset: trackLoader.makeAsset(for: track))
+            // Saved: no artificial read-ahead wait. Still downloading: the
+            // loader keeps fetching to disk on its own; AVPlayer reads ahead.
+            item.preferredForwardBufferDuration = trackLoader.isComplete(key: track.key) ? 0 : 30
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+        #endif
+        }
+        item.preferredPeakBitRate = 0
+        // EQ mix attached via attachEqualizer(to:) before insert (async tracks).
+        return item
+    }
+
+    /// Buffering for a file or a stream AVPlayer fetches itself.
+    private func configureDirectBuffering(_ item: AVPlayerItem, song: Song, isFile: Bool) {
         if isFile {
+            // Every byte is on the phone: no artificial forward-buffer wait.
             item.preferredForwardBufferDuration = 0
         } else if song.needsSoloStream {
             item.preferredForwardBufferDuration = 90
@@ -3237,20 +3368,27 @@ final class PlayerEngine: ObservableObject {
         } else {
             item.preferredForwardBufferDuration = 45
         }
-        // Keep filling while paused (route changes, brief background) so resume
-        // after a Tailscale hop isn't starting from an empty pipe.
+        // HTTP: keep filling while paused (route changes, brief background)
+        // so resume after a Tailscale hop isn't an empty pipe.
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isFile
-        item.preferredPeakBitRate = 0
-        // EQ mix attached via attachEqualizer(to:) before insert (async tracks).
-        return item
+    }
+
+    /// Now Playing quality badge for the copy `item` actually plays.
+    private func updateStreamBadge(for item: AVPlayerItem, song: Song) {
+        guard let url = (item.asset as? AVURLAsset)?.url else { return }
+        let badge = Self.streamQualityBadge(for: song, url: url, resilientBitRate: resilientMaxBitRate)
+        if activeStreamBadge != badge {
+            activeStreamBadge = badge
+        }
     }
 
     /// Await EQ mix before insert/play. Flat keeps a dry tap so mid-track EQ
     /// can engage without recreating audioMix on a playing item.
     /// Remote `loadTracks` can hang when the stream host is down — race a short
     /// deadline and insert dry rather than leave rebuild stuck with item=nil.
-    private func attachEqualizer(to item: AVPlayerItem) async {
-        let isFile = (item.asset as? AVURLAsset)?.url.isFileURL == true
+    @discardableResult
+    private func attachEqualizer(to item: AVPlayerItem) async -> Bool {
+        let isFile = itemPlaysFromDisk(item)
         let timeout = PlaybackResilience.equalizerAttachTimeoutSeconds(isFileURL: isFile)
         let attached = await EqualizerProcessor.shared.attach(to: item, timeout: timeout)
         if !attached {
@@ -3258,7 +3396,38 @@ final class PlayerEngine: ObservableObject {
                 String(format: "eq attach timed out (%.1fs, %@) — inserting dry",
                        timeout, isFile ? "file" : "remote"))
         }
+        return attached
     }
+
+    #if !os(tvOS)
+    /// A song that starts downloading cold can take longer than the attach
+    /// deadline to send its first bytes, so it went in without EQ. Nothing
+    /// can play before those bytes land either, so finish the attach in the
+    /// background and add the EQ while the song still hasn't made a sound —
+    /// rather than let the whole song play without it.
+    private func finishEqualizerAttachLate(_ item: AVPlayerItem) {
+        guard isLoaderItem(item), item.audioMix == nil else { return }
+        let startedAt = Date()
+        eqLateAttachTask?.cancel()
+        eqLateAttachTask = Task { @MainActor [weak self] in
+            let outcome = await EqualizerProcessor.shared.attachLate(
+                to: item,
+                deadline: PlaybackResilience.equalizerLateAttachSeconds
+            ) { [weak self] in
+                guard let self else { return false }
+                return self.player.currentItem === item
+                    && !self.skipEqualizerForTrack
+                    && self.player.timeControlStatus != .playing
+                    && self.lastPlayheadAdvanceAt == .distantPast
+            }
+            guard let self, self.player.currentItem === item else { return }
+            DromeDiagnostics.logPlayer(
+                String(format: "eq late attach %@ after %.1fs tcs=%d",
+                       outcome.rawValue, Date().timeIntervalSince(startedAt),
+                       self.player.timeControlStatus.rawValue))
+        }
+    }
+    #endif
 
     /// Live fader/preset changes only update shared gains — never attach or
     /// tear down `audioMix` mid-item (that clicks / can go silent).
@@ -3272,6 +3441,19 @@ final class PlayerEngine: ObservableObject {
             // vocals=100 is the companion's copy of the unchanged song.
             return singAlongKey(url)?.hasSuffix("?vocals=100") == true ? "AAC" : "Karaoke · AAC"
         }
+        #if !os(tvOS)
+        if let key = TrackStreamLoader.key(fromAssetURL: url) {
+            let variant = TrackStreamLoader.variant(fromKey: key) ?? TrackStreamLoader.rawVariant
+            guard variant != TrackStreamLoader.rawVariant else { return song.qualityBadge }
+            let kbps = variant.split(separator: "-").last.flatMap { Int($0) } ?? resilientBitRate
+            // The server passes an MP3 that's already at or under the asked-for
+            // rate through untouched, so that's the rate actually playing.
+            if song.suffix?.lowercased() == "mp3", let original = song.bitRate, original > 0, original <= kbps {
+                return "MP3 · \(original) kbps"
+            }
+            return "MP3 · \(kbps) kbps"
+        }
+        #endif
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
             if ext == "mp3" {
@@ -3298,13 +3480,6 @@ final class PlayerEngine: ObservableObject {
             return format.uppercased()
         }
         return song.qualityBadge
-    }
-
-    /// How many *upcoming* items to keep in AVQueuePlayer.
-    /// Always 0: we advance via `setCurrent` rebuild. Prefetching a second
-    /// HTTP stream raced end-of-track / Connect and crashed mid-listen.
-    private func upcomingPrefetchCount() -> Int {
-        0
     }
 
     private func rebuildWindow(startPlaying: Bool) {
@@ -3528,6 +3703,9 @@ final class PlayerEngine: ObservableObject {
             guard self.rebuildWindowGeneration == windowGeneration,
                   self.playbackGeneration == rebuildGen,
                   self.current?.id == queueItem.id else { return }
+            // Point the loader at this song before AVPlayer asks for bytes,
+            // so the last song's download doesn't compete with it.
+            self.pushLoaderTargets()
             guard let playerItem = self.makePlayerItem(for: playSong) else {
                 // Only the live rebuild may request an advance — a superseded
                 // Task must not flip pendingAdvance after the user picked a track.
@@ -3536,8 +3714,9 @@ final class PlayerEngine: ObservableObject {
                 }
                 return
             }
+            var eqAttached = true
             if !self.skipEqualizerForTrack {
-                await self.attachEqualizer(to: playerItem)
+                eqAttached = await self.attachEqualizer(to: playerItem)
             }
             guard self.rebuildWindowGeneration == windowGeneration,
                   self.playbackGeneration == rebuildGen,
@@ -3546,8 +3725,11 @@ final class PlayerEngine: ObservableObject {
             self.window.append((playerItem, liveItem))
             self.player.replaceCurrentItem(with: playerItem)
             self.iosActivePlaybackItemID = liveItem.id
+            self.noteCurrentItemInstalled(playerItem, queueItem: liveItem)
             self.updateActionAtItemEnd()
             self.refineDurationMatchingSong(for: playerItem, song: playSong)
+            // The playing song downloads first; the next ones after it.
+            self.pushLoaderTargets()
 
             if self.wantsToPlay {
                 self.activateAudioSession()
@@ -3557,54 +3739,15 @@ final class PlayerEngine: ObservableObject {
             // we were still sitting on a clamped early seek after rebuild.
             // Local quiet used to be 6s — that hid paused-wanting dead states
             // long enough for the UI to look permanently silent after a skip.
-            let playingLocal = (playerItem.asset as? AVURLAsset)?.url.isFileURL == true
+            let playingLocal = self.itemPlaysFromDisk(playerItem)
             self.beginRecoveryQuietPeriod(self.wantsToPlay ? (playingLocal ? 2.5 : 2.0) : 1.0)
             self.lastObservedPlayhead = -1
             self.lastPlayheadAdvanceAt = .distantPast
-            self.prefetchUpcomingIntoCache()
-            // Warm the current track into the disk cache in the background so a
-            // later Tailscale / BT blip can rebuild onto a local file.
-            // Catalogue previews are short CDN clips — skip stream-cache warm.
-            let song = playSong
-            let shouldWarm = !song.isPreview
-                && !playingLocal
-                && (self.shouldUseResilientStream || self.isBluetoothRouteActive)
-            if shouldWarm, self.streamCache.cachedURL(for: song.id) == nil {
-                Task { [weak self] in
-                    guard (try? await self?.streamCache.fileURL(
-                        for: song, maxBitRate: self?.resilientMaxBitRate ?? 192)) != nil else { return }
-                    self?.handOffToCachedFile(songID: song.id)
-                }
+            if !eqAttached {
+                self.finishEqualizerAttachLate(playerItem)
             }
-            self.scheduleLosslessAhead()
-        }
-    }
-
-    /// The whole song is now on disk but AVPlayer is still reading the live
-    /// HTTP transcode. That stream is the fragile part: it stops loading
-    /// partway (buffer runs dry → pause) and, because a transcode can't
-    /// honour byte ranges, a re-request can hand back the song from the top
-    /// (the "random restart"). Move to the file at the current position as
-    /// soon as it's safe, instead of waiting for it to break.
-    private func handOffToCachedFile(songID: String) {
-        Task { @MainActor [weak self] in
-            for _ in 0..<40 { // up to ~20 s
-                guard let self, let song = self.current?.song, song.id == songID,
-                      let item = self.player.currentItem,
-                      let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL else { return }
-                if !self.isRebuilding, !self.isPlayerTransitioning, !self.isInRecoveryQuietPeriod,
-                   self.pendingRecoveryResumeAt == nil, !self.audioSessionInterrupted,
-                   item.status == .readyToPlay {
-                    guard let target = self.playbackURL(for: song), target.isFileURL else { return }
-                    let position = self.recoveryElapsed()
-                    if self.duration > 0, self.duration - position < 8 { return }
-                    DromeDiagnostics.logPlayer(
-                        "stream cache complete → hand off HTTP to file at \(Int(position))s")
-                    self.performStreamFormatRebuild()
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(500))
-            }
+            // Gapless: line up the next song once this one is going.
+            self.queueSuccessorSoon(delay: 1.5)
         }
     }
 
@@ -3653,31 +3796,18 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    /// After the current track is up, pull the next original onto disk.
-    /// Waits a couple of seconds so the playhead buffer wins the network.
-    private func scheduleLosslessAhead() {
-        losslessWarmTask?.cancel()
-        losslessWarmTask = nil
-        guard !shouldUseResilientStream,
-              !isAirPlayRouteActive,
-              !isBluetoothRouteActive,
-              !sharePlayActive,
-              let next = peekUpcoming(limit: 1).first?.song
-        else { return }
-        if downloads.localURL(songId: next.id) != nil { return }
-        if losslessAhead.cachedURL(for: next.id) != nil { return }
-        losslessWarmTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled, let self else { return }
-            guard self.current != nil, !self.shouldUseResilientStream else { return }
-            self.losslessAhead.prefetch(next)
-        }
-    }
     #endif
 
     /// Keeps the preloaded window in sync after queue edits without touching
     /// the currently playing item (preserving gapless playback).
     private func resyncUpcomingWindow() {
+        // AVQueuePlayer may already be playing the queued next song while its
+        // currentItem notification is still on the way — catch up first so
+        // we never pull the song that's actually playing.
+        if window.count > 1, let playing = player.currentItem,
+           playing !== window.first?.playerItem {
+            handleCurrentItemChange(playing)
+        }
         if let first = window.first {
             rebuildDepth += 1
             isRebuilding = true
@@ -3690,34 +3820,211 @@ final class PlayerEngine: ObservableObject {
             if rebuildDepth == 0 { isRebuilding = false }
             updateActionAtItemEnd()
         }
+        #if !os(tvOS)
+        updateLoaderTargets()
+        queueSuccessorSoon()
+        #endif
         persistSessionSoon()
         broadcastSharePlayIfNeeded()
     }
 
-    /// Tops up the window after a natural advance or delayed prefetch.
-    /// Currently a no-op (upcomingPrefetchCount == 0) — kept for future local gapless.
+    /// The upcoming queue grew (autoplay / Nonstop refill): line up what's next.
     private func topUpWindow() {
-        let targetCount = 1 + upcomingPrefetchCount()
-        guard window.count < targetCount, repeatMode != .one else {
-            updateActionAtItemEnd()
-            return
-        }
-        let queued = Set(window.map(\.queueItem.id))
-        for queueItem in peekUpcoming(limit: targetCount) where !queued.contains(queueItem.id) {
-            if window.count >= targetCount { break }
-            guard let playerItem = makePlayerItem(for: queueItem.song) else { continue }
-            window.append((playerItem, queueItem))
-            player.insert(playerItem, after: player.items().last)
-        }
         updateActionAtItemEnd()
+        #if !os(tvOS)
+        updateLoaderTargets()
+        queueSuccessorSoon()
+        #endif
     }
 
-    private func schedulePrefetchTopUp(delayNanoseconds: UInt64) {
-        // Prefetch disabled — second HTTP streams raced song-end rebuilds.
-        prefetchTask?.cancel()
-        prefetchTask = nil
-        _ = delayNanoseconds
+    #if !os(tvOS)
+    // MARK: - Track loader targets
+
+    /// Tell the loader what matters: the playing song first, then the next
+    /// songs that will really play (downloads and low-rated skips left out).
+    private func pushLoaderTargets() {
+        loaderTargetsTask?.cancel()
+        loaderTargetsTask = nil
+        guard trackLoader.isUsable else { return }
+        var playing: TrackSource?
+        if let current, case .loader(let source)? = playbackSource(for: current.song) {
+            playing = source
+        }
+        var upcoming: [TrackSource] = []
+        if !isAirPlayRouteActive {
+            for item in peekUpcoming(limit: 8) where upcoming.count < 2 {
+                let song = item.song
+                if song.isPreview || shouldSkipLowRated(song) { continue }
+                if downloads.localURL(songId: song.id) != nil { continue }
+                if let source = loaderSource(for: song) { upcoming.append(source) }
+            }
+        }
+        trackLoader.setTargets(current: playing, upcoming: upcoming)
     }
+
+    /// Coalesced `pushLoaderTargets` for bursts of queue edits.
+    private func updateLoaderTargets() {
+        loaderTargetsTask?.cancel()
+        loaderTargetsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.loaderTargetsTask = nil
+            self.pushLoaderTargets()
+        }
+    }
+
+    /// A song finished saving to the phone.
+    private func loaderDidComplete(key: String) {
+        if key == loaderKey(of: player.currentItem) {
+            DromeDiagnostics.logPlayer("playing song saved to phone (\(key))")
+            if isSlowConnection { isSlowConnection = false }
+            return
+        }
+        if let next = peekUpcoming(limit: 1).first,
+           loaderSource(for: next.song)?.key == key {
+            queueSuccessorSoon()
+        }
+    }
+
+    /// Remember which saved copy the current queue item reads.
+    private func noteCurrentItemInstalled(_ item: AVPlayerItem, queueItem: QueueItem) {
+        // A late EQ attach for the last item would only keep it (and its
+        // download) alive.
+        eqLateAttachTask?.cancel()
+        eqLateAttachTask = nil
+        if let key = loaderKey(of: item), let variant = TrackStreamLoader.variant(fromKey: key) {
+            currentLoaderBinding = (queueItem.id, variant)
+        } else {
+            currentLoaderBinding = nil
+        }
+        updateStreamBadge(for: item, song: queueItem.song)
+    }
+
+    // MARK: - Gapless hand-off
+
+    /// Line the next song up inside AVQueuePlayer so it starts the moment this
+    /// one ends — no rebuild, no gap (Aura queues its next item the same way;
+    /// see NOTICE). Only once that song is entirely on the phone, so the
+    /// hand-off never waits on the network.
+    private func queueSuccessorSoon(delay: TimeInterval = 0.4) {
+        successorTask?.cancel()
+        successorTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.queueSuccessorIfReady()
+            self.successorTask = nil
+        }
+    }
+
+    /// Settings that rule out a queued next song (rather than "not yet").
+    private func gaplessSuccessorPolicyBlock(next: QueueItem) -> String? {
+        guard let current else { return "nothing playing" }
+        if repeatMode == .one { return "repeat one" }
+        if holdsNaturalTrackEnd?() == true { return "sleep timer ends this song" }
+        if sharePlayActive { return "SharePlay" }
+        if isAirPlayRouteActive { return "AirPlay" }
+        if current.song.isPreview || next.song.isPreview { return "preview" }
+        if shouldSkipLowRated(next.song) { return "next song is skipped" }
+        if mixTransitionPlanned(from: current.song, to: next.song) { return "crossfade" }
+        return nil
+    }
+
+    /// Soft / beat-aligned mix will blend these two with a second player.
+    private func mixTransitionPlanned(from song: Song, to next: Song) -> Bool {
+        guard AudioFXPreferences.mixTransitionMode != .off,
+              !shouldKeepGapless(from: song, to: next) else { return false }
+        let total = duration > 1 ? duration : TimeInterval(song.duration ?? 0)
+        let fade = AudioFXPreferences.resolvedFadeOutSeconds(for: song, trackDuration: total)
+        return fade > 0 && total > fade + 2
+    }
+
+    private func queueSuccessorIfReady() async {
+        guard window.count == 1, let head = window.first, let current,
+              head.queueItem.id == current.id,
+              let playing = player.currentItem, playing === head.playerItem,
+              playing.status == .readyToPlay,
+              !isRebuilding, rebuildDepth == 0, !isHandlingTrackEnd,
+              pendingNextCount == 0, !pendingAdvanceAfterRebuild,
+              fadingPlayer == nil, !overlapHandoffInProgress,
+              let next = peekUpcoming(limit: 1).first,
+              gaplessSuccessorPolicyBlock(next: next) == nil,
+              let source = playbackSource(for: next.song) else { return }
+        switch source {
+        case .url(let url):
+            guard url.isFileURL else { return }
+        case .loader(let track):
+            guard trackLoader.isComplete(key: track.key) else { return }
+        }
+        let item = makePlayerItem(for: next.song, source: source)
+        await attachEqualizer(to: item)
+        // Anything may have changed while the EQ attached.
+        guard window.count == 1, window.first?.playerItem === playing,
+              player.currentItem === playing, self.current?.id == current.id,
+              peekUpcoming(limit: 1).first?.id == next.id,
+              !isRebuilding, rebuildDepth == 0, !isHandlingTrackEnd,
+              fadingPlayer == nil, !overlapHandoffInProgress,
+              gaplessSuccessorPolicyBlock(next: next) == nil,
+              player.canInsert(item, after: playing) else { return }
+        // The song can end while the EQ attached: under .pause the player then
+        // sits on it, finished, and an insert now would only stall the
+        // hand-off — the normal end handling moves on instead.
+        let left = CMTimeGetSeconds(playing.duration) - CMTimeGetSeconds(playing.currentTime())
+        if wantsToPlay, player.timeControlStatus == .paused { return }
+        if left.isFinite, left < 0.25 { return }
+        player.insert(item, after: playing)
+        window.append((item, next))
+        updateActionAtItemEnd()
+        DromeDiagnostics.logPlayer("gapless: next «\(next.song.title)» queued from the phone")
+    }
+
+    /// Take the queued next song back out (settings changed, crossfade…).
+    private func dropQueuedSuccessor(reason: String) {
+        successorTask?.cancel()
+        successorTask = nil
+        guard window.count > 1 else { return }
+        if let playing = player.currentItem, playing !== window.first?.playerItem {
+            // Already handed off — let the bookkeeping catch up instead.
+            handleCurrentItemChange(playing)
+            return
+        }
+        for entry in window.dropFirst() {
+            player.remove(entry.playerItem)
+        }
+        window = Array(window.prefix(1))
+        updateActionAtItemEnd()
+        DromeDiagnostics.logPlayer("gapless: dropped queued next (\(reason))")
+    }
+
+    /// Cheap per-tick check: repeat-one / sleep timer / SharePlay turned on
+    /// after the next song was queued.
+    private func enforceSuccessorPolicy() {
+        guard window.count > 1 else { return }
+        if repeatMode == .one || sharePlayActive || holdsNaturalTrackEnd?() == true {
+            dropQueuedSuccessor(reason: "settings changed")
+        }
+    }
+
+    /// A track ended with a successor queued. If AVQueuePlayer didn't take
+    /// it over (the successor failed to open), advance the normal way.
+    private func armGaplessEndWatch(endedQueueItemID: UUID) {
+        gaplessEndWatchTask?.cancel()
+        gaplessEndWatchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.gaplessEndWatchTask = nil
+            guard self.current?.id == endedQueueItemID, !self.isRebuilding,
+                  !self.isHandlingTrackEnd else { return }
+            if let playing = self.player.currentItem, playing !== self.window.first?.playerItem,
+               self.window.contains(where: { $0.playerItem === playing }) {
+                self.handleCurrentItemChange(playing)
+                return
+            }
+            DromeDiagnostics.logIncident("gapless hand-off didn't start → advance", player: self)
+            self.iosActivePlaybackItemID = nil
+            self.advanceAfterCurrentEnds(playImmediately: self.wantsToPlay)
+        }
+    }
+    #endif
 
     private func peekUpcoming(limit: Int) -> [QueueItem] {
         Array((userQueue + contextQueue).prefix(limit))
@@ -3841,7 +4148,9 @@ final class PlayerEngine: ObservableObject {
                 guard !self.tvUsingAudioPlayer else { return }
                 self.retryCurrentAfterDecodeFailure()
                 #else
-                let err = failed.error?.localizedDescription ?? "unknown"
+                // The reason rides on the notification; item.error is often nil.
+                let noteError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+                let err = Self.failureSummary(noteError ?? failed.error.map { $0 as NSError }, item: failed)
                 DromeDiagnostics.logIncident("failedToPlayToEnd \(err)", player: self)
                 // Hard failure — don't go through the coalesced stall scheduler
                 // (quiet periods / min-interval used to swallow these entirely).
@@ -3948,14 +4257,13 @@ final class PlayerEngine: ObservableObject {
             .store(in: &cancellables)
     }
 
-    /// AVQueuePlayer advanced by itself (gapless transition) — update our
-    /// bookkeeping to match. With actionAtItemEnd=.pause this is uncommon;
-    /// keep it for any residual multi-item windows.
+    /// AVQueuePlayer moved to the queued next song by itself (the gapless
+    /// hand-off) — bring our bookkeeping up to date without touching playback.
     private func handleCurrentItemChange(_ item: AVPlayerItem?) {
         guard !isRebuilding, !isHandlingTrackEnd else { return }
         guard let item else {
-            // Transient nil during rebuild/removeAllItems — ignore. Natural end
-            // is handled by didPlayToEndTime → advanceAfterCurrentEnds.
+            // Transient nil during rebuild/removeAllItems — ignore. A queued
+            // next song that never took over is caught by armGaplessEndWatch.
             return
         }
         guard let index = window.firstIndex(where: { $0.playerItem === item }) else {
@@ -3963,6 +4271,12 @@ final class PlayerEngine: ObservableObject {
         }
         guard index > 0 else { return }
 
+        #if !os(tvOS)
+        gaplessEndWatchTask?.cancel()
+        gaplessEndWatchTask = nil
+        successorTask?.cancel()
+        successorTask = nil
+        #endif
         for finished in window[..<index] {
             history.append(finished.queueItem)
             scrobbleSubmission(finished.queueItem.song)
@@ -3971,6 +4285,17 @@ final class PlayerEngine: ObservableObject {
         window.removeFirst(index)
         consumeFromQueues(newCurrent)
         current = newCurrent
+        DromeDiagnostics.logPlayer(
+            "gapless → \(newCurrent.song.id) «\(newCurrent.song.title)» \(diagnosticStateLine())")
+        #if !os(tvOS)
+        iosActivePlaybackItemID = newCurrent.id
+        clearStallRecoveryState(resetForcedResilient: true)
+        firstBufferLadderAttempt = 0
+        forcedStreamBitRate = nil
+        isSlowConnection = false
+        lastCellularCompressed = prefersCompressedStream
+        noteCurrentItemInstalled(item, queueItem: newCurrent)
+        #endif
         setPlayhead(
             elapsed: 0,
             duration: TimeInterval(newCurrent.song.duration ?? 0),
@@ -3982,15 +4307,19 @@ final class PlayerEngine: ObservableObject {
             pinPlayheadToStart()
         }
         updateActionAtItemEnd()
-        let fadeIn = AudioFXPreferences.resolvedCrossfadeSeconds(for: newCurrent.song) > 0
-            && !shouldKeepGapless(from: history.last?.song, to: newCurrent.song)
-        applyAudioFXVolume(animated: fadeIn)
-        // Prefetch disabled — avoid second-stream races at song boundaries.
+        // Queued only when no mix transition was planned: no fade-in.
+        applyAudioFXVolume(animated: false)
+        refineDurationMatchingSong(for: item, song: newCurrent.song)
         pushNowPlayingInfo()
+        persistSessionNow(force: true)
         scrobbleNowPlaying(newCurrent.song)
         loadArtwork(for: newCurrent.song)
         onTrackStarted?(newCurrent.song)
         ensureAutoplayBuffer()
+        #if !os(tvOS)
+        pushLoaderTargets()
+        queueSuccessorSoon(delay: 1.0)
+        #endif
         broadcastSharePlayIfNeeded()
     }
 
@@ -4035,8 +4364,8 @@ final class PlayerEngine: ObservableObject {
                     // turn it back on for streams so a later dip rebuffers
                     // instead of stuttering through an empty buffer.
                     if !self.player.automaticallyWaitsToMinimizeStalling,
-                       let url = (self.player.currentItem?.asset as? AVURLAsset)?.url,
-                       !url.isFileURL {
+                       self.player.currentItem != nil,
+                       !self.itemPlaysFromDisk(self.player.currentItem) {
                         self.player.automaticallyWaitsToMinimizeStalling = true
                     }
                     #endif
@@ -4086,8 +4415,7 @@ final class PlayerEngine: ObservableObject {
                            self.pendingRecoveryResumeAt == nil {
                             let loadingLocal: Bool = {
                                 guard let item = self.player.currentItem,
-                                      let url = (item.asset as? AVURLAsset)?.url,
-                                      url.isFileURL else { return false }
+                                      self.itemPlaysFromDisk(item) else { return false }
                                 return item.status == .unknown
                             }()
                             if !loadingLocal {
@@ -4143,11 +4471,11 @@ final class PlayerEngine: ObservableObject {
                     return
                 }
                 self.lastPublishedElapsed = seconds
-                let itemDuration = self.player.currentItem?.duration.seconds
-                let reported = (itemDuration?.isFinite == true && (itemDuration ?? 0) > 0)
-                    ? itemDuration : nil
-                self.setPlayhead(elapsed: seconds, duration: reported)
+                self.setPlayhead(elapsed: seconds, duration: self.liveItemDuration(self.player.currentItem))
                 self.refreshBufferProgress()
+                #if !os(tvOS)
+                self.enforceSuccessorPolicy()
+                #endif
             }
         }
     }
@@ -4185,8 +4513,29 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// ReplayGain → AVQueuePlayer.volume × fadeInGain. EQ is in the PCM tap.
+    /// ReplayGain level for the playing song. Like Spotify, a run of songs
+    /// from one album (an album played in order) is levelled as a whole with
+    /// album gain: the songs keep their relative loudness, and a gapless join
+    /// between two of them has no level jump (the player's volume only
+    /// catches up with the new song a moment after AVQueuePlayer moves on).
+    /// Decided once per song, so a queue edit can't change its level mid-song.
+    private func currentReplayGainVolume() -> Float {
+        guard let current else { return 1 }
+        let useAlbum: Bool
+        if let decided = albumGainDecision, decided.itemID == current.id {
+            useAlbum = decided.useAlbum
+        } else {
+            let album = current.song.albumId ?? ""
+            let previous = history.last?.song.albumId
+            let next = peekUpcoming(limit: 1).first?.song.albumId
+            useAlbum = !album.isEmpty && (previous == album || next == album)
+            albumGainDecision = (current.id, useAlbum)
+        }
+        return AudioFXController.shared.volume(for: current.song, preferAlbumGain: useAlbum)
+    }
+
     private func applyAudioFXVolume(animated: Bool = false) {
-        let base = min(1.0, AudioFXController.shared.volume(for: current?.song))
+        let base = min(1.0, currentReplayGainVolume())
         let target = base * fadeInGain
         volumeFadeGeneration &+= 1
         let fadeID = volumeFadeGeneration
@@ -4246,7 +4595,7 @@ final class PlayerEngine: ObservableObject {
         }
 
         // Fallback: single-stream fade-out (SharePlay / no next / tv audio path).
-        let target = min(1.0, AudioFXController.shared.volume(for: song))
+        let target = min(1.0, currentReplayGainVolume())
         let progress = Float(1 - (remaining / fadeSeconds))
         let curve = mode == .beatAligned
             ? MixTransition.equalPowerOut(progress: progress)
@@ -4290,6 +4639,18 @@ final class PlayerEngine: ObservableObject {
 
         overlapHandoffInProgress = true
         volumeFadeGeneration &+= 1
+
+        #if !os(tvOS)
+        // The outgoing player must stop at its song's end — a queued next song
+        // there would play underneath the incoming one.
+        successorTask?.cancel()
+        successorTask = nil
+        for entry in window.dropFirst() {
+            outgoing.remove(entry.playerItem)
+        }
+        window = Array(window.prefix(1))
+        #endif
+        outgoing.actionAtItemEnd = .pause
 
         // Detach observers from the outgoing player so its end does not advance again.
         unbindPlayerInstanceObservers()
@@ -4411,6 +4772,19 @@ final class PlayerEngine: ObservableObject {
             DromeDiagnostics.logPlayer("track ended during rebuild → ignored (spurious)")
             return
         }
+        // The next song is already queued: AVQueuePlayer moves straight on to
+        // it and handleCurrentItemChange does the bookkeeping.
+        if window.count > 1, player.actionAtItemEnd == .advance {
+            if player.currentItem === item, player.timeControlStatus == .paused {
+                // It stopped on this song instead of moving on: the end beat the
+                // queued next song in. Move on the normal way, now.
+                DromeDiagnostics.logPlayer("track ended before the queued next song took → advance")
+            } else {
+                DromeDiagnostics.logPlayer("track ended → gapless hand-off")
+                armGaplessEndWatch(endedQueueItemID: current.id)
+                return
+            }
+        }
         #else
         if isRebuilding || rebuildDepth > 0 {
             pendingAdvanceAfterRebuild = true
@@ -4452,8 +4826,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func updateActionAtItemEnd() {
-        // Keep a single advance path (didPlayToEndTime / next → setCurrent).
-        player.actionAtItemEnd = .pause
+        // Advance by itself only into a queued (fully saved) next song;
+        // otherwise didPlayToEndTime / Next → setCurrent does it.
+        let action: AVPlayer.ActionAtItemEnd = window.count > 1 ? .advance : .pause
+        if player.actionAtItemEnd != action {
+            player.actionAtItemEnd = action
+        }
     }
 
     private func handleQueueExhausted() {
@@ -5245,6 +5623,23 @@ final class PlayerEngine: ObservableObject {
     }
 
     #if !os(tvOS)
+    /// "domain#code (underlying) description errorLog=…" for incident lines —
+    /// enough to tell a decode error from a loader or network one.
+    private static func failureSummary(_ error: NSError?, item: AVPlayerItem) -> String {
+        var text = "no error"
+        if let error {
+            text = "\(error.domain)#\(error.code)"
+            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+                text += " (\(underlying.domain)#\(underlying.code))"
+            }
+            text += " \(error.localizedDescription)"
+        }
+        if let event = item.errorLog()?.events.last {
+            text += " errorLog=\(event.errorDomain)#\(event.errorStatusCode) \(event.errorComment ?? "")"
+        }
+        return text
+    }
+
     /// One resilient rebuild before skipping a failed item. Avoids dumping the
     /// rest of a track after a long underrun killed the HTTP AVPlayerItem.
     @discardableResult
@@ -5266,18 +5661,25 @@ final class PlayerEngine: ObservableObject {
             advanceAfterCurrentEnds(playImmediately: wantsToPlay)
             return true
         }
-        // Drop any stream-cache file we were playing — a truncated MP3 is the
-        // classic "1 second then fail" source, and rebuild must not reuse it.
-        if let url = (player.currentItem?.asset as? AVURLAsset)?.url,
-           url.isFileURL,
-           url.path.contains("DromeStreamCache") {
-            streamCache.invalidate(songID: current.song.id)
-            DromeDiagnostics.logPlayer("\(reason) → invalidated stream cache")
-        } else if let url = (player.currentItem?.asset as? AVURLAsset)?.url,
-                  url.isFileURL,
-                  url.path.contains("DromeLosslessAhead") {
-            losslessAhead.invalidate(songID: current.song.id)
-            DromeDiagnostics.logPlayer("\(reason) → invalidated lossless ahead cache")
+        // Every byte is on the phone. If it was playing a moment ago it decoded
+        // fine — a one-off AVPlayer failure, and the same file plays on a fresh
+        // item — so rebuild from it. A copy that can't start, or fails again,
+        // is bad or is an original iOS can't decode: fetch it again — as an
+        // MP3 when it was the original — so the rebuild doesn't reuse it.
+        if let item = player.currentItem, let key = loaderKey(of: item), trackLoader.isComplete(key: key) {
+            let wasPlaying = item.status != .failed && playheadRecentlyAdvanced(within: 3)
+            if wasPlaying, stallRebuildCountForTrack == 0 {
+                DromeDiagnostics.logPlayer("\(reason) → saved copy was playing fine; rebuilding from it")
+            } else {
+                trackLoader.invalidate(key: key)
+                currentLoaderBinding = nil
+                let wasOriginal = TrackStreamLoader.variant(fromKey: key) == TrackStreamLoader.rawVariant
+                if wasOriginal {
+                    loaderForceTranscode.insert(current.song.id)
+                }
+                DromeDiagnostics.logPlayer(
+                    "\(reason) → saved copy won't play; fetching \(wasOriginal ? "an MP3" : "it") again")
+            }
         }
         if stallRebuildCountForTrack < PlaybackResilience.maxRebuildsPerTrack {
             DromeDiagnostics.logPlayer("\(reason) → resilient rebuild")
@@ -5289,8 +5691,40 @@ final class PlayerEngine: ObservableObject {
         return true
     }
 
-    private static func minimumStreamCacheBytes(for song: Song) -> Int {
-        PlaybackResilience.minimumStreamCacheBytes(durationSeconds: song.duration)
+    /// AVPlayer is waiting on bytes the loader is still fetching. A new player
+    /// item would wait on the very same bytes (and a rebuild is what used to
+    /// restart songs), so reconnect the download and keep the song where it
+    /// is — it carries on by itself the moment the bytes land.
+    private func handleLoaderStall(reason: String) -> Bool {
+        guard let item = player.currentItem, item.status != .failed,
+              let key = loaderKey(of: item),
+              let status = trackLoader.status(key: key),
+              !status.isComplete, !status.failed,
+              status.starvedSince != nil || status.attempt > 0 else { return false }
+        // AVPlayer still holds audio past the playhead: it's stuck for some
+        // other reason, so let the normal recovery handle it.
+        let ahead = PlaybackResilience.bufferAhead(
+            playhead: recoveryElapsed(), loadedRanges: loadedRangePairs(for: item))
+        guard ahead < 2 || item.isPlaybackBufferEmpty else { return false }
+        lastStallRecoveryAt = Date()
+        trackLoader.retryNow(reason: "player waiting (\(reason))")
+        let stalledFor = (stallStartedAt ?? status.starvedSince).map { Date().timeIntervalSince($0) } ?? 0
+        if stalledFor >= 4, !isSlowConnection {
+            isSlowConnection = true
+        }
+        if Date().timeIntervalSince(lastLoaderStallLogAt) > 5 {
+            lastLoaderStallLogAt = Date()
+            let have = String(format: "%.1f", Double(status.downloadedBytes) / 1_048_576)
+            DromeDiagnostics.logPlayer(
+                "stall on download (\(reason)) \(Int(stalledFor))s have=\(have)MB try=\(status.attempt) "
+                    + "err=\(status.lastError ?? "nil") → reconnect, keep item")
+        }
+        // Keep the transport engaged so it resumes the moment bytes land.
+        if player.timeControlStatus == .paused || player.rate < 0.01 {
+            player.automaticallyWaitsToMinimizeStalling = true
+            player.play()
+        }
+        return true
     }
 
     private func isHardFailureReason(_ reason: String) -> Bool {
@@ -5338,7 +5772,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func performStallRecovery(reason: String) {
-        guard wantsToPlay, let current, !isRebuilding else { return }
+        guard wantsToPlay, current != nil, !isRebuilding else { return }
         let hard = isHardFailureReason(reason)
         // Recovery scheduled before an interruption began must not fire into
         // it (live report 2026-12-04: force-played onto the speaker mid-flap).
@@ -5385,6 +5819,9 @@ final class PlayerEngine: ObservableObject {
             return
         }
 
+        // Waiting on the download, not a broken player: reconnect, don't rebuild.
+        if handleLoaderStall(reason: reason) { return }
+
         // Sticky play intent + paused transport with a healthy buffer: force-play
         // first. Soft seeking / rebuilding a full buffer just thrashes the queue.
         // Empty buffer or playhead past loadedRanges is an underrun — fall through
@@ -5429,9 +5866,8 @@ final class PlayerEngine: ObservableObject {
         // Soft seek at most once per stall episode. Further stalls / failed
         // items go to a cache-or-MP3 rebuild. Keep escalation on a separate
         // task so another playbackStalled can't cancel it.
-        let hasCachedFile = streamCache.cachedURL(
-            for: current.song.id,
-            minimumBytes: Self.minimumStreamCacheBytes(for: current.song)) != nil
+        // Playing from the phone: a seek won't fix it, a fresh item might.
+        let hasCachedFile = itemPlaysFromDisk(player.currentItem)
         let canSoftSeek = player.currentItem != nil
             && player.currentItem?.status != .failed
             && PlaybackResilience.canSoftSeek(
@@ -5823,13 +6259,15 @@ final class PlayerEngine: ObservableObject {
 
     private func rebuildFromCacheOrStream(position: TimeInterval, reason: String) {
         guard wantsToPlay, let song = current?.song else { return }
-        streamCache.cancelPrefetch(keeping: song.id)
         // Instrumental trouble: fall back to the normal track first; the
         // ladder below then runs against that like any other rebuild.
         abandonSingAlongIfNeeded(reason: reason)
-        // First-byte / no-buffer path uses the bitrate ladder instead of
-        // identical rebuilds that abort the server's in-flight transcode.
-        if reason.contains("ready-timeout") || reason.contains("first-byte")
+        // Direct server streams only (AirPlay / fallback): the first-byte /
+        // no-buffer path uses the bitrate ladder instead of identical
+        // rebuilds that abort the server's in-flight transcode. Saved-file
+        // playback reconnects inside the loader instead.
+        if !isLoaderItem(player.currentItem),
+           reason.contains("ready-timeout") || reason.contains("first-byte")
             || awaitingFirstByte
         {
             escalateFirstBufferLadder(song: song, position: position, reason: reason)
@@ -5841,7 +6279,14 @@ final class PlayerEngine: ObservableObject {
         if PlaybackResilience.isPausedWantingRefusal(reason) {
             switch PlaybackResilience.pausedWantingRebuildStep(attempt: stallRebuildCountForTrack) {
             case .rebuildCompressed:
-                break // stallForcedResilient below picks the MP3 transcode
+                // stallForcedResilient below picks the MP3 transcode for a
+                // direct stream; a song on the loader is pinned to its copy,
+                // so point an original at an MP3 explicitly.
+                if let key = loaderKey(of: player.currentItem),
+                   TrackStreamLoader.variant(fromKey: key) == TrackStreamLoader.rawVariant {
+                    loaderForceTranscode.insert(song.id)
+                    currentLoaderBinding = nil
+                }
             case .rebuildCompressedDry:
                 if !skipEqualizerForTrack {
                     DromeDiagnostics.logPlayer("paused-wanting ladder → rebuild without EQ")
@@ -5897,16 +6342,15 @@ final class PlayerEngine: ObservableObject {
             }
             return
         }
-        // 2nd+ rebuild: nuke stream cache so we don't reattach a truncated file.
-        // Skip for paused-wanting — the buffer was healthy; keep the warm file.
-        // Only when the stalled item *was* the cached file — an HTTP stall
-        // says nothing about it, and deleting a complete copy sent recovery
-        // back onto the same dying HTTP stream (and re-downloaded the song).
-        let playingFromFile = (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
-        if playingFromFile, PlaybackResilience.shouldInvalidateCache(
+        // 2nd+ rebuild of a song that's entirely saved and still stalls: the
+        // saved copy may be bad, so fetch it again (the 1st rebuild reuses
+        // it). Skip for paused-wanting — the buffer was healthy. Never
+        // touches the user's downloads.
+        if let key = loaderKey(of: player.currentItem), trackLoader.isComplete(key: key),
+           PlaybackResilience.shouldInvalidateCache(
             rebuildAttempt: stallRebuildCountForTrack, reason: reason)
         {
-            streamCache.invalidate(songID: song.id)
+            trackLoader.invalidate(key: key)
         }
         let resumeAt = PlaybackResilience.recoveryElapsed(
             accurate: position, published: elapsed, pendingResume: pendingRecoveryResumeAt)
@@ -5971,27 +6415,6 @@ final class PlayerEngine: ObservableObject {
             rebuildWindow(startPlaying: resume)
             if resume { setPlaybackIntent(true) }
         }
-        // Don't duplicate a full transcode of the playing song into StreamCache
-        // here — that aborted the server's in-flight encode. Prefetch the *next*
-        // track only after this item has a playable buffer.
-    }
-
-    private func prefetchUpcomingIntoCache() {
-        schedulePrefetchAfterPlayable()
-    }
-
-    /// Prefetch only the next track, only after the current item has bytes.
-    private func schedulePrefetchAfterPlayable() {
-        guard shouldUseResilientStream
-                || ConnectivityMonitor.lastIsCellularOnly
-                || isBluetoothRouteActive else { return }
-        guard let item = player.currentItem,
-              !item.loadedTimeRanges.isEmpty || itemIsSafeToStart(item) else { return }
-        let next = peekUpcoming(limit: 1).first?.song
-        streamCache.prefetchNext(
-            next,
-            excludingPlayingID: current?.song.id,
-            maxBitRate: forcedStreamBitRate ?? resilientMaxBitRate)
     }
 
     private func noteFirstByteArrived() {
@@ -6001,7 +6424,6 @@ final class PlayerEngine: ObservableObject {
         firstByteWatchTask?.cancel()
         firstByteWatchTask = nil
         DromeDiagnostics.logPlayer("first-byte arrived ladder=\(firstBufferLadderAttempt)")
-        schedulePrefetchAfterPlayable()
     }
 
     private func armFirstByteWatch() {
@@ -6051,52 +6473,25 @@ final class PlayerEngine: ObservableObject {
             armFirstByteWatch()
             return
         }
-        // Final step: download this song only into StreamCache (one transcode),
-        // then play from disk. Never auto-skip.
+        // Final step: say "slow connection" and keep trying, slowly, from the
+        // lowest bitrate. Never auto-skip.
         isSlowConnection = true
         DromeDiagnostics.logPlayer(
-            "first-buffer ladder exhausted → download-only + slow-connection \(song.id)")
-        Task { [weak self] in
-            guard let self else { return }
-            _ = try? await self.streamCache.fileURL(
-                for: song, maxBitRate: min(128, baseline))
-            await MainActor.run {
-                guard self.current?.song.id == song.id, self.wantsToPlay else { return }
-                self.stallForcedResilient = true
-                self.beginRecoveryQuietPeriod(2.0)
-                self.rebuildWindow(startPlaying: true)
-            }
-        }
-    }
-
-    /// Quick HEAD/GET probe of the stream host to pick a starting bitrate.
-    private func refreshLinkProbeIfNeeded() {
-        if let last = lastLinkProbe, Date().timeIntervalSince(last.at) < 45 { return }
-        let probeURL = client.baseURL.appendingPathComponent("rest/ping.view")
-        Task.detached { [weak self] in
-            let start = Date()
-            var req = URLRequest(url: probeURL)
-            req.httpMethod = "GET"
-            req.timeoutInterval = 4
-            let ttfb: Double
-            let rtt: Double
-            do {
-                let (_, response) = try await URLSession.shared.data(for: req)
-                let elapsed = Date().timeIntervalSince(start) * 1000
-                rtt = elapsed
-                ttfb = elapsed
-                _ = response
-            } catch {
-                rtt = 5000
-                ttfb = 5000
-            }
-            await MainActor.run {
-                self?.lastLinkProbe = (rttMs: rtt, firstByteMs: ttfb, at: Date())
-                let picked = PlaybackResilience.probedStartingBitRate(
-                    rttMs: rtt, firstByteMs: ttfb,
-                    baseline: self?.resilientMaxBitRate ?? 192)
-                DromeDiagnostics.logPlayer(
-                    "link-probe rtt=\(Int(rtt))ms ttfb=\(Int(ttfb))ms → \(picked.bitRate) (\(picked.reason))")
+            "first-buffer ladder exhausted → slow-connection, retry in 15s \(song.id)")
+        let songID = song.id
+        slowConnectionRetryTask?.cancel()
+        slowConnectionRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard let self, !Task.isCancelled, self.wantsToPlay,
+                  self.current?.song.id == songID,
+                  !self.playheadRecentlyAdvanced(within: 3) else { return }
+            self.slowConnectionRetryTask = nil
+            self.firstBufferLadderAttempt = 0
+            self.stallForcedResilient = true
+            self.beginRecoveryQuietPeriod(3.0)
+            self.rebuildWindow(startPlaying: true)
+            if self.usesDirectServerStream(for: song) {
+                self.armFirstByteWatch()
             }
         }
     }
@@ -6204,6 +6599,10 @@ final class PlayerEngine: ObservableObject {
 
         session.join()
         sharePlayActive = true
+        #if !os(tvOS)
+        // Everyone moves song to song together: no private gapless hand-off.
+        dropQueuedSuccessor(reason: "SharePlay")
+        #endif
         if startedHere {
             // Our queue is the jam's; if nothing is playing yet, the first
             // song we start goes out to everyone.

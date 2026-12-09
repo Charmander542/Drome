@@ -110,16 +110,16 @@ enum PlaybackResilience {
     /// Max resilient rebuilds for one track before skipping.
     static let maxRebuildsPerTrack = 3
 
-    /// Whether the Nth rebuild should invalidate the on-disk stream cache.
-    /// Invalidate from attempt 1 — mid-size truncated files passed the byte
-    /// floor and got reused once, wasting a rebuild before the old >=2 rule.
-    /// Healthy-buffer `paused-wanting` keeps warm cache. Underrun variants must
-    /// still be allowed to invalidate — the HTTP pipe already died mid-track.
+    /// Whether the Nth rebuild of a song should throw away its saved copy.
+    /// Saved copies are byte-exact (the loader checks the length before it
+    /// calls a song saved), so a stall on one is AVPlayer's, not the file's:
+    /// the 1st rebuild reuses it and only a song that fails again is fetched
+    /// fresh. A healthy-buffer `paused-wanting` refusal never refetches.
     static func shouldInvalidateCache(rebuildAttempt: Int, reason: String = "") -> Bool {
         if reason.contains("paused-wanting"), !reason.contains("underrun") {
             return false
         }
-        return rebuildAttempt >= 1
+        return rebuildAttempt >= 2
     }
 
     /// Sticky play intent + paused transport with a ready buffer should force
@@ -534,6 +534,11 @@ enum PlaybackResilience {
     static func equalizerAttachTimeoutSeconds(isFileURL: Bool) -> TimeInterval {
         isFileURL ? 2.0 : 3.0
     }
+
+    /// How long a song that went in without EQ (slow first bytes) keeps
+    /// trying to get it before it starts. Past the loader's 10 s first-byte
+    /// reconnect, so one slow server start doesn't cost the EQ.
+    static let equalizerLateAttachSeconds: TimeInterval = 20
 
     /// Seconds before an unfinished rebuild is abandoned. Normal rebuilds take
     /// <0.3s and EQ attach is capped at 2s, so this only fires on a real hang.

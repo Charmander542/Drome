@@ -479,11 +479,15 @@ enum ReplayGain {
 final class AudioFXController {
     static let shared = AudioFXController()
 
-    func volume(for song: Song?) -> Float {
+    /// - Parameter preferAlbumGain: the song plays next to others from its
+    ///   album (an album in order), so the album is levelled as a whole.
+    func volume(for song: Song?, preferAlbumGain: Bool = false) -> Float {
         guard let song else { return 1 }
         guard AudioFXPreferences.replayGainEnabled else { return 1 }
         let gain: Float
-        if let track = song.replayGain?.trackGain {
+        if preferAlbumGain, let album = song.replayGain?.albumGain {
+            gain = album
+        } else if let track = song.replayGain?.trackGain {
             gain = track
         } else if let album = song.replayGain?.albumGain {
             gain = album
@@ -652,6 +656,30 @@ final class EqualizerProcessor {
             item.audioMix = mix
         }
         return true
+    }
+
+    enum LateAttach: String {
+        case attached, timedOut = "timed out", noMix = "no audio track", tooLate = "already playing"
+    }
+
+    /// Finish an attach that timed out because the song's first bytes were
+    /// slow: keep loading its tracks (up to `deadline`), then add the mix only
+    /// if `notStarted` confirms no audio has played from the item yet — a mix
+    /// added to a playing item is the silent-speaker failure described above.
+    func attachLate(
+        to item: AVPlayerItem,
+        deadline: TimeInterval,
+        notStarted: @escaping @MainActor () -> Bool
+    ) async -> LateAttach {
+        if item.audioMix != nil { return .attached }
+        let outcome = await raceMix(for: item.asset, timeout: deadline)
+        guard outcome.finished, !Task.isCancelled else { return .timedOut }
+        guard let mix = outcome.mix else { return .noMix }
+        return await MainActor.run {
+            guard !Task.isCancelled, item.audioMix == nil, notStarted() else { return .tooLate }
+            item.audioMix = mix
+            return .attached
+        }
     }
 
     /// Race `makeMix` against a deadline. On timeout, cancel the mix task so a
