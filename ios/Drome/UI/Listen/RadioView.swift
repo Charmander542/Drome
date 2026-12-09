@@ -342,6 +342,10 @@ struct RadioNowPlayingView: View {
     @State private var wishChoices: [SpotifySearchHit] = []
     @State private var wishChoicesFor: String?
     @State private var toast: String?
+    /// The station logo's color; the accent until a logo with color loads.
+    @State private var logoTint: Color?
+
+    private var tint: Color { logoTint ?? accent }
 
     var body: some View {
         VStack(spacing: 24) {
@@ -353,7 +357,7 @@ struct RadioNowPlayingView: View {
             if let station = radio.current {
                 StationTile(station: station, cornerRadius: 18)
                     .frame(width: 240, height: 240)
-                    .shadow(color: accent.opacity(0.35), radius: 30, y: 12)
+                    .shadow(color: tint.opacity(0.35), radius: 30, y: 12)
                     .scaleEffect(radio.isPlaying ? 1 : 0.94)
                     .animation(.spring(response: 0.4, dampingFraction: 0.8), value: radio.isPlaying)
                 VStack(spacing: 8) {
@@ -417,9 +421,19 @@ struct RadioNowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            LinearGradient(colors: [accent.opacity(0.35), DromeTheme.background],
+            LinearGradient(colors: [tint.opacity(logoTint == nil ? 0.35 : 0.45), DromeTheme.background],
                            startPoint: .top, endPoint: .center)
                 .ignoresSafeArea())
+        .animation(.easeInOut(duration: 0.6), value: logoTint)
+        .task(id: radio.current?.streamUrl) {
+            guard let station = radio.current else { logoTint = nil; return }
+            if RadioLogos.shared.cachedLogo(for: station) == nil {
+                logoTint = nil
+                _ = await RadioLogos.shared.logo(for: station)
+                guard !Task.isCancelled else { return }
+            }
+            logoTint = RadioLogos.shared.brandColor(for: station).map(Color.init(uiColor:))
+        }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showOutput) {
             AudioOutputSheet()

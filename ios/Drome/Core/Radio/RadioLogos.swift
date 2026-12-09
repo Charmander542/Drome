@@ -51,6 +51,37 @@ final class RadioLogos {
         return image
     }
 
+    /// The logo's main brand color, for washes behind it. Nil when there's no
+    /// logo or it's black/white/gray only (callers fall back to the accent).
+    func brandColor(for station: InternetRadioStation) -> UIColor? {
+        let key = key(for: station)
+        if let known = colors[key] { return known.color }
+        guard let image = memory[key] else { return nil }
+        let color = Self.brandColor(in: image)
+        colors[key] = CachedColor(color: color)
+        return color
+    }
+
+    private struct CachedColor { let color: UIColor? }
+    private var colors: [String: CachedColor] = [:]
+
+    /// See `LogoColor.pick`.
+    static func brandColor(in image: UIImage) -> UIColor? {
+        guard let cg = image.cgImage else { return nil }
+        let side = 32
+        guard let ctx = CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let data = ctx.data else { return nil }
+        let px = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
+        guard let c = LogoColor.pick(pixels: px, side: side) else { return nil }
+        return UIColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
+    }
+
     // MARK: - Lookup
 
     private func key(for station: InternetRadioStation) -> String {
