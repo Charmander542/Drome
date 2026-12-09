@@ -611,9 +611,12 @@ func (c *spotifyClient) albumTracks(ctx context.Context, albumID string) (name s
 	type albumTracksPage struct {
 		Total int `json:"total"`
 		Items []struct {
-			ID      string          `json:"id"`
-			Name    string          `json:"name"`
-			Artists []spotifyArtist `json:"artists"`
+			ID          string          `json:"id"`
+			Name        string          `json:"name"`
+			Artists     []spotifyArtist `json:"artists"`
+			TrackNumber int             `json:"track_number"`
+			DiscNumber  int             `json:"disc_number"`
+			DurationMs  int             `json:"duration_ms"`
 		} `json:"items"`
 	}
 
@@ -654,6 +657,9 @@ func (c *spotifyClient) albumTracks(ctx context.Context, albumID string) (name s
 				AlbumArtist: trackAlbumArtist,
 				Album:       name,
 				CoverURL:    cover,
+				TrackNumber: item.TrackNumber,
+				DiscNumber:  item.DiscNumber,
+				DurationMs:  item.DurationMs,
 			})
 		}
 		if total > 0 && len(tracks) >= total {
@@ -860,6 +866,11 @@ type playlistTrack struct {
 	ISRC           string
 	UPC            string
 	SpotifyAlbumID string
+	// Album listings only (0 when unknown): used to line tracks up with the
+	// library copy of the album.
+	TrackNumber int
+	DiscNumber  int
+	DurationMs  int
 }
 
 func (c *spotifyClient) playlistTracks(ctx context.Context, playlistID string) (name string, tracks []playlistTrack, err error) {
@@ -1685,6 +1696,15 @@ func mergePlaylistTrack(base, extra playlistTrack) playlistTrack {
 	if base.SpotifyAlbumID == "" {
 		base.SpotifyAlbumID = extra.SpotifyAlbumID
 	}
+	if base.TrackNumber == 0 {
+		base.TrackNumber = extra.TrackNumber
+	}
+	if base.DiscNumber == 0 {
+		base.DiscNumber = extra.DiscNumber
+	}
+	if base.DurationMs == 0 {
+		base.DurationMs = extra.DurationMs
+	}
 	if base.SpotifyURL == "" && base.SpotifyID != "" {
 		base.SpotifyURL = "https://open.spotify.com/track/" + base.SpotifyID
 	}
@@ -1823,6 +1843,7 @@ func (c *spotifyClient) search(ctx context.Context, query, types string, limit i
 				Name         string          `json:"name"`
 				Artists      []spotifyArtist `json:"artists"`
 				Images       []spotifyImage  `json:"images"`
+				TotalTracks  int             `json:"total_tracks"`
 				ExternalURLs struct {
 					Spotify string `json:"spotify"`
 				} `json:"external_urls"`
@@ -1898,6 +1919,7 @@ func (c *spotifyClient) search(ctx context.Context, query, types string, limit i
 				Artist:     joinArtists(a.Artists),
 				Album:      a.Name,
 				CoverURL:   bestImage(a.Images),
+				TrackCount: a.TotalTracks,
 			})
 		}
 	}

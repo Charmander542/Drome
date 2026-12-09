@@ -15,6 +15,19 @@ struct AlbumDetailView: View {
     @State private var artistDestination: ArtistNav?
     @State private var visibleSongCount = ProgressiveSongReveal.initial
     @State private var mixBusy = false
+    /// "Get Rest of Album" (companion wishlist) state.
+    @State private var finishBusy = false
+    @State private var finishChoices: [AlbumCompletion.AlbumCandidate] = []
+    @State private var finishPending: FinishPlan?
+    @State private var finishMessage: String?
+
+    /// Missing songs waiting on "Add N Songs?" before they go to the wishlist.
+    private struct FinishPlan: Identifiable {
+        let id = UUID()
+        var albumName: String
+        var tracks: [AlbumCompletion.RemoteTrack]
+        var alreadyWished: Int
+    }
 
     private struct ArtistNav: Hashable, Identifiable {
         let id: String
@@ -38,6 +51,45 @@ struct AlbumDetailView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationDestination(item: $artistDestination) { dest in
             ArtistDetailView(artistID: dest.id, placeholderName: dest.name)
+        }
+        .overlay(alignment: .top) { finishToast }
+        .task(id: finishMessage) {
+            guard let message = finishMessage else { return }
+            AccessibilityNotification.Announcement(message).post()
+            try? await Task.sleep(for: .seconds(4))
+            if finishMessage == message { finishMessage = nil }
+        }
+        .confirmationDialog(
+            "Which version of this album?",
+            isPresented: Binding(
+                get: { !finishChoices.isEmpty },
+                set: { if !$0 { finishChoices = [] } }),
+            titleVisibility: .visible
+        ) {
+            ForEach(finishChoices) { choice in
+                Button(Self.choiceLabel(choice)) {
+                    guard let album else { return }
+                    Task { await finishAlbum(album, spotifyAlbumId: choice.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Spotify has more than one version. Missing songs from the one you pick go to your wishlist.")
+        }
+        .confirmationDialog(
+            "Add \(finishPending?.tracks.count ?? 0) songs to your wishlist?",
+            isPresented: Binding(
+                get: { finishPending != nil },
+                set: { if !$0 { finishPending = nil } }),
+            titleVisibility: .visible,
+            presenting: finishPending
+        ) { plan in
+            Button("Add \(plan.tracks.count) Songs") {
+                Task { await addToWishlist(plan) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            Text("These songs from “\(plan.albumName)” aren’t in your library yet.")
         }
         .task { await load() }
     }
@@ -204,6 +256,15 @@ struct AlbumDetailView: View {
                                 ? "checkmark.circle.fill" : "arrow.down.circle")
                     }
                     .disabled(!canPlay || albumFullyDownloaded(album))
+
+                    if session.wishlist != nil {
+                        Button {
+                            Task { await getRestOfAlbum(album) }
+                        } label: {
+                            Label("Get Rest of Album", systemImage: "text.badge.plus")
+                        }
+                        .disabled(!songsReady || finishBusy)
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .rotationEffect(.degrees(90))
@@ -335,6 +396,170 @@ struct AlbumDetailView: View {
             return "album:\"\(name)\""
         }
         return "album:\"\(name)\" artist:\"\(artist)\""
+    }
+
+    // MARK: - Get Rest of Album
+
+    @ViewBuilder
+    private var finishToast: some View {
+        if finishBusy || finishMessage != nil {
+            HStack(spacing: 10) {
+                if finishBusy {
+                    ProgressView()
+                        .tint(.white)
+                }
+                Text(finishBusy ? "Finding the rest of this album…" : (finishMessage ?? ""))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(.ultraThinMaterial, in: Capsule())
+            .environment(\.colorScheme, .dark)
+            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+            .padding(.horizontal, DromeTheme.Space.screen)
+            .padding(.top, 8)
+            .onTapGesture { if !finishBusy { finishMessage = nil } }
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityIdentifier("drome.album.finishToast")
+        }
+    }
+
+    private static func choiceLabel(_ choice: AlbumCompletion.AlbumCandidate) -> String {
+        guard let count = choice.trackCount, count > 0 else { return choice.title }
+        return "\(choice.title) · \(count == 1 ? "1 song" : "\(count) songs")"
+    }
+
+    /// Menu action: find this album on Spotify via the companion, then
+    /// wishlist only the songs the library copy doesn't have.
+    private func getRestOfAlbum(_ album: AlbumWithSongs) async {
+        guard !finishBusy, let wishlist = session.wishlist else { return }
+        finishBusy = true
+        finishMessage = nil
+        do {
+            let pick = try await spotifyAlbumPick(album, wishlist: wishlist)
+            switch pick {
+            case .none:
+                finishBusy = false
+                finishMessage = "Couldn’t find this album on Spotify."
+            case .choose(let options):
+                finishBusy = false
+                finishChoices = options
+            case .match(let candidate):
+                await finishAlbum(album, spotifyAlbumId: candidate.id)
+            }
+        } catch {
+            finishBusy = false
+            finishMessage = CompanionNetworkError.shortReason(for: error)
+        }
+    }
+
+    private func spotifyAlbumPick(
+        _ album: AlbumWithSongs, wishlist: DromeWishlistClient
+    ) async throws -> AlbumCompletion.AlbumPick {
+        let name = album.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = (album.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Field-filtered first; plain words catch titles the filter misses.
+        let queries = [
+            spotifyAlbumQuery(album),
+            [name, artist].filter { !$0.isEmpty }.joined(separator: " "),
+        ]
+        var candidates: [AlbumCompletion.AlbumCandidate] = []
+        var pick = AlbumCompletion.AlbumPick.none
+        for (index, query) in queries.enumerated() {
+            let hits: [SpotifySearchHit]
+            do {
+                hits = try await wishlist.search(query: query, types: "album", limit: 10)
+            } catch {
+                // A failed fallback keeps the first query's answer (none).
+                if index == 0 { throw error }
+                break
+            }
+            for hit in hits where hit.kind == "album" && !hit.spotifyId.isEmpty
+                && !candidates.contains(where: { $0.id == hit.spotifyId }) {
+                candidates.append(AlbumCompletion.AlbumCandidate(
+                    id: hit.spotifyId, title: hit.title, artist: hit.artist, trackCount: hit.trackCount))
+            }
+            pick = AlbumCompletion.pickAlbum(
+                candidates, title: name, artist: artist, localTrackCount: album.songs.count)
+            if pick != .none { break }
+        }
+        return pick
+    }
+
+    private func finishAlbum(_ album: AlbumWithSongs, spotifyAlbumId: String) async {
+        guard let wishlist = session.wishlist else { return }
+        finishBusy = true
+        defer { finishBusy = false }
+        do {
+            let listing = try await wishlist.albumTracks(spotifyAlbumId: spotifyAlbumId)
+            let remote = listing.tracks.map {
+                AlbumCompletion.RemoteTrack(
+                    id: $0.spotifyId, url: $0.spotifyUrl, title: $0.title,
+                    disc: $0.discNumber, track: $0.trackNumber, durationMs: $0.durationMs)
+            }
+            let local = album.songs.map {
+                AlbumCompletion.LocalTrack(
+                    title: $0.title, disc: $0.discNumber, track: $0.track, durationSeconds: $0.duration)
+            }
+            let missing = AlbumCompletion.missingTracks(local: local, remote: remote)
+            guard !missing.isEmpty else {
+                finishMessage = AlbumCompletion.resultMessage(added: 0, alreadyWished: 0)
+                return
+            }
+            // Best effort: if the list can't be read, the server still dedupes.
+            let wished = ((try? await wishlist.list()) ?? []).map {
+                AlbumCompletion.WishedTrack(spotifyId: $0.spotifyId, title: $0.title, album: $0.album)
+            }
+            let spotifyName = listing.name.isEmpty ? album.name : listing.name
+            let toAdd = AlbumCompletion.withoutWished(missing, wished: wished, albumTitle: spotifyName)
+            let plan = FinishPlan(
+                albumName: album.name, tracks: toAdd, alreadyWished: missing.count - toAdd.count)
+            if toAdd.isEmpty {
+                finishMessage = AlbumCompletion.resultMessage(added: 0, alreadyWished: plan.alreadyWished)
+            } else if toAdd.count > AlbumCompletion.confirmAbove {
+                finishPending = plan
+            } else {
+                await addToWishlist(plan)
+            }
+        } catch {
+            finishMessage = CompanionNetworkError.shortReason(for: error)
+        }
+    }
+
+    private func addToWishlist(_ plan: FinishPlan) async {
+        guard let wishlist = session.wishlist, !plan.tracks.isEmpty else { return }
+        finishBusy = true
+        defer { finishBusy = false }
+        var added = 0
+        let links = plan.tracks.map(\.link)
+        // The companion takes up to 40 links per POST.
+        for start in stride(from: 0, to: links.count, by: 40) {
+            let chunk = Array(links[start..<min(start + 40, links.count)])
+            do {
+                switch try await wishlist.add(spotifyLinks: chunk) {
+                case .entry(let entry):
+                    added += Self.isLibrarySkip(entry) ? 0 : 1
+                case .playlist(let result):
+                    added += result.entries.isEmpty
+                        ? result.added
+                        : result.entries.filter { !Self.isLibrarySkip($0) }.count
+                }
+            } catch {
+                let reason = CompanionNetworkError.shortReason(for: error)
+                finishMessage = added > 0
+                    ? "\(AlbumCompletion.resultMessage(added: added, alreadyWished: 0)) The rest failed: \(reason)"
+                    : reason
+                return
+            }
+        }
+        finishMessage = AlbumCompletion.resultMessage(added: added, alreadyWished: plan.alreadyWished)
+    }
+
+    /// The companion found the song already filed under this album on disk.
+    private static func isLibrarySkip(_ entry: WishlistEntry) -> Bool {
+        entry.status == "skipped" && entry.statusMessage == "already in library"
     }
 
     private func albumFullyDownloaded(_ album: AlbumWithSongs) -> Bool {

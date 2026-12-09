@@ -36,6 +36,7 @@ func (s *server) routes() http.Handler {
 	// Single authenticated Spotify search — returns {"results":[...]} for iOS.
 	mux.HandleFunc("GET /spotify/search", s.requireAuth(s.handleSearch))
 	mux.HandleFunc("GET /spotify/artist-image", s.requireAuth(s.handleArtistImage))
+	mux.HandleFunc("GET /spotify/album/{id}/tracks", s.requireAuth(s.handleAlbumTracks))
 	mux.HandleFunc("POST /wishlist", s.requireAuth(s.handleCreate))
 	mux.HandleFunc("GET /wishlist", s.requireAuth(s.handleList))
 	mux.HandleFunc("GET /wishlist/downloads", s.requireAuth(s.handleDownloadProgress))
@@ -94,6 +95,63 @@ func (s *server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		hits = []searchHit{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": hits})
+}
+
+// albumTrackJSON is one row of GET /spotify/album/{id}/tracks.
+type albumTrackJSON struct {
+	SpotifyID   string `json:"spotifyId"`
+	SpotifyURL  string `json:"spotifyUrl"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	TrackNumber int    `json:"trackNumber,omitempty"`
+	DiscNumber  int    `json:"discNumber,omitempty"`
+	DurationMs  int    `json:"durationMs,omitempty"`
+	ISRC        string `json:"isrc,omitempty"`
+}
+
+// GET /spotify/album/{id}/tracks — the Spotify track list of one album, read
+// only. Drome compares it with the library copy and wishlists just the songs
+// that are missing (POST /wishlist with an album link would queue every track
+// the disk check can't place on that album).
+func (s *server) handleAlbumTracks(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !isRealSpotifyCatalogID(id) {
+		writeError(w, http.StatusBadRequest, "not a Spotify album id")
+		return
+	}
+	name, albumArtist, cover, tracks, err := s.spotify.albumTracks(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "could not load album: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, albumTracksJSON(id, name, albumArtist, cover, tracks))
+}
+
+func albumTracksJSON(albumID, name, albumArtist, cover string, tracks []playlistTrack) map[string]any {
+	rows := make([]albumTrackJSON, 0, len(tracks))
+	for _, t := range tracks {
+		u := t.SpotifyURL
+		if u == "" {
+			u = "https://open.spotify.com/track/" + t.SpotifyID
+		}
+		rows = append(rows, albumTrackJSON{
+			SpotifyID:   t.SpotifyID,
+			SpotifyURL:  u,
+			Title:       t.Title,
+			Artist:      t.Artist,
+			TrackNumber: t.TrackNumber,
+			DiscNumber:  t.DiscNumber,
+			DurationMs:  t.DurationMs,
+			ISRC:        t.ISRC,
+		})
+	}
+	return map[string]any{
+		"albumId":     albumID,
+		"name":        name,
+		"albumArtist": albumArtist,
+		"coverUrl":    cover,
+		"tracks":      rows,
+	}
 }
 
 // POST /wishlist  body: {"url": "..."} or {"urls": ["...", "..."]}

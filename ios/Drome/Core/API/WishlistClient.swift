@@ -66,6 +66,28 @@ struct SpotifySearchHit: Codable, Identifiable, Hashable {
     var id: String { "\(kind):\(spotifyId)" }
 }
 
+/// One track of a Spotify album from `GET /spotify/album/{id}/tracks`.
+struct SpotifyAlbumTrack: Codable, Identifiable, Hashable {
+    var spotifyId: String
+    var spotifyUrl: String
+    var title: String
+    var artist: String
+    var trackNumber: Int?
+    var discNumber: Int?
+    var durationMs: Int?
+    var isrc: String?
+
+    var id: String { spotifyId }
+}
+
+struct SpotifyAlbumTracks: Codable, Hashable {
+    var albumId: String
+    var name: String
+    var albumArtist: String
+    var coverUrl: String
+    var tracks: [SpotifyAlbumTrack]
+}
+
 struct WishlistPlaylistImport: Codable {
     var kind: String?
     var playlistId: String?
@@ -629,6 +651,16 @@ struct DromeWishlistClient {
     /// Track-focused search used by missing-track recommend UIs.
     func searchSpotify(query: String, limit: Int = 10) async throws -> [SpotifySearchHit] {
         try await search(query: query, types: "track", limit: limit)
+    }
+
+    /// Every track on one Spotify album (read only — adds nothing).
+    func albumTracks(spotifyAlbumId: String) async throws -> SpotifyAlbumTracks {
+        // Album + track pages + ISRC lookup on the server: give it longer than a search.
+        try await send(
+            SpotifyAlbumTracks.self,
+            path: "/spotify/album/\(Self.pathSafe(spotifyAlbumId))/tracks",
+            method: "GET",
+            timeout: 30)
     }
 
     func artistImageURL(name: String) async throws -> String {
