@@ -62,8 +62,10 @@ struct NowPlayingView: View {
     @State private var equalizerDetent: PresentationDetent = .medium
     @State private var queueDetent: PresentationDetent = .medium
     @State private var moreDetent: PresentationDetent = .medium
-    @State private var wishlistAdding = false
-    @State private var wishlistAdded = false
+    /// Keyed by song id so a skip (or an add that finishes after one) never
+    /// carries the spinner or checkmark onto the next song.
+    @State private var wishlistAddingID: String?
+    @State private var wishlistAddedIDs: Set<String> = []
     /// Dual backdrops so album color + blur can crossfade on track change.
     @State private var backdropFront = NowPlayingBackdrop.Layer()
     @State private var backdropBack = NowPlayingBackdrop.Layer()
@@ -1155,6 +1157,8 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func nowPlayingWishlistButton(for song: Song, height: CGFloat) -> some View {
+        let wishlistAdding = wishlistAddingID == song.id
+        let wishlistAdded = wishlistAddedIDs.contains(song.id)
         Button {
             Task { await addCurrentPreviewToWishlist(song) }
         } label: {
@@ -1176,19 +1180,15 @@ struct NowPlayingView: View {
         .disabled(wishlistAdding || wishlistAdded || song.wishlistSpotifyURL == nil || session.wishlist == nil)
         .accessibilityLabel(wishlistAdded ? "Added to Wishlist" : "Add to Wishlist")
         .accessibilityIdentifier("drome.nowplaying.wishlist")
-        .onChange(of: song.id) { _, _ in
-            wishlistAdding = false
-            wishlistAdded = false
-        }
     }
 
     private func addCurrentPreviewToWishlist(_ song: Song) async {
         guard let link = song.wishlistSpotifyURL, let wishlist = session.wishlist else { return }
-        wishlistAdding = true
-        defer { wishlistAdding = false }
+        wishlistAddingID = song.id
+        defer { if wishlistAddingID == song.id { wishlistAddingID = nil } }
         do {
             _ = try await wishlist.add(spotifyLink: link)
-            wishlistAdded = true
+            wishlistAddedIDs.insert(song.id)
             flash("Added to Wishlist")
         } catch {
             flash(CompanionNetworkError.shortReason(for: error))
