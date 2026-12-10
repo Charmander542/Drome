@@ -208,6 +208,12 @@ struct RadioView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
+                    if let link = RadioNowPlayingView.shareURL(for: station) {
+                        ShareLink(item: link, subject: Text(station.name),
+                                  message: Text("Listening to \(station.name)")) {
+                            Label("Share Station", systemImage: "square.and.arrow.up")
+                        }
+                    }
                     if let home = station.homePageURL {
                         Link(destination: home) {
                             Label("Open Website", systemImage: "safari")
@@ -342,10 +348,53 @@ struct RadioNowPlayingView: View {
     @State private var wishChoices: [SpotifySearchHit] = []
     @State private var wishChoicesFor: String?
     @State private var toast: String?
-    /// The station logo's color; the accent until a logo with color loads.
-    @State private var logoTint: Color?
+    /// The station logo's color, once known for this station (color nil = the
+    /// logo has none, so the accent). Until then the wash is left off rather
+    /// than flashing the accent and then changing.
+    @State private var logoTint: ResolvedTint?
 
-    private var tint: Color { logoTint ?? accent }
+    private struct ResolvedTint: Equatable {
+        let streamUrl: String
+        let color: Color?
+    }
+
+    /// Already-loaded logos resolve on the first frame, so there's no fade.
+    private var resolvedTint: ResolvedTint? {
+        guard let station = radio.current else { return nil }
+        if let logoTint, logoTint.streamUrl == station.streamUrl { return logoTint }
+        guard RadioLogos.shared.cachedLogo(for: station) != nil else { return nil }
+        return ResolvedTint(
+            streamUrl: station.streamUrl,
+            color: RadioLogos.shared.brandColor(for: station).map(Color.init(uiColor:)))
+    }
+
+    private var tint: Color { resolvedTint.map { $0.color ?? accent } ?? .clear }
+
+    private var washOpacity: Double {
+        guard let resolved = resolvedTint else { return 0 }
+        return resolved.color == nil ? 0.35 : 0.45
+    }
+
+    /// The station's website when it has one (opens anywhere), else the stream.
+    static func shareURL(for station: InternetRadioStation) -> URL? {
+        for raw in [station.homePageUrl, station.streamUrl] {
+            guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let url = URL(string: text),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  url.host?.isEmpty == false
+            else { continue }
+            return url
+        }
+        return nil
+    }
+
+    private func shareMessage(for station: InternetRadioStation) -> String {
+        if let song = radio.streamTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !song.isEmpty, song != station.name {
+            return "Listening to \(station.name): \(song)"
+        }
+        return "Listening to \(station.name)"
+    }
 
     var body: some View {
         VStack(spacing: 24) {
@@ -353,6 +402,24 @@ struct RadioNowPlayingView: View {
                 .fill(Color.white.opacity(0.4))
                 .frame(width: 36, height: 5)
                 .padding(.top, 10)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .topTrailing) {
+                    if let station = radio.current, let link = Self.shareURL(for: station) {
+                        ShareLink(item: link,
+                                  subject: Text(station.name),
+                                  message: Text(shareMessage(for: station))) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .padding(.trailing, 12)
+                        .padding(.top, 6)
+                        .accessibilityLabel("Share station")
+                        .accessibilityIdentifier("drome.radio.share")
+                    }
+                }
             Spacer(minLength: 0)
             if let station = radio.current {
                 StationTile(station: station, cornerRadius: 18)
@@ -421,18 +488,19 @@ struct RadioNowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            LinearGradient(colors: [tint.opacity(logoTint == nil ? 0.35 : 0.45), DromeTheme.background],
+            LinearGradient(colors: [tint.opacity(washOpacity), DromeTheme.background],
                            startPoint: .top, endPoint: .center)
                 .ignoresSafeArea())
-        .animation(.easeInOut(duration: 0.6), value: logoTint)
+        .animation(.easeInOut(duration: 0.6), value: resolvedTint)
         .task(id: radio.current?.streamUrl) {
-            guard let station = radio.current else { logoTint = nil; return }
+            guard let station = radio.current else { return }
             if RadioLogos.shared.cachedLogo(for: station) == nil {
-                logoTint = nil
                 _ = await RadioLogos.shared.logo(for: station)
                 guard !Task.isCancelled else { return }
             }
-            logoTint = RadioLogos.shared.brandColor(for: station).map(Color.init(uiColor:))
+            logoTint = ResolvedTint(
+                streamUrl: station.streamUrl,
+                color: RadioLogos.shared.brandColor(for: station).map(Color.init(uiColor:)))
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showOutput) {
