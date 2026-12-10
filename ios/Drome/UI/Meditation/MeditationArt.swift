@@ -195,22 +195,32 @@ struct MeditationArtwork: View {
     }
 }
 
-/// Recognizes Navidrome's stand-in cover (the grey record) by asking the
-/// server for art that doesn't exist and remembering what comes back.
+/// Recognizes Navidrome's stand-in cover (the record) by asking the server
+/// for a cover it can't have and remembering what comes back.
 @MainActor
 final class NavidromePlaceholderArt {
     static let shared = NavidromePlaceholderArt()
     private var cache: [String: [UInt8]] = [:]
     private var inflight: [String: Task<[UInt8]?, Never>] = [:]
 
+    /// Navidrome 0.5x+ answers an empty id with the stand-in but an unknown
+    /// id with error 70 ("Artwork not found"); older servers send the
+    /// stand-in for both. Try the empty id first.
+    private static let probeIDs = ["", "al-drome-no-such-art"]
+
     func fingerprint(client: SubsonicClient) async -> [UInt8]? {
-        guard let probe = client.coverArtURL(id: "al-drome-no-such-art", size: 300) else { return nil }
-        let key = probe.host ?? probe.absoluteString
+        let probes = Self.probeIDs.compactMap { client.coverArtURL(id: $0, size: 300) }
+        guard let first = probes.first else { return nil }
+        let key = first.host ?? first.absoluteString
         if let known = cache[key] { return known }
         if let running = inflight[key] { return await running.value }
         let task = Task<[UInt8]?, Never> {
-            guard let image = await ImageLoader.shared.image(for: probe) else { return nil }
-            return Self.thumbnail(image)
+            for probe in probes {
+                if let image = await ImageLoader.shared.image(for: probe), let print = Self.thumbnail(image) {
+                    return print
+                }
+            }
+            return nil
         }
         inflight[key] = task
         let print = await task.value
