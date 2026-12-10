@@ -37,6 +37,7 @@ final class RadioPlayer: NSObject, ObservableObject {
     private var retryCount = 0
     private var retryTask: Task<Void, Never>?
     private var generation = 0
+    private var streamStartedAt: Date?
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var interruptionBeganAt: Date?
     private var interruptionInvolvedCall = false
@@ -166,19 +167,52 @@ final class RadioPlayer: NSObject, ObservableObject {
         output.setDelegate(self, queue: .main)
         item.add(output)
         metadataOutput = output
+        let started = Date()
+        streamStartedAt = started
         itemObservers = [
             item.observe(\.status, options: [.new]) { [weak self] item, _ in
                 Task { @MainActor [weak self] in
                     guard let self, item === self.player.currentItem else { return }
-                    if item.status == .failed {
+                    switch item.status {
+                    case .failed:
                         self.handleFailure(item.error?.localizedDescription ?? "Stream failed")
+                    case .readyToPlay:
+                        DromeDiagnostics.log(String(
+                            format: "radio ready after %.1fs, %.1fs buffered",
+                            Date().timeIntervalSince(started), Self.bufferedSeconds(item)))
+                        self.startWhenReady(item)
+                    default:
+                        break
                     }
                 }
             },
         ]
+        // Don't play until the item is ready. AVFoundation opens a live stream
+        // more than once while it works out the format, and every Icecast
+        // connection starts with the same few seconds of recent audio — playing
+        // the first connection's bytes and then the second's is heard as the
+        // opening second repeating.
+        player.pause()
         player.replaceCurrentItem(with: item)
-        player.play()
         DromeDiagnostics.log("radio «\(current?.name ?? "?")» \(url.host ?? "?")")
+        // Belt and braces: if readiness never reports, let AVPlayer try anyway.
+        let gen = generation
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard let self, gen == self.generation, item === self.player.currentItem,
+                  item.status == .unknown else { return }
+            DromeDiagnostics.log("radio not ready after 10s → play anyway")
+            self.startWhenReady(item)
+        }
+    }
+
+    private func startWhenReady(_ item: AVPlayerItem) {
+        guard wantsToPlay, item === player.currentItem, player.rate == 0 else { return }
+        player.play()
+    }
+
+    nonisolated static func bufferedSeconds(_ item: AVPlayerItem) -> Double {
+        item.loadedTimeRanges.map { $0.timeRangeValue.duration.seconds }.max() ?? 0
     }
 
     private func handleFailure(_ message: String) {
@@ -244,7 +278,16 @@ final class RadioPlayer: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isPlaying = status == .playing
-                self.isBuffering = self.wantsToPlay && status == .waitingToPlayAtSpecifiedRate
+                // Paused-until-ready counts as tuning in too.
+                self.isBuffering = self.wantsToPlay && status != .playing
+                if self.wantsToPlay, let started = self.streamStartedAt,
+                   Date().timeIntervalSince(started) < 30, let item = player.currentItem {
+                    DromeDiagnostics.log(String(
+                        format: "radio %@ at %.1fs (pos %.1fs, %.1fs buffered)",
+                        status == .playing ? "playing" : (status == .paused ? "paused" : "stalled"),
+                        Date().timeIntervalSince(started), item.currentTime().seconds,
+                        Self.bufferedSeconds(item)))
+                }
                 if status == .playing { self.retryCount = 0 }
                 self.updateNowPlaying()
             }
