@@ -188,17 +188,22 @@ struct MeditationArtwork: View {
     }
 
     var body: some View {
-        ZStack {
-            MeditationScene(seed: seed, palette: palette)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
+        // The scene sets the size; the cover is an overlay so a non-square
+        // cover fills that frame and is cropped to it instead of stretching
+        // the tile into its own shape.
+        MeditationScene(seed: seed, palette: palette)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: urls) { await resolve(urls) }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: urls) { await resolve(urls) }
     }
 
     private func resolve(_ urls: [URL]) async {
