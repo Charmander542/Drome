@@ -14,6 +14,10 @@ struct MeditationPlayerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSleep = false
     @State private var toast: String?
+    @State private var dismissY: CGFloat = 0
+    @State private var isDismissDragging = false
+    @State private var isDismissClosing = false
+    @State private var screenHeight: CGFloat = 800
 
     var body: some View {
         if let session = player.session {
@@ -122,6 +126,9 @@ struct MeditationPlayerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: toast)
+        .offset(y: dismissY)
+        .simultaneousGesture(dismissGesture)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
         .preferredColorScheme(.dark)
         .onChange(of: player.didFinish) { _, finished in
             // "End of session" timers are spent once the session ends.
@@ -193,6 +200,49 @@ struct MeditationPlayerView: View {
 
     // MARK: Top
 
+    // MARK: Swipe down to close (same feel as the other players)
+
+    private var dismissGesture: some Gesture {
+        DragGesture(minimumDistance: 20, coordinateSpace: .global)
+            .onChanged { value in
+                guard !isDismissClosing else { return }
+                let dy = value.translation.height
+                if !isDismissDragging {
+                    // Vertical pulls only — the scrubber and voice slider drag sideways.
+                    guard dy > 14, dy >= abs(value.translation.width) else { return }
+                    isDismissDragging = true
+                }
+                var txn = Transaction()
+                txn.disablesAnimations = true
+                withTransaction(txn) { dismissY = max(0, dy) }
+            }
+            .onEnded { value in
+                guard !isDismissClosing, isDismissDragging else { return }
+                isDismissDragging = false
+                let y = max(0, value.translation.height)
+                let threshold = min(160, screenHeight * 0.18)
+                let flicked = value.predictedEndTranslation.height > threshold * 1.55 && y > 28
+                if y > threshold || flicked {
+                    slideClosed()
+                } else {
+                    withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
+                        dismissY = 0
+                    }
+                }
+            }
+    }
+
+    /// Slide the player off the bottom, then take it away without a second animation.
+    private func slideClosed() {
+        guard !isDismissClosing else { return }
+        isDismissClosing = true
+        withAnimation(.easeIn(duration: 0.2)) { dismissY = screenHeight + 40 }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            onClose()
+        }
+    }
+
     private func topBar(_ session: MeditationSession) -> some View {
         HStack {
             Menu {
@@ -214,7 +264,7 @@ struct MeditationPlayerView: View {
             }
             .accessibilityLabel("More")
             Spacer()
-            Button(action: onClose) {
+            Button(action: slideClosed) {
                 circleIcon("xmark")
             }
             .accessibilityLabel("Close player")

@@ -54,7 +54,7 @@ struct MainTabView: View {
     }
 
     private var isNowPlayingPresented: Bool {
-        showNowPlaying || showPodcastNowPlaying || showAudiobookNowPlaying
+        showNowPlaying || showPodcastNowPlaying || showAudiobookNowPlaying || showMeditationPlayer
     }
 
     /// Opens the full player for whichever engine owns the mini slot.
@@ -63,6 +63,7 @@ struct MainTabView: View {
             showNowPlaying = false
             showPodcastNowPlaying = false
             showAudiobookNowPlaying = false
+            showMeditationPlayer = false
             switch activeMiniPlayer {
             case .music: showNowPlaying = true
             case .podcast: showPodcastNowPlaying = true
@@ -172,17 +173,31 @@ struct MainTabView: View {
                 .transition(.asymmetric(
                     insertion: .move(edge: .bottom),
                     removal: .identity))
+            } else if showMeditationPlayer {
+                // An overlay like the other players (not a full-screen cover)
+                // so it can be dragged down with the app showing behind it.
+                MeditationPlayerView {
+                    var txn = Transaction()
+                    txn.disablesAnimations = true
+                    withTransaction(txn) { showMeditationPlayer = false }
+                }
+                .accessibilityAddTraits(.isModal)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .bottom),
+                    removal: .identity))
             }
-        }
-        .fullScreenCover(isPresented: $showMeditationPlayer) {
-            MeditationPlayerView { showMeditationPlayer = false }
         }
         .onChange(of: meditationPlayer.session?.id) { old, new in
             // Starting a session opens its player, like tapping play in Headspace.
             if new == nil {
                 showMeditationPlayer = false
             } else if new != old {
-                showMeditationPlayer = true
+                withAnimation(.easeOut(duration: 0.32)) {
+                    showNowPlaying = false
+                    showPodcastNowPlaying = false
+                    showAudiobookNowPlaying = false
+                    showMeditationPlayer = true
+                }
             }
         }
         .sheet(isPresented: $showRadioNowPlaying) {
