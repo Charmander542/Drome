@@ -152,20 +152,35 @@ struct MeditationScene: View {
     }
 }
 
-/// Pack / session art: the server's cover when it has one (or a catalogue
-/// stand-in), otherwise the generated scene. The scene shows underneath
-/// while the cover loads, so tiles are never blank.
+/// Pack / session art: the first real cover among the album's and the
+/// tracks' own art (see `MeditationLibrary.artCandidates`), otherwise the
+/// generated scene. The scene shows underneath while covers load, so tiles
+/// are never blank.
 struct MeditationArtwork: View {
-    let coverArt: String?
+    enum Subject {
+        case pack(MeditationPack)
+        case session(MeditationSession)
+    }
+
+    let subject: Subject
     let seed: String
     let palette: MeditationPalette
     var cornerRadius: CGFloat = 16
     var pixelSize: Int = 600
 
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var library: MeditationLibrary
     @State private var image: UIImage?
+    @State private var imageURL: URL?
 
-    private var url: URL? { session.client.coverArtURL(id: coverArt, size: pixelSize) }
+    private var urls: [URL] {
+        let ids: [String]
+        switch subject {
+        case .pack(let pack): ids = library.artCandidates(for: pack)
+        case .session(let item): ids = library.artCandidates(for: item)
+        }
+        return ids.compactMap { session.client.coverArtURL(id: $0, size: pixelSize) }
+    }
 
     var body: some View {
         ZStack {
@@ -178,20 +193,39 @@ struct MeditationArtwork: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: url) {
-            guard let url else { return }
-            let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: session.client)
-            if let cached = ImageLoader.shared.cachedImage(for: url) {
-                if !NavidromePlaceholderArt.matches(cached, placeholder) { image = cached }
-                return
-            }
-            if let loaded = await ImageLoader.shared.image(for: url), !Task.isCancelled {
-                // Packs with no art get Navidrome's stock record image —
-                // keep the drawn scene instead.
-                guard !NavidromePlaceholderArt.matches(loaded, placeholder) else { return }
-                withAnimation(.easeOut(duration: 0.25)) { image = loaded }
-            }
+        .task(id: urls) { await resolve(urls) }
+    }
+
+    private func resolve(_ urls: [URL]) async {
+        if let imageURL, !urls.contains(imageURL) {
+            image = nil
+            self.imageURL = nil
         }
+        guard !urls.isEmpty else { return }
+        let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: session.client)
+        for url in urls {
+            if url == imageURL, image != nil { return }
+            let cached = ImageLoader.shared.cachedImage(for: url)
+            let found: UIImage?
+            if let cached {
+                found = cached
+            } else {
+                found = await ImageLoader.shared.image(for: url)
+            }
+            guard !Task.isCancelled else { return }
+            // No art at all comes back as Navidrome's stock record — try
+            // the next cover, and keep the drawn scene if none is real.
+            guard let found, !NavidromePlaceholderArt.matches(found, placeholder) else { continue }
+            imageURL = url
+            if cached != nil {
+                image = found
+            } else {
+                withAnimation(.easeOut(duration: 0.25)) { image = found }
+            }
+            return
+        }
+        image = nil
+        imageURL = nil
     }
 }
 
@@ -254,12 +288,12 @@ final class NavidromePlaceholderArt {
 
 extension MeditationArtwork {
     init(pack: MeditationPack, cornerRadius: CGFloat = 16, pixelSize: Int = 600) {
-        self.init(coverArt: pack.coverArt, seed: pack.id, palette: .forPack(pack),
+        self.init(subject: .pack(pack), seed: pack.id, palette: .forPack(pack),
                   cornerRadius: cornerRadius, pixelSize: pixelSize)
     }
 
     init(session: MeditationSession, cornerRadius: CGFloat = 16, pixelSize: Int = 600) {
-        self.init(coverArt: session.coverArt, seed: session.packID, palette: .forSession(session),
+        self.init(subject: .session(session), seed: session.packID, palette: .forSession(session),
                   cornerRadius: cornerRadius, pixelSize: pixelSize)
     }
 }

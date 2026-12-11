@@ -724,17 +724,27 @@ final class MeditationPlayer: ObservableObject {
     private func loadArtwork(for session: MeditationSession) {
         artworkTask?.cancel()
         artwork = nil
-        guard let url = client.coverArtURL(id: session.coverArt, size: 1024, preferFullSize: true) else { return }
+        // The track's own art first, then the album's.
+        let urls = library.artCandidates(for: session)
+            .compactMap { client.coverArtURL(id: $0, size: 1024, preferFullSize: true) }
+        guard !urls.isEmpty else { return }
         artworkTask = Task { [weak self] in
-            // ImageLoader falls back to catalogue art when the server has none.
-            guard let image = await ImageLoader.shared.image(for: url) else { return }
-            #if !os(tvOS)
-            // No lock-screen art beats Navidrome's grey record stand-in.
-            if let self {
-                let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: self.client)
-                if NavidromePlaceholderArt.matches(image, placeholder) { return }
+            var chosen: UIImage?
+            for url in urls {
+                // ImageLoader falls back to catalogue art when the server has none.
+                guard let image = await ImageLoader.shared.image(for: url) else { continue }
+                guard !Task.isCancelled else { return }
+                #if !os(tvOS)
+                // No lock-screen art beats Navidrome's grey record stand-in.
+                if let self {
+                    let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: self.client)
+                    if NavidromePlaceholderArt.matches(image, placeholder) { continue }
+                }
+                #endif
+                chosen = image
+                break
             }
-            #endif
+            guard let image = chosen else { return }
             let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             guard let self, !Task.isCancelled, self.session?.id == session.id else { return }
             self.artwork = art

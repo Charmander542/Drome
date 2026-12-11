@@ -157,6 +157,34 @@ final class MeditationLibrary: ObservableObject {
         packs.first { $0.id == id }
     }
 
+    // MARK: Artwork
+
+    /// How many tracks a pack tile tries when the album has no cover.
+    static let trackArtTries = 3
+
+    /// Covers to try for a pack, best first: the album's, then the first
+    /// few tracks' own art.
+    func artCandidates(for pack: MeditationPack) -> [String] {
+        let tracks = (sessionsByPack[pack.id] ?? []).flatMap { [$0.voice?.coverArt, $0.background?.coverArt] }
+        return Self.uniqueCovers([pack.coverArt] + Array(Self.uniqueCovers(tracks).prefix(Self.trackArtTries)))
+    }
+
+    /// Covers to try for a session, best first: its own track's art, then
+    /// the album's.
+    func artCandidates(for session: MeditationSession) -> [String] {
+        Self.uniqueCovers([session.voice?.coverArt, session.background?.coverArt,
+                           session.coverArt, pack(id: session.packID)?.coverArt])
+    }
+
+    nonisolated static func uniqueCovers(_ ids: [String?]) -> [String] {
+        var seen = Set<String>()
+        return ids.compactMap { id in
+            guard let id = id?.trimmingCharacters(in: .whitespaces), !id.isEmpty,
+                  seen.insert(id).inserted else { return nil }
+            return id
+        }
+    }
+
     // MARK: Search
 
     struct SearchResults {
