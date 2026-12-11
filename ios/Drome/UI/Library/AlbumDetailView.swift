@@ -20,6 +20,9 @@ struct AlbumDetailView: View {
     @State private var finishChoices: [AlbumCompletion.AlbumCandidate] = []
     @State private var finishPending: FinishPlan?
     @State private var finishMessage: String?
+    /// True once the library copy is known to have every song on the
+    /// Spotify album; hides "Get Rest of Album". Nil while unknown.
+    @State private var albumComplete: Bool?
 
     /// Missing songs waiting on "Add N Songs?" before they go to the wishlist.
     private struct FinishPlan: Identifiable {
@@ -92,6 +95,16 @@ struct AlbumDetailView: View {
             Text("These songs from “\(plan.albumName)” aren’t in your library yet.")
         }
         .task { await load() }
+        .task(id: completionCheckKey) {
+            guard let album, !album.songs.isEmpty else { return }
+            await checkAlbumComplete(album)
+        }
+    }
+
+    /// Re-run the completeness check when the album's songs arrive or change.
+    private var completionCheckKey: String {
+        guard let album else { return "" }
+        return "\(album.id)|\(album.songs.count)"
     }
 
     private static func shell(from placeholder: Album) -> AlbumWithSongs {
@@ -257,7 +270,7 @@ struct AlbumDetailView: View {
                     }
                     .disabled(!canPlay || albumFullyDownloaded(album))
 
-                    if session.wishlist != nil {
+                    if session.wishlist != nil, albumComplete != true {
                         Button {
                             Task { await getRestOfAlbum(album) }
                         } label: {
@@ -488,23 +501,57 @@ struct AlbumDetailView: View {
         return pick
     }
 
+    /// The Spotify album's songs that the library copy doesn't have.
+    private func missingSongs(
+        _ album: AlbumWithSongs, spotifyAlbumId: String, wishlist: DromeWishlistClient
+    ) async throws -> (listing: SpotifyAlbumTracks, missing: [AlbumCompletion.RemoteTrack]) {
+        let listing = try await wishlist.albumTracks(spotifyAlbumId: spotifyAlbumId)
+        let remote = listing.tracks.map {
+            AlbumCompletion.RemoteTrack(
+                id: $0.spotifyId, url: $0.spotifyUrl, title: $0.title,
+                disc: $0.discNumber, track: $0.trackNumber, durationMs: $0.durationMs)
+        }
+        let local = album.songs.map {
+            AlbumCompletion.LocalTrack(
+                title: $0.title, disc: $0.discNumber, track: $0.track, durationSeconds: $0.duration)
+        }
+        return (listing, AlbumCompletion.missingTracks(local: local, remote: remote))
+    }
+
+    /// Quietly checks whether the library already has every song, so the
+    /// menu can drop "Get Rest of Album". Unsure (no match, several
+    /// editions, companion offline) leaves the item in place.
+    private func checkAlbumComplete(_ album: AlbumWithSongs) async {
+        guard let wishlist = session.wishlist, !album.songs.isEmpty else { return }
+        if let cached = AlbumCompleteCache.answer(for: album) {
+            albumComplete = cached
+            return
+        }
+        // A gap in the track numbers means something is missing.
+        if AlbumCompleteCache.hasTrackGap(album.songs) {
+            albumComplete = false
+            return
+        }
+        do {
+            guard case .match(let candidate) = try await spotifyAlbumPick(album, wishlist: wishlist) else { return }
+            let (_, missing) = try await missingSongs(album, spotifyAlbumId: candidate.id, wishlist: wishlist)
+            try Task.checkCancellation()
+            AlbumCompleteCache.store(album, complete: missing.isEmpty)
+            albumComplete = missing.isEmpty
+        } catch {
+            // Leave the menu item; the listener can still try it.
+        }
+    }
+
     private func finishAlbum(_ album: AlbumWithSongs, spotifyAlbumId: String) async {
         guard let wishlist = session.wishlist else { return }
         finishBusy = true
         defer { finishBusy = false }
         do {
-            let listing = try await wishlist.albumTracks(spotifyAlbumId: spotifyAlbumId)
-            let remote = listing.tracks.map {
-                AlbumCompletion.RemoteTrack(
-                    id: $0.spotifyId, url: $0.spotifyUrl, title: $0.title,
-                    disc: $0.discNumber, track: $0.trackNumber, durationMs: $0.durationMs)
-            }
-            let local = album.songs.map {
-                AlbumCompletion.LocalTrack(
-                    title: $0.title, disc: $0.discNumber, track: $0.track, durationSeconds: $0.duration)
-            }
-            let missing = AlbumCompletion.missingTracks(local: local, remote: remote)
+            let (listing, missing) = try await missingSongs(album, spotifyAlbumId: spotifyAlbumId, wishlist: wishlist)
             guard !missing.isEmpty else {
+                AlbumCompleteCache.store(album, complete: true)
+                albumComplete = true
                 finishMessage = AlbumCompletion.resultMessage(added: 0, alreadyWished: 0)
                 return
             }
@@ -681,5 +728,54 @@ struct AlbumDetailView: View {
                 header: "Disc \(bucket.disc)",
                 rows: rows)
         }
+    }
+}
+
+/// Remembers whether a library album has every song on its Spotify edition,
+/// so "Get Rest of Album" isn't re-checked on every visit. An answer holds
+/// while the album's song count is unchanged: 30 days for "complete",
+/// a day for "missing songs" (the wishlist may have filled it in).
+enum AlbumCompleteCache {
+    private static let key = "drome.albumComplete.v1"
+    private static let maxEntries = 600
+
+    static func answer(for album: AlbumWithSongs, now: Date = Date()) -> Bool? {
+        guard let entry = entries()[album.id] as? [String: Any],
+              let songs = entry["songs"] as? Int, songs == album.songs.count,
+              let complete = entry["complete"] as? Bool,
+              let at = entry["at"] as? Double else { return nil }
+        let age = now.timeIntervalSince1970 - at
+        return age < (complete ? 30 * 86_400 : 86_400) ? complete : nil
+    }
+
+    static func store(_ album: AlbumWithSongs, complete: Bool, now: Date = Date()) {
+        var all = entries()
+        all[album.id] = ["songs": album.songs.count, "complete": complete, "at": now.timeIntervalSince1970]
+        if all.count > maxEntries {
+            // Drop the oldest answers.
+            let oldest = all.sorted {
+                (($0.value as? [String: Any])?["at"] as? Double ?? 0) < (($1.value as? [String: Any])?["at"] as? Double ?? 0)
+            }.prefix(all.count - maxEntries).map(\.key)
+            for id in oldest { all[id] = nil }
+        }
+        UserDefaults.standard.set(all, forKey: key)
+    }
+
+    /// Track numbers that skip ("1, 2, 4") on any disc. Needs every song
+    /// numbered; otherwise nothing can be said.
+    static func hasTrackGap(_ songs: [Song]) -> Bool {
+        var byDisc: [Int: Set<Int>] = [:]
+        for song in songs {
+            guard let track = song.track, track > 0 else { return false }
+            byDisc[max(1, song.discNumber ?? 1), default: []].insert(track)
+        }
+        return byDisc.values.contains { numbers in
+            guard let top = numbers.max() else { return false }
+            return numbers.count < top
+        }
+    }
+
+    private static func entries() -> [String: Any] {
+        UserDefaults.standard.dictionary(forKey: key) ?? [:]
     }
 }
