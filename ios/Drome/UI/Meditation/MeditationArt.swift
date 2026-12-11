@@ -179,7 +179,12 @@ struct MeditationArtwork: View {
         case .pack(let pack): ids = library.artCandidates(for: pack)
         case .session(let item): ids = library.artCandidates(for: item)
         }
-        return ids.compactMap { session.client.coverArtURL(id: $0, size: pixelSize) }
+        // A cover saved with a download first (works offline), then the server's.
+        return ids.flatMap { id -> [URL] in
+            let local = session.downloads.localCoverURL(coverId: id)
+                .map { ImageLoader.sizedFileURL($0, size: pixelSize) }
+            return [local, session.client.coverArtURL(id: id, size: pixelSize)].compactMap { $0 }
+        }
     }
 
     var body: some View {
@@ -202,22 +207,16 @@ struct MeditationArtwork: View {
             self.imageURL = nil
         }
         guard !urls.isEmpty else { return }
-        let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: session.client)
         for url in urls {
             if url == imageURL, image != nil { return }
-            let cached = ImageLoader.shared.cachedImage(for: url)
-            let found: UIImage?
-            if let cached {
-                found = cached
-            } else {
-                found = await ImageLoader.shared.image(for: url)
-            }
-            guard !Task.isCancelled else { return }
+            let wasCached = ImageLoader.shared.cachedImage(for: url) != nil
             // No art at all comes back as Navidrome's stock record — try
             // the next cover, and keep the drawn scene if none is real.
-            guard let found, !NavidromePlaceholderArt.matches(found, placeholder) else { continue }
+            let found = await NavidromePlaceholderArt.shared.realImage(at: url, client: session.client)
+            guard !Task.isCancelled else { return }
+            guard let found else { continue }
             imageURL = url
-            if cached != nil {
+            if wasCached {
                 image = found
             } else {
                 withAnimation(.easeOut(duration: 0.25)) { image = found }
@@ -261,6 +260,23 @@ final class NavidromePlaceholderArt {
         inflight[key] = nil
         if let print { cache[key] = print }
         return print
+    }
+
+    private var rechecked: Set<String> = []
+
+    /// The cover at `url` unless it's the stand-in. Covers are saved on disk
+    /// for good, so a pack that had no art the first time keeps its saved
+    /// stand-in after art is added on the server: when one turns up, ask the
+    /// server again (once per cover per launch) before giving up on it.
+    func realImage(at url: URL, client: SubsonicClient) async -> UIImage? {
+        let placeholder = await fingerprint(client: client)
+        guard let image = await ImageLoader.shared.image(for: url) else { return nil }
+        guard Self.matches(image, placeholder) else { return image }
+        guard !url.isFileURL, rechecked.insert(url.absoluteString).inserted,
+              let fresh = await ImageLoader.shared.reload(url) else { return nil }
+        if Self.matches(fresh, placeholder) { return nil }
+        DromeDiagnostics.logNetwork("meditation art: newer cover replaced a saved stand-in")
+        return fresh
     }
 
     /// 8×8 greyscale, enough to tell one fixed image from real artwork.

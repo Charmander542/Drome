@@ -62,6 +62,8 @@ final class MeditationPlayer: ObservableObject {
     private var wantsToPlay = false
     private var rebuffering = false
     private var itemObservers: [NSKeyValueObservation] = []
+    /// Items `openLayer` is still waiting on; it handles their failures.
+    private var openingItems: Set<ObjectIdentifier> = []
     private var itemTokens: [NSObjectProtocol] = []
 
     private var tickTimer: Timer?
@@ -324,39 +326,75 @@ final class MeditationPlayer: ObservableObject {
 
     // MARK: - Loading
 
-    /// Phone copy when downloaded, otherwise the Navidrome stream.
-    private func address(for song: Song) -> URL? {
-        if let local = localFileURL(song.id), FileManager.default.fileExists(atPath: local.path) {
+    /// Phone copy when downloaded, otherwise the Navidrome stream. Formats
+    /// iOS can't decode (Ogg, Opus, WMA, …) come as server-made MP3, like
+    /// music does; `transcode` forces that for a file that failed as-is.
+    private func address(for song: Song, transcode: Bool = false) -> URL? {
+        if !transcode, let local = localFileURL(song.id), FileManager.default.fileExists(atPath: local.path) {
             return local
+        }
+        if transcode || !TrackLoaderMath.playsNatively(suffix: song.suffix, contentType: song.contentType) {
+            return client.streamURL(songId: song.id, format: "mp3", maxBitRate: 320,
+                                    estimateContentLength: true)
         }
         return client.streamURL(songId: song.id)
     }
 
     private func load(_ session: MeditationSession, generation gen: Int) async throws {
-        guard let voiceSong = session.voice, let voiceURL = address(for: voiceSong) else {
-            throw MeditationError.empty
+        guard let voiceSong = session.voice else { throw MeditationError.empty }
+        let voiceItem: AVPlayerItem
+        do {
+            voiceItem = try await openLayer(voiceSong, player: voicePlayer, generation: gen)
+        } catch MeditationError.superseded {
+            return
         }
-        let backgroundURL = session.background.flatMap(address(for:))
-        let voiceItem = AVPlayerItem(url: voiceURL)
-        let backgroundItem = backgroundURL.map { AVPlayerItem(url: $0) }
-        for item in [voiceItem, backgroundItem].compactMap({ $0 }) {
-            item.preferredForwardBufferDuration = 30
-        }
-        hasBackground = backgroundItem != nil
-        voicePlayer.replaceCurrentItem(with: voiceItem)
-        backgroundPlayer.replaceCurrentItem(with: backgroundItem)
-        observe(voiceItem, player: voicePlayer)
-        if let backgroundItem { observe(backgroundItem, player: backgroundPlayer) }
-
-        try await Self.waitUntilReady(voiceItem)
-        if let backgroundItem { try await Self.waitUntilReady(backgroundItem) }
         guard gen == loadGeneration else { return }
+        var backgroundItem: AVPlayerItem?
+        if let backgroundSong = session.background {
+            do {
+                backgroundItem = try await openLayer(backgroundSong, player: backgroundPlayer, generation: gen)
+            } catch MeditationError.superseded {
+                return
+            } catch {
+                // The guided voice still works without its background bed.
+                DromeDiagnostics.log("meditation background failed, playing voice only: \(error.localizedDescription)")
+                backgroundPlayer.replaceCurrentItem(with: nil)
+            }
+        }
+        guard gen == loadGeneration else { return }
+        hasBackground = backgroundItem != nil
         voiceLength = Self.seconds(voiceItem.duration) ?? TimeInterval(voiceSong.duration ?? 0)
         backgroundLength = backgroundItem.flatMap { Self.seconds($0.duration) }
-            ?? TimeInterval(session.background?.duration ?? 0)
+            ?? (backgroundItem == nil ? 0 : TimeInterval(session.background?.duration ?? 0))
         let longest = max(voiceLength, backgroundLength)
         if longest > 0 { duration = longest }
         clock.reset(duration: duration)
+    }
+
+    /// Put `song` on `player` and wait until it can play. A file that fails
+    /// as-is is tried once more as server-made MP3.
+    private func openLayer(_ song: Song, player: AVPlayer, generation gen: Int) async throws -> AVPlayerItem {
+        var lastError: Error = MeditationError.empty
+        for transcode in [false, true] {
+            guard let url = address(for: song, transcode: transcode) else { continue }
+            let item = AVPlayerItem(url: url)
+            item.preferredForwardBufferDuration = 30
+            player.replaceCurrentItem(with: item)
+            observe(item, player: player)
+            openingItems.insert(ObjectIdentifier(item))
+            defer { openingItems.remove(ObjectIdentifier(item)) }
+            do {
+                try await Self.waitUntilReady(item)
+                return item
+            } catch {
+                guard gen == loadGeneration else { throw MeditationError.superseded }
+                lastError = error
+                let format = transcode ? "mp3" : (song.suffix ?? "?")
+                DromeDiagnostics.log("meditation «\(song.title)» (\(format)) failed: \(error.localizedDescription)")
+                if case MeditationError.timedOut = error { break }
+            }
+        }
+        throw lastError
     }
 
     private nonisolated static func seconds(_ time: CMTime) -> TimeInterval? {
@@ -392,6 +430,9 @@ final class MeditationPlayer: ObservableObject {
             let message = item.error?.localizedDescription ?? "Playback failed."
             Task { @MainActor [weak self] in
                 guard let self, self.voicePlayer.currentItem === item || self.backgroundPlayer.currentItem === item else { return }
+                // `openLayer` handles failures while it opens a file (and may
+                // retry as MP3), so don't stop playback under it.
+                guard !self.openingItems.contains(ObjectIdentifier(item)) else { return }
                 self.errorMessage = "Couldn't play this session: \(message)"
                 self.pause()
             }
@@ -731,18 +772,19 @@ final class MeditationPlayer: ObservableObject {
         artworkTask = Task { [weak self] in
             var chosen: UIImage?
             for url in urls {
+                guard let self else { return }
                 // ImageLoader falls back to catalogue art when the server has none.
-                guard let image = await ImageLoader.shared.image(for: url) else { continue }
-                guard !Task.isCancelled else { return }
-                #if !os(tvOS)
+                #if os(tvOS)
+                let image = await ImageLoader.shared.image(for: url)
+                #else
                 // No lock-screen art beats Navidrome's grey record stand-in.
-                if let self {
-                    let placeholder = await NavidromePlaceholderArt.shared.fingerprint(client: self.client)
-                    if NavidromePlaceholderArt.matches(image, placeholder) { continue }
-                }
+                let image = await NavidromePlaceholderArt.shared.realImage(at: url, client: self.client)
                 #endif
-                chosen = image
-                break
+                guard !Task.isCancelled else { return }
+                if let image {
+                    chosen = image
+                    break
+                }
             }
             guard let image = chosen else { return }
             let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
@@ -805,12 +847,15 @@ enum MeditationError: LocalizedError {
     case empty
     case notAudio
     case timedOut
+    /// A newer session started while this one was opening.
+    case superseded
 
     var errorDescription: String? {
         switch self {
         case .empty: return "This session has no audio files."
         case .notAudio: return "The server sent something that isn't audio."
         case .timedOut: return "The server took too long to start the stream."
+        case .superseded: return "Another session started."
         }
     }
 }

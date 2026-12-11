@@ -22,6 +22,13 @@ struct MeditationPackView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
                     } else if let error, sessions.isEmpty {
                         Text(error).font(.footnote).foregroundStyle(.red).padding(.vertical, 20)
+                    } else if sessions.isEmpty {
+                        Text("The server didn't list any tracks in this album. Pull down to try again.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .multilineTextAlignment(.center)
+                            .padding(.vertical, 20)
                     } else {
                         ForEach(sessions) { session in
                             SessionRow(session: session)

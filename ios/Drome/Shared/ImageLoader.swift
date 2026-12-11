@@ -170,6 +170,21 @@ final class ImageLoader: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Fetch this cover from the server again, skipping the memory and disk
+    /// copies (which never expire), and save the fresh bytes over them.
+    /// For when the saved copy is known to be stale — e.g. Navidrome's
+    /// stand-in saved before real art was added.
+    func reload(_ url: URL, priority: TaskPriority = .userInitiated) async -> UIImage? {
+        let key = url.absoluteString as NSString
+        lock.lock()
+        cache.removeObject(forKey: key)
+        failed.remove(key)
+        lock.unlock()
+        await acquireFetchSlot(high: priority >= .userInitiated)
+        defer { releaseFetchSlot() }
+        return await fetchAndDecode(url: url, key: key, priority: priority, allowDisk: false)
+    }
+
     /// Clear every cached size / failure for a cover id (playlist upload refresh).
     func invalidateCover(id: String, host: String?) {
         let hostKey = host ?? ""
