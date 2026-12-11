@@ -315,6 +315,8 @@ struct PackCard: View {
 struct SessionRow: View {
     let session: MeditationSession
     var showPack = false
+    /// The page's colour (from the pack's cover); the drawn palette otherwise.
+    var accent: Color? = nil
     @EnvironmentObject private var library: MeditationLibrary
     @EnvironmentObject private var player: MeditationPlayer
     @EnvironmentObject private var downloads: DownloadManager
@@ -324,7 +326,7 @@ struct SessionRow: View {
     private var downloaded: Bool { target.songs.allSatisfy { downloads.isDownloaded($0.id) } }
 
     var body: some View {
-        let palette = MeditationPalette.forSession(session)
+        let tint = accent ?? MeditationPalette.forSession(session).backdrop
         let current = player.session.map { session.isSameItem(as: $0) } ?? false
         let finished = library.isFinished(session)
         Button {
@@ -332,22 +334,22 @@ struct SessionRow: View {
         } label: {
             HStack(spacing: 12) {
                 ZStack {
-                    Circle().fill(finished ? palette.backdrop : Color.white.opacity(0.08))
+                    Circle().fill(finished ? tint : Color.white.opacity(0.08))
                     if current && player.isPlaying {
                         Image(systemName: "waveform")
                             .symbolEffect(.variableColor.iterative, isActive: true)
-                            .foregroundStyle(finished ? .white : palette.backdrop)
+                            .foregroundStyle(finished ? .white : tint)
                     } else if finished {
                         Image(systemName: "checkmark").font(.subheadline.weight(.bold)).foregroundStyle(.white)
                     } else {
-                        Image(systemName: "play.fill").font(.caption.weight(.bold)).foregroundStyle(palette.backdrop)
+                        Image(systemName: "play.fill").font(.caption.weight(.bold)).foregroundStyle(tint)
                     }
                 }
                 .frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(session.title)
                         .font(DromeTheme.rowTitle)
-                        .foregroundStyle(current ? palette.backdrop : .primary)
+                        .foregroundStyle(current ? tint : .primary)
                         .lineLimit(2)
                     HStack(spacing: 6) {
                         if downloaded {

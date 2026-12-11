@@ -255,7 +255,6 @@ struct MeditationPlayerView: View {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 40, weight: .bold))
                             .foregroundStyle(Color(white: 0.16))
-                            .offset(x: player.isPlaying ? 0 : 4)
                     }
                 }
                 .shadow(color: .black.opacity(0.2), radius: 16, y: 8)

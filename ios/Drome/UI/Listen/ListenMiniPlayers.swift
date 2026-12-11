@@ -189,7 +189,10 @@ private struct MiniPill: View {
     @ViewBuilder
     private func art(side: CGFloat) -> some View {
         if let artOverride {
-            artOverride.frame(width: side, height: side)
+            artOverride
+                .frame(width: side, height: side)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         } else if let monogram {
             StationTile(monogram: monogram, cornerRadius: 6)
                 .frame(width: side, height: side)

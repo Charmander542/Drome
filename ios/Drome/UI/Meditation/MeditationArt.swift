@@ -167,6 +167,9 @@ struct MeditationArtwork: View {
     let palette: MeditationPalette
     var cornerRadius: CGFloat = 16
     var pixelSize: Int = 600
+    /// The real cover once found, or nil when the drawn scene stays —
+    /// pages tint themselves from it.
+    var onCover: ((UIImage?) -> Void)? = nil
 
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var library: MeditationLibrary
@@ -221,6 +224,7 @@ struct MeditationArtwork: View {
             guard !Task.isCancelled else { return }
             guard let found else { continue }
             imageURL = url
+            onCover?(found)
             if wasCached {
                 image = found
             } else {
@@ -230,6 +234,7 @@ struct MeditationArtwork: View {
         }
         image = nil
         imageURL = nil
+        onCover?(nil)
     }
 }
 
@@ -308,13 +313,15 @@ final class NavidromePlaceholderArt {
 }
 
 extension MeditationArtwork {
-    init(pack: MeditationPack, cornerRadius: CGFloat = 16, pixelSize: Int = 600) {
+    init(pack: MeditationPack, cornerRadius: CGFloat = 16, pixelSize: Int = 600,
+         onCover: ((UIImage?) -> Void)? = nil) {
         self.init(subject: .pack(pack), seed: pack.id, palette: .forPack(pack),
-                  cornerRadius: cornerRadius, pixelSize: pixelSize)
+                  cornerRadius: cornerRadius, pixelSize: pixelSize, onCover: onCover)
     }
 
-    init(session: MeditationSession, cornerRadius: CGFloat = 16, pixelSize: Int = 600) {
+    init(session: MeditationSession, cornerRadius: CGFloat = 16, pixelSize: Int = 600,
+         onCover: ((UIImage?) -> Void)? = nil) {
         self.init(subject: .session(session), seed: session.packID, palette: .forSession(session),
-                  cornerRadius: cornerRadius, pixelSize: pixelSize)
+                  cornerRadius: cornerRadius, pixelSize: pixelSize, onCover: onCover)
     }
 }
