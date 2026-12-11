@@ -123,9 +123,11 @@ struct MeditationSession: Codable, Identifiable, Hashable {
                 continue
             }
             guard var members = groups[key] else { continue }
-            if members.count == 1 {
-                // One length only: keep its full title ("Pack · 1 hr").
-                out.append(sessions.first { $0.id == members[0].id } ?? members[0])
+            let labels = members.compactMap { splitLength(fullTitle(of: $0, in: sessions))?.length }
+            if members.count == 1 || Set(labels).count < members.count {
+                // One length only, or the same length twice ("Pack · 10 min",
+                // "Pack · 10 min 2"): separate rows with their full titles.
+                for member in members { out.append(sessions.first { $0.id == member.id } ?? member) }
                 continue
             }
             members.sort { $0.duration < $1.duration }
@@ -151,6 +153,10 @@ struct MeditationSession: Codable, Identifiable, Hashable {
         return out
     }
 
+    private static func fullTitle(of member: MeditationSession, in sessions: [MeditationSession]) -> String {
+        sessions.first { $0.id == member.id }?.title ?? member.title
+    }
+
     static func sessions(for pack: MeditationPack, songs: [Song]) -> [MeditationSession] {
         let byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let tracks = songs.map {
@@ -162,7 +168,7 @@ struct MeditationSession: Codable, Identifiable, Hashable {
                 disc: $0.discNumber ?? 0,
                 number: $0.track ?? 0)
         }
-        let grouped = MeditationPairing.group(tracks).enumerated().map { index, group in
+        let grouped = MeditationPairing.group(tracks, pack: pack.title).enumerated().map { index, group in
             let voice = (group.single ?? group.voice).flatMap { byID[$0.id] }
             let background = group.isLayered ? group.background.flatMap { byID[$0.id] } : nil
             let id = [voice?.id, background?.id].compactMap { $0 }.joined(separator: "+")
@@ -264,7 +270,8 @@ final class MeditationStore {
         statsKey = "meditation.stats.\(serverKey)"
         mixKey = "meditation.voiceLevel.\(serverKey)"
         packsKey = "meditation.packs.\(serverKey)"
-        sessionsKey = "meditation.sessions.v2.\(serverKey)"
+        // v3: export-stamp titles ("-untitled-15min-…") are tidied when built.
+        sessionsKey = "meditation.sessions.v3.\(serverKey)"
         let decoder = JSONDecoder()
         progress = defaults.data(forKey: progressKey)
             .flatMap { try? decoder.decode([String: MeditationProgress].self, from: $0) } ?? [:]

@@ -76,6 +76,44 @@ struct MeditationPairingTests {
         check(!MeditationPairing.looksLikeSleep(["Forest Walk"]), "forest is not rest")
         check(!MeditationPairing.looksLikeSleep(["Interest in breathing"]), "interest is not rest")
 
+        // Export stamps ("<Pack>-untitled-15min-…-<id>") become clean names.
+        let stamp = MeditationPairing.exportStamp("Temple Rain-untitled-15min-SC-830-VOICE-1234567")
+        check(stamp?.base == "Temple Rain" && stamp?.role == .voice, "stamp → base + voice, got \(String(describing: stamp))")
+        check(MeditationPairing.exportStamp("Body Scan Untitled 3 10 min")?.base == "Body Scan", "spaced stamp base")
+        check(MeditationPairing.exportStamp("Untitled")?.base == "", "bare untitled → empty base")
+        check(MeditationPairing.exportStamp("Untitledness") == nil, "no stamp inside a word")
+        check(MeditationPairing.exportStamp("Morning Calm") == nil, "plain title untouched")
+
+        // Voice + ambience exports pair into one layered session.
+        groups = MeditationPairing.group([
+            track("v", "Temple Rain-untitled-20min-SC-830-VOICE-111", 0, duration: 1210),
+            track("a", "Temple Rain-untitled-20min-SC-830-AMBIENCE-112", 0, duration: 1215),
+        ], pack: "Temple Rain")
+        check(groups.count == 1 && groups.first?.isLayered == true, "stamped layers pair, got \(groups.map(\.title))")
+        check(groups.first?.title == "Temple Rain", "stamped layer title, got \(groups.first?.title ?? "nil")")
+
+        // Several lengths of one pack → "Pack · N min" (merged into one row later).
+        groups = MeditationPairing.group([
+            track("1", "Calm-untitled-10min-201", 0, duration: 600),
+            track("2", "Calm-untitled-20min-202", 0, duration: 1200),
+        ], pack: "Calm")
+        check(groups.map(\.title) == ["Calm · 10 min", "Calm · 20 min"], "lengths, got \(groups.map(\.title))")
+
+        // Every session in several lengths → "Session N · length".
+        groups = MeditationPairing.group([
+            track("1", "Focus-untitled-10min-301", 0, duration: 600),
+            track("2", "Focus-untitled-15min-302", 0, duration: 900),
+            track("3", "Focus-untitled-10min-303", 0, duration: 610),
+            track("4", "Focus-untitled-15min-304", 0, duration: 905),
+        ], pack: "Focus")
+        check(groups.map(\.title) == ["Session 1 · 10 min", "Session 1 · 15 min", "Session 2 · 10 min", "Session 2 · 15 min"],
+              "sessions, got \(groups.map(\.title))")
+
+        // A lone stamped file is just the pack; an empty base uses the pack.
+        groups = MeditationPairing.group([track("1", "untitled-60min-401", 0, duration: 3600)], pack: "Night Rain")
+        check(groups.first?.title == "Night Rain", "lone stamp → pack, got \(groups.first?.title ?? "nil")")
+        check(MeditationPairing.lengthLabel(5400) == "1.5 hr", "1.5 hr label, got \(MeditationPairing.lengthLabel(5400))")
+
         if failures == 0 {
             print("meditation pairing tests passed")
         } else {

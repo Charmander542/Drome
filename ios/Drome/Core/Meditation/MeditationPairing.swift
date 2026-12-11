@@ -52,13 +52,16 @@ enum MeditationPairing {
         "no vocals", "unguided",
     ]
 
-    /// Album tracks → sessions in album order.
-    static func group(_ tracks: [Track]) -> [Grouped] {
-        let ordered = tracks.sorted { a, b in
+    /// Album tracks → sessions in album order. `pack` names sessions whose
+    /// title is only an export stamp ("untitled-15min-…").
+    static func group(_ tracks: [Track], pack: String = "") -> [Grouped] {
+        let ordered = tidyExportTitles(tracks.sorted { a, b in
             if a.disc != b.disc { return a.disc < b.disc }
             if a.number != b.number { return a.number < b.number }
+            // Untagged exports: the trailing id is the recording order.
+            if let x = exportID(a.title), let y = exportID(b.title), x != y { return x < y }
             return a.title.localizedStandardCompare(b.title) == .orderedAscending
-        }
+        }, pack: pack)
 
         // Bucket marked tracks by their stripped title.
         struct Bucket {
@@ -153,6 +156,120 @@ enum MeditationPairing {
             t = t.trimmingCharacters(in: .whitespaces)
         }
         return t
+    }
+
+    // MARK: Export stamps
+
+    /// Meditation exports are named "<Pack>-untitled-15min-SC-830-VOICE-1234"
+    /// and Navidrome shows that file name when the title tag is empty. Splits
+    /// such a title into the name before "untitled" and the role marker after
+    /// it; nil when the title has no "untitled" stamp.
+    static func exportStamp(_ title: String) -> (base: String, role: Role?)? {
+        let pattern = #"(?i)(?:^|[\s\-_·:|.,]+)untitled(?![a-z])"#
+        guard let range = title.range(of: pattern, options: .regularExpression) else { return nil }
+        let base = cleanTitle(String(title[..<range.lowerBound])
+            .trimmingCharacters(in: CharacterSet(charactersIn: " -_·:|.,")))
+        let rest = title[range.upperBound...]
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+        var role: Role?
+        for token in rest { role = Self.role(for: token) ?? role }
+        return (base, role)
+    }
+
+    /// The trailing number of a stamped title ("…-VOICE-1234567" → 1234567).
+    static func exportID(_ title: String) -> Int? {
+        guard exportStamp(title) != nil,
+              let last = title.split(whereSeparator: { !$0.isNumber && !$0.isLetter }).last,
+              last.allSatisfy(\.isNumber) else { return nil }
+        return Int(last)
+    }
+
+    /// Rewrites stamped titles the way the server's tagger would:
+    /// "Pack (Voice)" / "Pack (Ambience)" for layers, "Session 2 · 10 min"
+    /// when every session comes in several lengths, otherwise "Pack · 1 hr"
+    /// (or just "Pack" for a lone file). Order is kept.
+    static func tidyExportTitles(_ tracks: [Track], pack: String) -> [Track] {
+        var out = tracks
+        var plainByBase: [String: [Int]] = [:]
+        var baseOrder: [String] = []
+        var roleTotals: [String: Int] = [:]
+        var stamps: [Int: (base: String, role: Role?)] = [:]
+        for (i, track) in tracks.enumerated() {
+            guard let stamp = exportStamp(track.title) else { continue }
+            let base = stamp.base.isEmpty ? pack.trimmingCharacters(in: .whitespaces) : stamp.base
+            guard !base.isEmpty else { continue }
+            stamps[i] = (base, stamp.role)
+            if let role = stamp.role {
+                roleTotals["\(normalized(base))|\(role)", default: 0] += 1
+            } else {
+                let key = normalized(base)
+                if plainByBase[key] == nil { baseOrder.append(key) }
+                plainByBase[key, default: []].append(i)
+            }
+        }
+        // Layers: several of one role under one name are numbered so the
+        // first voice pairs with the first background, and so on.
+        var roleSeen: [String: Int] = [:]
+        for i in stamps.keys.sorted() {
+            guard let stamp = stamps[i], let role = stamp.role else { continue }
+            let key = "\(normalized(stamp.base))|\(role)"
+            roleSeen[key, default: 0] += 1
+            let base = (roleTotals[key] ?? 0) > 1 ? "\(stamp.base) \(roleSeen[key]!)" : stamp.base
+            out[i].title = "\(base) (\(role == .voice ? "Voice" : "Background"))"
+        }
+        for key in baseOrder {
+            guard let members = plainByBase[key], let base = stamps[members[0]]?.base else { continue }
+            if members.count == 1 {
+                out[members[0]].title = base
+                continue
+            }
+            let buckets = Set(members.map { lengthBucket(tracks[$0].duration) })
+            if buckets.count >= 2, members.count > buckets.count {
+                // Every session in several lengths: consecutive files form a
+                // session; a repeated length or a full set starts the next.
+                var session = 0
+                var current: Set<Int> = []
+                for i in members {
+                    let b = lengthBucket(tracks[i].duration)
+                    if current.isEmpty || current.contains(b) || current.count >= buckets.count {
+                        session += 1
+                        current = []
+                    }
+                    current.insert(b)
+                    out[i].title = "Session \(session) · \(lengthLabel(tracks[i].duration))"
+                }
+            } else {
+                var totals: [String: Int] = [:]
+                for i in members { totals[lengthLabel(tracks[i].duration), default: 0] += 1 }
+                var seen: [String: Int] = [:]
+                for i in members {
+                    let label = lengthLabel(tracks[i].duration)
+                    seen[label, default: 0] += 1
+                    let suffix = (totals[label] ?? 0) > 1 ? " \(seen[label]!)" : ""
+                    out[i].title = "\(base) · \(label)\(suffix)"
+                }
+            }
+        }
+        return out
+    }
+
+    /// "10 min" (5-minute steps from 10), "1.5 hr" past 55 minutes.
+    static func lengthLabel(_ seconds: TimeInterval) -> String {
+        let minutes = seconds / 60
+        if minutes >= 55 {
+            let hours = max(1, (minutes / 30).rounded() / 2)
+            return hours == hours.rounded() ? "\(Int(hours)) hr" : "\(hours) hr"
+        }
+        if minutes >= 10 { return "\(Int(minutes / 5) * 5) min" }
+        return "\(max(1, Int(minutes.rounded()))) min"
+    }
+
+    static func lengthBucket(_ seconds: TimeInterval) -> Int {
+        let minutes = seconds / 60
+        if minutes >= 55 { return Int((minutes / 30).rounded()) * 1000 }
+        if minutes >= 10 { return Int(minutes / 5) * 5 }
+        return Int(minutes.rounded())
     }
 
     /// Lowercased letters and digits only, so "Deep Sleep" == "deep-sleep".
