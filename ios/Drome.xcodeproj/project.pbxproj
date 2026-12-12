@@ -139,6 +139,7 @@
 				Core/Services/HousemateSync.swift,
 				Info.plist,
 				Shared/DeepLink.swift,
+				Shared/IdentifySongIntent.swift,
 				Shared/MessagesShareBridge.swift,
 				Shared/OnboardingPreference.swift,
 				Shared/PlaylistShare.swift,
@@ -258,6 +259,7 @@
 		D00DE0000000000000000074 /* Exceptions for "Drome" folder in "DromeWidgetExtension" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				Shared/IdentifySongIntent.swift,
 				Shared/MoodVibe.swift,
 				Shared/WidgetArtWash.swift,
 				Shared/WidgetCommandBridge.swift,
@@ -931,6 +933,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = DromeMusic;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Drome connects to your Navidrome server and companion wishlist server on your local network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Drome listens for a few seconds to identify the song playing around you, then finds it in your library or adds it to your wishlist.";
 				INFOPLIST_KEY_NSSiriUsageDescription = "Drome uses Siri so you can play songs from your library, or add missing tracks to your wishlist.";
 				INFOPLIST_KEY_UIDesignRequiresCompatibility = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -963,6 +966,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = DromeMusic;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Drome connects to your Navidrome server and companion wishlist server on your local network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Drome listens for a few seconds to identify the song playing around you, then finds it in your library or adds it to your wishlist.";
 				INFOPLIST_KEY_NSSiriUsageDescription = "Drome uses Siri so you can play songs from your library, or add missing tracks to your wishlist.";
 				INFOPLIST_KEY_UIDesignRequiresCompatibility = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

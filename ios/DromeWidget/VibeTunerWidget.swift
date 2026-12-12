@@ -7,6 +7,7 @@ struct DromeWidgetBundle: WidgetBundle {
     var body: some Widget {
         VibeTunerWidget()
         RecentPlaysWidget()
+        IdentifySongControl()
     }
 }
 

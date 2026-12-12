@@ -27,6 +27,7 @@ struct DromeApp: App {
                         case .active:
                             DromeDiagnostics.log("scene active")
                             DeepLink.consumePending(env: env)
+                            IdentifyCenter.shared.consumePendingRequest()
                             PodcastFeedSync.refreshIfNeeded(manager: env.podcastManager)
                             if let session = env.session {
                                 // Stamp no-op when corpus is fresh (Aura refreshIfNeeded).

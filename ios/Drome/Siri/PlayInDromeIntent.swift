@@ -319,5 +319,16 @@ struct DromeShortcuts: AppShortcutsProvider {
             shortTitle: "Lucky",
             systemImageName: "dice.fill"
         )
+        AppShortcut(
+            intent: IdentifySongIntent(),
+            phrases: [
+                "Identify this song with \(.applicationName)",
+                "What song is this in \(.applicationName)",
+                "Find this song in \(.applicationName)",
+                "Shazam this in \(.applicationName)",
+            ],
+            shortTitle: "Identify Song",
+            systemImageName: "waveform.and.magnifyingglass"
+        )
     }
 }

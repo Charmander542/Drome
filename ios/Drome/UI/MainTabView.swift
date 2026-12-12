@@ -11,6 +11,7 @@ struct MainTabView: View {
     @EnvironmentObject private var radio: RadioPlayer
     @EnvironmentObject private var meditationPlayer: MeditationPlayer
     @ObservedObject private var accentStore = AccentStore.shared
+    @ObservedObject private var identify = IdentifyCenter.shared
     @Environment(\.dromeAccent) private var dromeAccent
     @State private var router = AppNavigationRouter()
     @State private var showNowPlaying = false
@@ -204,6 +205,12 @@ struct MainTabView: View {
             RadioNowPlayingView()
                 .presentationDragIndicator(.hidden)
         }
+        .sheet(isPresented: $identify.isPresented) {
+            IdentifySongView { song in
+                router.openLibraryDestination(.album(SongNavigation.AlbumRoute(song: song)))
+            }
+        }
+        .onAppear { identify.consumePendingRequest() }
         // No keyboard-driven layout animation — height collapse is instant above.
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: activeMiniPlayer)
         .alert(

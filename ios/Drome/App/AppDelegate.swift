@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         DromeDiagnostics.log("didFinishLaunching")
         DromeShortcuts.updateAppShortcutParameters()
         PhoneWatchSession.shared.activate()
+        // Control Center / Siri "Identify Song" while Drome is running.
+        IdentifySongBridge.inAppHandler = { IdentifyCenter.shared.present() }
         return true
     }
 

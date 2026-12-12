@@ -156,6 +156,16 @@ struct SearchView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    IdentifyCenter.shared.present()
+                } label: {
+                    Image(systemName: "waveform.and.magnifyingglass")
+                        .foregroundStyle(DromeTheme.accent)
+                }
+                .accessibilityLabel("Identify Song")
+                .accessibilityIdentifier("drome.search.identify")
+            }
         }
         .toolbarBackground(DromeTheme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
