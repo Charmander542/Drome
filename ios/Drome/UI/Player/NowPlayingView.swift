@@ -1031,7 +1031,9 @@ struct NowPlayingView: View {
             if let song {
                 HStack(spacing: 4) {
                     if song.isPreview {
-                        nowPlayingWishlistButton(for: song, height: 44)
+                        if session.wishlist != nil {
+                            nowPlayingWishlistButton(for: song, height: 44)
+                        }
                     } else {
                         nowPlayingDownloadButton(for: song, height: 44)
                     }
@@ -1134,7 +1136,9 @@ struct NowPlayingView: View {
             if let song {
                 HStack(spacing: 2) {
                     if song.isPreview {
-                        nowPlayingWishlistButton(for: song, height: titleLineHeight)
+                        if session.wishlist != nil {
+                            nowPlayingWishlistButton(for: song, height: titleLineHeight)
+                        }
                     } else {
                         nowPlayingDownloadButton(for: song, height: titleLineHeight)
                     }

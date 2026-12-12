@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Spotify-style “what can I say?” discovery for Drome’s App Shortcuts.
 struct SettingsSiriShortcutsView: View {
+    @EnvironmentObject private var session: AppSession
+
     private struct ShortcutExample: Identifiable {
         let id = UUID()
         let title: String
@@ -171,7 +173,9 @@ struct SettingsSiriShortcutsView: View {
             Text("Tips")
                 .font(.headline)
                 .foregroundStyle(.white)
-            tipRow("Missing tracks go to your Wishlist automatically.")
+            if session.wishlist != nil {
+                tipRow("Missing tracks go to your Wishlist automatically.")
+            }
             tipRow("In CarPlay, Search shows an Ask Siri row — say “play …” without unlocking your phone.")
             tipRow("Name a playlist after you open Library once so Siri can suggest it.")
             tipRow("Pin shortcuts to Control Center or the Lock Screen from the Shortcuts app.")

@@ -39,8 +39,6 @@ struct AudioOutputSheet: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .listRowBackground(DromeTheme.elevated)
-                } footer: {
-                    Text("Set a companion server in Settings to also move playback between Drome apps.")
                 }
             }
             .scrollContentBackground(.hidden)

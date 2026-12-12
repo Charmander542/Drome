@@ -36,6 +36,11 @@ struct HomeView: View {
     }
 
     private var hasCompanion: Bool { session.wishlist != nil }
+
+    /// New Picks come from the companion; a cached copy shouldn't outlive it.
+    private var visibleMixes: [DailyMix] {
+        hasCompanion ? dailyMixes : dailyMixes.filter { $0.id != "mfy.newpicks" }
+    }
     private var onPublicDemo: Bool { session.account.isPublicDemo }
 
     var body: some View {
@@ -55,7 +60,7 @@ struct HomeView: View {
 
                     // Made for you: time of day + Daily Mix packs (+ New Picks with wishlist).
                     DailyMixRail(
-                        mixes: dailyMixes,
+                        mixes: visibleMixes,
                         title: "Made for you",
                         isLoading: mixesLoading,
                         loadError: mixesError,
@@ -70,7 +75,7 @@ struct HomeView: View {
                         HorizontalRecentRail(
                             title: "Continue",
                             entries: recentEntries,
-                            dailyMixes: dailyMixes)
+                            dailyMixes: visibleMixes)
                     } else if isLoading {
                         HomeRailPlaceholder(title: "Continue")
                     }

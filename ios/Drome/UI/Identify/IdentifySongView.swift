@@ -328,11 +328,6 @@ struct IdentifySongView: View {
                             .foregroundStyle(DromeTheme.muted)
                             .multilineTextAlignment(.center)
                     }
-                } else {
-                    Text("Set up the wishlist companion to add songs you don’t have.")
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                        .multilineTextAlignment(.center)
                 }
             }
         case .companionUnreachable(let reason):

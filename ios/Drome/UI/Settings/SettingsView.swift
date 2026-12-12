@@ -186,7 +186,7 @@ struct SettingsView: View {
                 title: "Made for you",
                 systemImage: "sparkles",
                 route: .madeForYou,
-                subtitle: "Time of day, Daily Mixes, New Picks",
+                subtitle: session.wishlist != nil ? "Time of day, Daily Mixes, New Picks" : "Time of day, Daily Mixes",
                 accessibilityId: "drome.settings.made-for-you")
             settingsLink(
                 title: "Appearance",

@@ -28,7 +28,9 @@ struct SettingsMadeForYouView: View {
             } header: {
                 Text("Mixes")
             } footer: {
-                Text("Morning through late night follow the clock. Daily Mixes group artists you play. New Picks shows up automatically when the wishlist companion is connected.")
+                Text(session.wishlist != nil
+                    ? "Morning through late night follow the clock. Daily Mixes group artists you play. New Picks shows up automatically from your wishlist companion."
+                    : "Morning through late night follow the clock. Daily Mixes group artists you play.")
             }
             .listRowBackground(DromeTheme.elevated)
 

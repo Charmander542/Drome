@@ -7,7 +7,7 @@ import Foundation
 struct IdentifySongIntent: AppIntent {
     static var title: LocalizedStringResource = "Identify Song"
     static var description = IntentDescription(
-        "Listen to the music around you, then play it from your library or add it to your wishlist.")
+        "Listen to the music around you, then find it in your Drome library.")
     static var openAppWhenRun = true
 
     func perform() async throws -> some IntentResult {
