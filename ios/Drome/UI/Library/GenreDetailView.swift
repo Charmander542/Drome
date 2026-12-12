@@ -193,10 +193,24 @@ struct GenreDetailView: View {
         TintedCanvas(tint: PageTint.tone(UIColor(cardWash)), height: 440)
     }
 
+    /// Most songs a genre page holds (and queues) — keeps Play snappy on huge genres.
+    private static let localSongLimit = 800
+
     private func load() async {
         isLoading = true
         error = nil
         defer { isLoading = false }
+
+        // On-phone library first: instant, no server round-trip.
+        let library = session.library
+        let serverKey = session.account.serverKey
+        let target = genre
+        if let local = await Task.detached(priority: .userInitiated, operation: {
+            GenreCatalog.localContents(target, library: library, serverKey: serverKey)
+        }).value {
+            applyLocal(local)
+            return
+        }
 
         let tags = Array((genre.rawTags.isEmpty ? [genre.displayName] : genre.rawTags).prefix(8))
         let client = session.client
@@ -265,5 +279,30 @@ struct GenreDetailView: View {
                 self.error = lastError.localizedDescription
             }
         }
+    }
+
+    private func applyLocal(_ local: (albums: [Album], songs: [Song])) {
+        var picked = local.songs
+        if picked.count > Self.localSongLimit {
+            // Keep the ones you play; break ties stably so the page doesn't reshuffle.
+            picked = Array(picked.sorted {
+                let (a, b) = ($0.playCount ?? 0, $1.playCount ?? 0)
+                return a != b ? a > b : $0.id < $1.id
+            }.prefix(Self.localSongLimit))
+        }
+        let sortedSongs = picked.sorted {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+        let sortedAlbums = local.albums.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        albums = sortedAlbums
+        songs = sortedSongs
+        visibleSongCount = ProgressiveSongReveal.clampInitial(total: sortedSongs.count)
+        if artworkURL == nil, resolvedArtURL == nil,
+           let coverId = sortedAlbums.first.flatMap({ $0.coverArt ?? $0.id }) {
+            resolvedArtURL = session.artworkURL(id: coverId, size: 600)
+        }
+        ratings.ingest(sortedSongs)
     }
 }

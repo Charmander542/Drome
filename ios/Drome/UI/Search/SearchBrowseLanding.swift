@@ -1,50 +1,19 @@
 import SwiftUI
 
-/// In-memory browse grid so push/pop / cancelled `.task` reloads never blank tiles.
-@MainActor
-enum SearchBrowseCache {
-    struct Snapshot {
-        var ranked: [NormalizedGenre]
-        var visibleCount: Int
-        var genreArt: [String: URL]
-        var genreColors: [String: Color]
-        var usedCoverIds: Set<String>
-    }
-
-    private static var byServer: [String: Snapshot] = [:]
-
-    static func cached(serverKey: String) -> Snapshot? {
-        byServer[serverKey]
-    }
-
-    static func store(_ snapshot: Snapshot, serverKey: String) {
-        byServer[serverKey] = snapshot
-    }
-
-    static func invalidate(serverKey: String) {
-        byServer.removeValue(forKey: serverKey)
-    }
-}
-
 /// Search home: color-washed genre grid. The `.searchable` field lives on `SearchView`.
+///
+/// Reads `GenreCatalog`, which is built on the phone from the mirrored
+/// library and saved to disk — tiles paint on the first frame, with no
+/// server round-trip, and never blank once shown.
 struct SearchBrowseLanding: View {
     @EnvironmentObject private var session: AppSession
+    @ObservedObject private var catalog = GenreCatalog.shared
 
-    /// Full ranked list — every tile is shown; artwork pages in as you scroll.
     @State private var ranked: [NormalizedGenre] = []
-    /// How many leading genres have had artwork requested (tiles still show without it).
-    @State private var artFetchedCount = 0
     @State private var genreArt: [String: URL] = [:]
     @State private var genreColors: [String: Color] = [:]
-    @State private var usedCoverIds = Set<String>()
-    @State private var isLoadingGenres = true
-    @State private var isLoadingMoreArt = false
     @State private var selectedGenre: NormalizedGenre?
-    @State private var artworkFillTask: Task<Void, Never>?
-
-    private let artworkPageSize = 8
-    /// First paint only warms covers for ~one screen; the rest page in gently after.
-    private let artworkWarmupLimit = 8
+    @State private var waitedTooLong = false
 
     private var serverKey: String { session.account.serverKey }
 
@@ -55,15 +24,17 @@ struct SearchBrowseLanding: View {
                     .font(DromeTheme.headlineFont)
                     .foregroundStyle(.white)
 
-                if isLoadingGenres && ranked.isEmpty {
-                    ProgressView()
-                        .tint(DromeTheme.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, DromeTheme.Space.xl)
-                } else if ranked.isEmpty {
-                    Text("Genres from your library will show up here.")
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
+                if ranked.isEmpty {
+                    if waitedTooLong {
+                        Text("Genres from your library will show up here.")
+                            .font(.subheadline)
+                            .foregroundStyle(DromeTheme.muted)
+                    } else {
+                        ProgressView()
+                            .tint(DromeTheme.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, DromeTheme.Space.xl)
+                    }
                 } else {
                     // Eager grid (not Lazy) so tiles stay in the render tree while
                     // Search covers this landing — Cancel never flashes empty black.
@@ -117,236 +88,30 @@ struct SearchBrowseLanding: View {
                 artworkURL: genreArt[genre.id]
             )
         }
+        .onAppear { applyCatalog() }
+        .onChange(of: catalog.snapshot?.builtAt) { _, _ in applyCatalog() }
         .task(id: serverKey) {
-            seedFromCacheIfNeeded()
-            await loadInitial(forceNetwork: false)
-        }
-        .onDisappear {
-            artworkFillTask?.cancel()
-            artworkFillTask = nil
-            // Persist before a remount so back-navigation never flashes empty.
-            persistCache()
+            applyCatalog()
+            guard ranked.isEmpty else { return }
+            // Nothing saved yet (first launch) — build now instead of waiting.
+            catalog.rebuild(session: session)
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            waitedTooLong = ranked.isEmpty
         }
     }
 
-    private func seedFromCacheIfNeeded() {
-        guard ranked.isEmpty else { return }
-        if let cached = SearchBrowseCache.cached(serverKey: serverKey),
-           !cached.ranked.isEmpty {
-            apply(cached)
-            isLoadingGenres = false
-            return
+    /// Paint from the saved catalog. Never clears tiles that are already up.
+    private func applyCatalog() {
+        guard let snapshot = catalog.snapshot(for: serverKey), !snapshot.entries.isEmpty else { return }
+        let ordered = catalog.ranked(snapshot, session: session)
+        let genres = ordered.map(\.genre)
+        let art = catalog.tileArt(ordered, session: session)
+        if genres != ranked {
+            ranked = genres
+            genreColors = SearchBrowsePalette.uniqueWashes(for: genres.map(\.id))
         }
-        // Library genre browser may already have the list — paint titles/washes
-        // immediately while Search-specific ranking/art catch up.
-        if let groups = GenreBrowserCache.cached(serverKey: serverKey), !groups.isEmpty {
-            let picks = selectBrowseGenres(groups)
-            ranked = picks
-            genreColors = SearchBrowsePalette.uniqueWashes(for: picks.map(\.id))
-            artFetchedCount = 0
-            usedCoverIds = []
-            genreArt = [:]
-            isLoadingGenres = false
-        }
-    }
-
-    private func apply(_ snapshot: SearchBrowseCache.Snapshot) {
-        ranked = snapshot.ranked
-        // Older caches stored a partial visibleCount — always show every ranked tile.
-        artFetchedCount = min(max(snapshot.visibleCount, 0), snapshot.ranked.count)
-        genreArt = snapshot.genreArt
-        genreColors = snapshot.genreColors
-        usedCoverIds = snapshot.usedCoverIds
-    }
-
-    private func persistCache() {
-        guard !ranked.isEmpty else { return }
-        SearchBrowseCache.store(
-            .init(
-                ranked: ranked,
-                // Reuse visibleCount slot for art progress so cache shape stays stable.
-                visibleCount: max(artFetchedCount, 0),
-                genreArt: genreArt,
-                genreColors: genreColors,
-                usedCoverIds: usedCoverIds
-            ),
-            serverKey: serverKey
-        )
-    }
-
-    private func loadInitial(forceNetwork: Bool) async {
-        let hadContent = !ranked.isEmpty
-        if !hadContent {
-            seedFromCacheIfNeeded()
-        }
-        let showingCached = !ranked.isEmpty
-        // Never clear a populated grid for a background refresh.
-        if !showingCached { isLoadingGenres = true }
-        defer { isLoadingGenres = false }
-
-        if !forceNetwork, showingCached {
-            // Warm only the first screen of covers — don't hammer albumList for every genre.
-            if artFetchedCount < min(ranked.count, artworkWarmupLimit) {
-                await loadNextArtworkPageIfNeeded(beyondWarmup: false)
-            }
-            scheduleArtworkFillIn()
-            return
-        }
-
-        do {
-            let raw = try await session.client.genres()
-            let grouped = GenreNormalizer.shared.groupedGenres(raw)
-            GenreBrowserCache.store(grouped, serverKey: serverKey)
-            let picks = selectBrowseGenres(grouped)
-            // Empty network must not wipe tiles that were already on screen.
-            guard !picks.isEmpty || !hadContent else { return }
-
-            ranked = picks
-            genreColors = SearchBrowsePalette.uniqueWashes(for: picks.map(\.id))
-            if hadContent, artFetchedCount > 0 {
-                artFetchedCount = min(artFetchedCount, picks.count)
-            } else {
-                artFetchedCount = 0
-                usedCoverIds = []
-                genreArt = [:]
-            }
-            await loadNextArtworkPageIfNeeded(beyondWarmup: false)
-            persistCache()
-            scheduleArtworkFillIn()
-        } catch is CancellationError {
-            // Pushing a genre cancels `.task` — keep whatever we already painted.
-            return
-        } catch {
-            if !showingCached {
-                ranked = []
-                artFetchedCount = 0
-                genreArt = [:]
-                genreColors = [:]
-            }
-        }
-    }
-
-    /// After the first screen of covers is warm, gently page the rest so Search
-    /// doesn't stall on dozens of parallel `albumList` probes at once.
-    private func scheduleArtworkFillIn() {
-        artworkFillTask?.cancel()
-        guard artFetchedCount < ranked.count else { return }
-        artworkFillTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            while !Task.isCancelled, artFetchedCount < ranked.count {
-                await loadNextArtworkPageIfNeeded(beyondWarmup: true)
-                try? await Task.sleep(nanoseconds: 220_000_000)
-            }
-        }
-    }
-
-    private func loadNextArtworkPageIfNeeded(beyondWarmup: Bool) async {
-        guard !isLoadingMoreArt else { return }
-        guard artFetchedCount < ranked.count else { return }
-        if !beyondWarmup, artFetchedCount >= artworkWarmupLimit { return }
-        isLoadingMoreArt = true
-
-        let start = artFetchedCount
-        let softCap = beyondWarmup ? ranked.count : artworkWarmupLimit
-        let end = min(ranked.count, softCap, start + artworkPageSize)
-        guard end > start else {
-            isLoadingMoreArt = false
-            return
-        }
-        let page = Array(ranked[start..<end])
-        artFetchedCount = end
-        await loadGenreArtwork(for: page)
-        persistCache()
-        isLoadingMoreArt = false
-    }
-
-    /// Prefer genres you actually listen to, then strong library buckets —
-    /// not alphabetical “first X”.
-    private func selectBrowseGenres(_ grouped: [NormalizedGenre]) -> [NormalizedGenre] {
-        guard !grouped.isEmpty else { return [] }
-        let boost = preferenceBoost()
-        return grouped
-            .map { genre -> (NormalizedGenre, Double) in
-                let library = log1p(Double(max(0, genre.songCount) + max(0, genre.albumCount) * 4))
-                let pref = boost[genre.displayName] ?? 0
-                return (genre, library * 0.55 + pref * 2.4)
-            }
-            .sorted { $0.1 > $1.1 }
-            .map(\.0)
-    }
-
-    /// Recency-weighted genre hits from recent plays + player history.
-    private func preferenceBoost() -> [String: Double] {
-        var boost: [String: Double] = [:]
-        let recent = (try? session.database.recentPlays(
-            userKey: session.account.userKey, limit: 48
-        )) ?? []
-        for (index, song) in recent.enumerated() {
-            guard let raw = song.genre, !raw.isEmpty,
-                  let name = GenreNormalizer.shared.normalize(raw) else { continue }
-            boost[name, default: 0] += 1.0 / Double(index + 2)
-        }
-        for (index, item) in session.player.history.prefix(24).enumerated() {
-            guard let raw = item.song.genre, !raw.isEmpty,
-                  let name = GenreNormalizer.shared.normalize(raw) else { continue }
-            boost[name, default: 0] += 0.55 / Double(index + 2)
-        }
-        if let raw = session.player.current?.song.genre, !raw.isEmpty,
-           let name = GenreNormalizer.shared.normalize(raw) {
-            boost[name, default: 0] += 1.2
-        }
-        return boost
-    }
-
-    private func loadGenreArtwork(for genres: [NormalizedGenre]) async {
-        let client = session.client
-        var candidates: [String: [String]] = [:]
-        do {
-            try await withThrowingTaskGroup(of: (String, [String]).self) { group in
-                for genre in genres {
-                    group.addTask {
-                        let tag = genre.rawTags.first ?? genre.displayName
-                        // One cover is enough for the tile — keep the probe tiny.
-                        let albums = (try? await client.albumList(
-                            type: .byGenre,
-                            size: 6,
-                            genre: tag
-                        )) ?? []
-                        var ids: [String] = []
-                        var seen = Set<String>()
-                        for album in albums {
-                            let coverId = album.coverArt ?? album.id
-                            guard !coverId.isEmpty, seen.insert(coverId).inserted else { continue }
-                            ids.append(coverId)
-                        }
-                        return (genre.id, ids)
-                    }
-                }
-                for try await (id, ids) in group {
-                    candidates[id] = ids
-                }
-            }
-        } catch is CancellationError {
-            // Partial art is fine — titles still show.
-            return
-        } catch {
-            return
-        }
-
-        var used = usedCoverIds
-        var urls = genreArt
-        for genre in genres {
-            guard urls[genre.id] == nil else { continue }
-            let pick = candidates[genre.id]?.first { !used.contains($0) }
-            guard let coverId = pick else { continue }
-            used.insert(coverId)
-            if let url = session.artworkURL(id: coverId, size: 600) {
-                urls[genre.id] = url
-            }
-        }
-        usedCoverIds = used
-        genreArt = urls
-        ImageLoader.shared.prefetch(Array(urls.values), limit: artworkPageSize, priority: .userInitiated)
+        if art != genreArt { genreArt = art }
+        waitedTooLong = false
     }
 }
 

@@ -753,6 +753,8 @@ final class AppSession: ObservableObject, Identifiable {
         // Aura-style full corpus (stamp/TTL) — defer so Home's short list
         // fetches aren't starved on a 6-connection non-VPN path.
         let mirrorSession = self
+        // Search genres: saved grid + covers now, on-phone rebuild in the background.
+        GenreCatalog.shared.warm(session: self)
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled else { return }

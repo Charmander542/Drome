@@ -279,6 +279,76 @@ struct LibraryIndexRow {
     var json: String
 }
 
+/// Songs per (genre tag, album) in the on-phone index — feeds the genre catalog.
+struct LibraryGenreTally: Sendable {
+    let genre: String
+    let albumId: String
+    let songs: Int
+    let plays: Int
+}
+
+// MARK: - Genres (on-phone, no server calls)
+
+extension LibraryIndex {
+    func genreTallies(serverKey: String) throws -> [LibraryGenreTally] {
+        try database.pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT json_extract(song_json, '$.genre') AS g,
+                       COALESCE(json_extract(song_json, '$.albumId'), '') AS a,
+                       COUNT(*) AS n,
+                       SUM(COALESCE(json_extract(song_json, '$.playCount'), 0)) AS p
+                FROM library_songs
+                WHERE server_key = ?
+                GROUP BY g, a
+                """, arguments: [serverKey])
+            .compactMap { row -> LibraryGenreTally? in
+                guard let genre: String = row["g"],
+                      !genre.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+                return LibraryGenreTally(
+                    genre: genre, albumId: row["a"] ?? "",
+                    songs: row["n"] ?? 0, plays: row["p"] ?? 0)
+            }
+        }
+    }
+
+    /// Album id → cover art id.
+    func albumCoverIds(serverKey: String) throws -> [String: String] {
+        try database.pool.read { db in
+            var map: [String: String] = [:]
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT id, json_extract(album_json, '$.coverArt') AS c
+                FROM library_albums WHERE server_key = ?
+                """, arguments: [serverKey])
+            for row in rows {
+                let id: String = row["id"]
+                if let cover: String = row["c"], !cover.isEmpty { map[id] = cover }
+            }
+            return map
+        }
+    }
+
+    /// Every indexed song tagged with one of `tags`, plus their albums.
+    func contents(genreTags tags: [String], serverKey: String) throws -> (albums: [Album], songs: [Song]) {
+        guard !tags.isEmpty else { return ([], []) }
+        let marks = Array(repeating: "?", count: tags.count).joined(separator: ", ")
+        let (songJSON, albumJSON) = try database.pool.read { db -> ([String], [String]) in
+            let songs = try String.fetchAll(db, sql: """
+                SELECT song_json FROM library_songs
+                WHERE server_key = ? AND json_extract(song_json, '$.genre') IN (\(marks))
+                """, arguments: StatementArguments([serverKey] + tags))
+            let albums = try String.fetchAll(db, sql: """
+                SELECT album_json FROM library_albums
+                WHERE server_key = ? AND id IN (
+                    SELECT DISTINCT json_extract(song_json, '$.albumId') FROM library_songs
+                    WHERE server_key = ? AND json_extract(song_json, '$.genre') IN (\(marks)))
+                """, arguments: StatementArguments([serverKey, serverKey] + tags))
+            return (songs, albums)
+        }
+        return (albumJSON.compactMap { Self.decode(Album.self, $0) },
+                songJSON.compactMap { Self.decode(Song.self, $0) })
+    }
+}
+
 extension AppDatabase {
     fileprivate func allLibraryJSON(kind: LibraryIndexKind, serverKey: String) throws -> [String] {
         let names = table(for: kind)
