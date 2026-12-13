@@ -20,7 +20,12 @@ final class ImageLoader: @unchecked Sendable {
     private var activeFetches = 0
     /// On-screen loads. A fast network should fill these before background prefetch.
     private var highWaiters: [CheckedContinuation<Void, Never>] = []
-    private var lowWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Background prefetches waiting for a slot, keyed by cover URL so an
+    /// on-screen request for the same cover can move it to the front.
+    private var lowWaiters: [(key: NSString, cont: CheckedContinuation<Void, Never>)] = []
+    /// Keys an on-screen view is waiting on; their fetch takes the high lane
+    /// even if a background prefetch started it.
+    private var urgentKeys = Set<NSString>()
     private let maxConcurrentFetches = 16
     /// Parsed cover URLs. Row bodies ask about the same URL several times
     /// per frame (exact cache, preview, identity); parsing query items each
@@ -70,6 +75,15 @@ final class ImageLoader: @unchecked Sendable {
             }
         }
         if let existing = inflight[key] {
+            // A background prefetch for this cover may be queued behind dozens
+            // of others (the mini player warms its own cover that way just
+            // before showing it). Pull it to the front for the visible view.
+            if priority >= .userInitiated {
+                urgentKeys.insert(key)
+                if let index = lowWaiters.firstIndex(where: { $0.key == key }) {
+                    highWaiters.append(lowWaiters.remove(at: index).cont)
+                }
+            }
             lock.unlock()
             return await existing.value
         }
@@ -79,7 +93,7 @@ final class ImageLoader: @unchecked Sendable {
             if let decoded = await self.decodeCachedCover(url: url, key: key, priority: priority) {
                 return decoded
             }
-            await self.acquireFetchSlot(high: priority >= .userInitiated)
+            await self.acquireFetchSlot(high: priority >= .userInitiated, key: key)
             defer { self.releaseFetchSlot() }
             return await self.fetchAndDecode(url: url, key: key, priority: priority, allowDisk: false)
         }
@@ -89,6 +103,7 @@ final class ImageLoader: @unchecked Sendable {
         let image = await task.value
         lock.lock()
         inflight[key] = nil
+        urgentKeys.remove(key)
         lock.unlock()
         return image
     }
@@ -535,18 +550,19 @@ final class ImageLoader: @unchecked Sendable {
         return image
     }
 
-    private func acquireFetchSlot(high: Bool) async {
+    private func acquireFetchSlot(high: Bool, key: NSString? = nil) async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             lock.lock()
+            let urgent = high || key.map { urgentKeys.contains($0) } == true
             if activeFetches < maxConcurrentFetches {
                 activeFetches += 1
                 lock.unlock()
                 cont.resume()
-            } else if high {
+            } else if urgent {
                 highWaiters.append(cont)
                 lock.unlock()
             } else {
-                lowWaiters.append(cont)
+                lowWaiters.append((key ?? "", cont))
                 lock.unlock()
             }
         }
@@ -558,7 +574,7 @@ final class ImageLoader: @unchecked Sendable {
         if !highWaiters.isEmpty {
             next = highWaiters.removeFirst()
         } else if !lowWaiters.isEmpty {
-            next = lowWaiters.removeFirst()
+            next = lowWaiters.removeFirst().cont
         } else {
             next = nil
         }
