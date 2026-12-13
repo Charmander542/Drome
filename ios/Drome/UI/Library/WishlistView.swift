@@ -571,6 +571,7 @@ struct WishlistView: View {
                 } label: {
                     Label("Delete", systemImage: "trash")
                 }
+                .tint(.red)
             }
         }
         .swipeActions(edge: .leading) {

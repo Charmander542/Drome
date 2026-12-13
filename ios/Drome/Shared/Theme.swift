@@ -16,8 +16,14 @@ enum DromeTheme {
     static var surfaceRaised: Color { elevated2 }
 
     /// App accent — defaults to warm amber; user can change it in Settings.
-    static var accent: Color { AccentStore.cachedColor }
-    static var accentWash: Color { AccentStore.cachedColor.opacity(0.18) }
+    /// Read on the main thread (any view body), this goes through an
+    /// `@Observable` signal so SwiftUI redraws the view when the accent
+    /// changes — screens already on screen (Home behind onboarding, or
+    /// behind the Settings sheet) pick up the new colour right away.
+    static var accent: Color {
+        Thread.isMainThread ? AccentSignal.shared.color : AccentStore.cachedColor
+    }
+    static var accentWash: Color { accent.opacity(0.18) }
     static let ink = Color.white
     static let muted = Color(white: 0.62)
     static let divider = Color(white: 0.22)

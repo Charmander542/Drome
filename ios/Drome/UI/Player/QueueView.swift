@@ -125,6 +125,9 @@ struct QueueView: View {
             } label: {
                 Label("Remove", systemImage: "trash")
             }
+            // The queue sheet tints everything white for its toolbar, which
+            // turned this into a white-on-white button.
+            .tint(.red)
         }
     }
 

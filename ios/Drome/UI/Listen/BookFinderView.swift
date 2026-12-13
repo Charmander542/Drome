@@ -53,6 +53,7 @@ struct BookFinderView: View {
                                 } label: {
                                     Label(item.isActive ? "Cancel" : "Remove", systemImage: "xmark")
                                 }
+                                .tint(.red)
                             }
                     }
                 }

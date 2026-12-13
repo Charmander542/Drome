@@ -642,6 +642,7 @@ struct LibraryView: View {
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
+                                .tint(.red)
                             }
                             Button {
                                 hidePlaylistLocally(playlist)

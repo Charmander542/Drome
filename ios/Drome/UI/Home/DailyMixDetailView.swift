@@ -144,21 +144,14 @@ struct DailyMixDetailView: View {
         .accessibilityIdentifier("drome.dailymix.screen")
     }
 
-    @ViewBuilder
     private func mixCanvas(for mix: DailyMix) -> some View {
-        // Prefer the editorial cover’s band colour when a photo has loaded;
-        // otherwise wash from lead album art / hashed mix seed.
         let spec = MixCoverSpec(mix, artworkURL: { session.artworkURL(id: $0, size: 300) })
-        if let art = MixCoverArt.cached(spec) {
-            TintedCanvas(tint: PageTint.tone(spec.accent(art)), height: 440)
-        } else if let coverId = mix.coverArtIds.first
-                    ?? mix.songs.first.flatMap({ $0.coverArt ?? $0.albumId }) {
-            ArtworkCanvas(
-                coverURL: session.artworkURL(id: coverId, size: 300),
-                cacheKey: coverId)
-        } else {
-            TintedCanvas(tint: PageTint.tone(spec.accent(nil)), height: 440)
-        }
+        let coverId = mix.coverArtIds.first
+            ?? mix.songs.first.flatMap({ $0.coverArt ?? $0.albumId })
+        return MixCanvas(
+            spec: spec,
+            coverKey: coverId,
+            coverURL: coverId.flatMap { session.artworkURL(id: $0, size: 300) })
     }
 
     private func header(_ mix: DailyMix) -> some View {
@@ -435,5 +428,54 @@ struct DailyMixDetailView: View {
         var copy = mix
         copy.songs = songs
         return copy
+    }
+}
+
+/// The wash behind a mix page. Always paints a colour straight away (the
+/// mix's own seed colour), then moves to the cover's colour once the cover
+/// photo or album art has loaded, so the page is never left plain black
+/// when a cover is slow or fails.
+private struct MixCanvas: View {
+    let spec: MixCoverSpec
+    let coverKey: String?
+    let coverURL: URL?
+
+    @State private var tint: UIColor?
+
+    /// Seed colour, or anything already known without waiting.
+    private var immediateTint: UIColor {
+        if let art = MixCoverArt.cached(spec) { return PageTint.tone(spec.accent(art)) }
+        if case .mix = spec.template, let coverKey, let hit = PageTint.cached(for: coverKey) {
+            return hit
+        }
+        return PageTint.tone(spec.accent(nil))
+    }
+
+    var body: some View {
+        TintedCanvas(tint: tint ?? immediateTint, height: 440)
+            .animation(.easeOut(duration: 0.45), value: tint)
+            .task(id: spec.taskKey) { await upgrade() }
+    }
+
+    private func upgrade() async {
+        // Genre / year covers have a fixed colour — nothing to wait for.
+        guard case .mix = spec.template else { return }
+        if let art = MixCoverArt.cached(spec) {
+            tint = PageTint.tone(spec.accent(art))
+            return
+        }
+        // Album art colour first; the header's photo cover wins if it lands.
+        if let coverKey, let color = await PageTint.load(url: coverURL, key: coverKey),
+           !Task.isCancelled, MixCoverArt.cached(spec) == nil {
+            tint = color
+        }
+        for _ in 0..<24 {
+            if Task.isCancelled { return }
+            if let art = MixCoverArt.cached(spec) {
+                tint = PageTint.tone(spec.accent(art))
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
     }
 }

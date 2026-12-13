@@ -25,6 +25,7 @@ struct SongSwipeModifier: ViewModifier {
                     } label: {
                         Label("Remove", systemImage: "trash")
                     }
+                    .tint(.red)
                 }
 
                 // First when there is no remove = full-swipe → add to queue.

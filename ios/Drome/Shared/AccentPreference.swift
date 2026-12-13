@@ -100,7 +100,20 @@ final class AccentStore: ObservableObject {
         UserDefaults.standard.set(preset.rawValue, forKey: Self.presetKey)
         UserDefaults.standard.set(customRGB, forKey: Self.rgbKey)
         Self.cachedColor = color
+        AccentSignal.shared.color = color
     }
+}
+
+/// Observation hook for `DromeTheme.accent`. Any view body that reads the
+/// accent registers a dependency here, so it redraws when the colour changes
+/// even though it never observes `AccentStore` itself. Written on the main
+/// thread only (from `AccentStore`).
+@Observable
+final class AccentSignal {
+    nonisolated(unsafe) static let shared = AccentSignal()
+    // Seeded from the saved choice (not the amber default) whichever of the
+    // two is touched first. AccentStore's init never touches this type.
+    var color: Color = AccentStore.shared.color
 }
 
 private struct DromeAccentKey: EnvironmentKey {
