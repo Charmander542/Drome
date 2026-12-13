@@ -646,12 +646,17 @@ struct LibraryPlayShuffleRow: View {
 struct LibraryAlbumActionRow: View {
     var canPlay: Bool
     var songsReady: Bool
-    var isDownloaded: Bool
+    /// Songs the download chip tracks (progress ring + done badge).
+    var songIDs: [String]
     var mixBusy: Bool
     var onShuffle: () -> Void
     var onPlay: () -> Void
     var onInstantMix: () -> Void
     var onDownload: () -> Void
+    var onCancelDownload: () -> Void
+
+    @State private var downloadRequested = false
+    @State private var confirmCancel = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -689,12 +694,52 @@ struct LibraryAlbumActionRow: View {
                 disabled: !canPlay || mixBusy,
                 action: onInstantMix)
 
-            chip(
-                systemImage: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle",
-                label: isDownloaded ? "Downloaded" : "Download album",
-                disabled: !canPlay,
-                accent: isDownloaded,
-                action: onDownload)
+            downloadChip
+        }
+    }
+
+    private var downloadChip: some View {
+        CollectionDownloadObserver(songIDs: songIDs, requested: $downloadRequested) { phase in
+            Button {
+                switch phase {
+                case .idle:
+                    downloadRequested = true
+                    onDownload()
+                case .preparing, .downloading:
+                    confirmCancel = true
+                case .done:
+                    break
+                }
+            } label: {
+                DownloadProgressGlyph(phase: phase, size: 22)
+                    .frame(width: 50, height: 40)
+                    .background(
+                        DromeTheme.elevated2,
+                        in: RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canPlay)
+            .accessibilityLabel(downloadLabel(phase))
+            .confirmationDialog("Stop downloading this album?", isPresented: $confirmCancel,
+                                titleVisibility: .visible) {
+                Button("Stop Download", role: .destructive) {
+                    downloadRequested = false
+                    onCancelDownload()
+                }
+                Button("Keep Downloading", role: .cancel) {}
+            } message: {
+                Text("Songs that already finished stay on your phone.")
+            }
+        }
+    }
+
+    private func downloadLabel(_ phase: CollectionDownloadPhase) -> String {
+        switch phase {
+        case .idle: "Download album"
+        case .preparing: "Preparing download. Tap to stop."
+        case .downloading(let f): "Downloading, \(Int(f * 100)) percent. Tap to stop."
+        case .done: "Downloaded"
         }
     }
 

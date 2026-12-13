@@ -325,7 +325,7 @@ struct AlbumDetailView: View {
             LibraryAlbumActionRow(
                 canPlay: canPlay,
                 songsReady: songsReady,
-                isDownloaded: albumFullyDownloaded(album),
+                songIDs: album.songs.map(\.id),
                 mixBusy: mixBusy,
                 onShuffle: {
                     player.playShuffled(
@@ -344,6 +344,9 @@ struct AlbumDetailView: View {
                     downloads.download(
                         album.songs, albumId: album.id,
                         albumName: album.name, artist: album.artist)
+                },
+                onCancelDownload: {
+                    downloads.cancel(songIds: album.songs.map(\.id))
                 }
             )
             .padding(.horizontal, DromeTheme.Space.screen)

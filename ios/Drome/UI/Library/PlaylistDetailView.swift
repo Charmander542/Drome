@@ -34,6 +34,8 @@ struct PlaylistDetailView: View {
     @State private var showDeleteConfirm = false
     @State private var showAddSongs = false
     @State private var showMoreSheet = false
+    /// Download tapped in the "…" sheet; spins the header badge until files start.
+    @State private var downloadRequested = false
     @State private var showBulkOORConfirm = false
     @State private var showDuplicatesConfirm = false
     @State private var statusMessage: String?
@@ -97,6 +99,7 @@ struct PlaylistDetailView: View {
                 guard let playlist else { return }
                 let songs = playlist.songs
                 guard !songs.isEmpty else { return }
+                downloadRequested = true
                 downloads.download(
                     songs,
                     playlistId: playlist.id,
@@ -106,6 +109,7 @@ struct PlaylistDetailView: View {
             downloadState: downloads.playlistDownloadState(playlistId: playlistID),
             isFullyDownloaded: isFullyDownloaded,
             onCancelDownload: {
+                downloadRequested = false
                 downloads.cancelPlaylistDownload(playlistId: playlistID)
                 flash("Download cancelled")
             },
@@ -548,32 +552,53 @@ struct PlaylistDetailView: View {
                 if prefersInlineTitle {
                     EmptyView()
                 } else {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 0) {
                         Text(playlist.name)
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
-                        if isFullyDownloaded {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(DromeTheme.muted)
-                                .accessibilityLabel("Downloaded")
-                        }
+                        downloadBadge(playlist)
                     }
                     .frame(maxWidth: .infinity)
                 }
 
                 // Song count · time under the cover (not the playlist comment).
-                Text(Playlist.metaLabel(
-                    songCount: playlist.songCount ?? playlist.songs.count,
-                    duration: playlist.duration
-                        ?? playlist.songs.compactMap(\.duration).reduce(0, +)))
-                    .font(.subheadline)
-                    .foregroundStyle(DromeTheme.muted)
-                    .multilineTextAlignment(.center)
+                HStack(spacing: 0) {
+                    Text(Playlist.metaLabel(
+                        songCount: playlist.songCount ?? playlist.songs.count,
+                        duration: playlist.duration
+                            ?? playlist.songs.compactMap(\.duration).reduce(0, +)))
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                        .multilineTextAlignment(.center)
+                    if prefersInlineTitle {
+                        downloadBadge(playlist)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 12)
+    }
+
+    /// Nothing when not downloaded; a filling ring while it downloads; the
+    /// filled arrow once every song is on the phone.
+    private func downloadBadge(_ playlist: PlaylistWithSongs) -> some View {
+        CollectionDownloadObserver(
+            songIDs: playlist.songs.map(\.id),
+            requested: $downloadRequested
+        ) { phase in
+            // Collapses to nothing when idle so the title stays centred.
+            ZStack {
+                if phase != .idle {
+                    DownloadProgressGlyph(
+                        phase: phase, size: 20, tint: .white,
+                        idleSymbol: nil, doneTint: DromeTheme.muted)
+                        .padding(.leading, 8)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.38, dampingFraction: 0.58), value: phase.kind)
+        }
     }
 
     private func load() async {
