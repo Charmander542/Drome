@@ -133,6 +133,14 @@ struct MiniPlayerBar: View {
                 guard !swipeAnimating else { return }
                 reloadPages(keepingDrag: true)
             }
+            // Launch starts on the home URL and the reachability probe may
+            // switch to the away URL a moment later. Cover URLs built before
+            // that point at a host that isn't answering (music-note tile on a
+            // cold open away from home), so rebuild them on the new base.
+            .onReceive(NotificationCenter.default.publisher(for: .dromeServerBaseURLChanged)) { _ in
+                guard !swipeAnimating else { return }
+                reloadPages(keepingDrag: false)
+            }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("music-mini-player")
             .accessibilityHint(remote ? "Playing on another Connect device." : "")

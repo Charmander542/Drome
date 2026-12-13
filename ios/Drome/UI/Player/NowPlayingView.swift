@@ -711,6 +711,11 @@ struct NowPlayingView: View {
             guard !artSwipeAnimating else { return }
             reloadArtPages(keepingDrag: false)
         }
+        // Home → away switch after launch: covers built on the old host fail.
+        .onReceive(NotificationCenter.default.publisher(for: .dromeServerBaseURLChanged)) { _ in
+            guard !artSwipeAnimating else { return }
+            reloadArtPages(keepingDrag: false)
+        }
         .onAppear {
             var txn = Transaction()
             txn.disablesAnimations = true
