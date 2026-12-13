@@ -349,6 +349,90 @@ extension LibraryIndex {
     }
 }
 
+/// One artist offered on the Tune Your Taste screen.
+struct TasteArtistCandidate: Identifiable, Sendable, Hashable {
+    let id: String
+    let name: String
+    /// Normalized genre most of their songs carry.
+    let genre: String?
+    let songCount: Int
+    let coverArt: String?
+}
+
+// MARK: - Tune Your Taste (on-phone)
+
+extension LibraryIndex {
+    /// Artists with the most songs in the library, each with their main genre.
+    /// Built from the mirrored song index; falls back to the artist list.
+    func tasteArtistCandidates(serverKey: String, limit: Int = 160) throws -> [TasteArtistCandidate] {
+        let (songRows, covers, artistRows) = try database.pool.read { db -> ([Row], [String: String], [Row]) in
+            let songs = try Row.fetchAll(db, sql: """
+                SELECT json_extract(song_json, '$.artistId') AS a,
+                       json_extract(song_json, '$.artist') AS n,
+                       json_extract(song_json, '$.genre') AS g,
+                       COUNT(*) AS c
+                FROM library_songs
+                WHERE server_key = ? AND json_extract(song_json, '$.artistId') IS NOT NULL
+                GROUP BY a, g
+                """, arguments: [serverKey])
+            var covers: [String: String] = [:]
+            let artists = try Row.fetchAll(db, sql: """
+                SELECT id, json_extract(artist_json, '$.name') AS n,
+                       json_extract(artist_json, '$.coverArt') AS c,
+                       COALESCE(json_extract(artist_json, '$.albumCount'), 0) AS k
+                FROM library_artists WHERE server_key = ?
+                """, arguments: [serverKey])
+            for row in artists {
+                let id: String = row["id"]
+                if let cover: String = row["c"], !cover.isEmpty { covers[id] = cover }
+            }
+            return (songs, covers, artists)
+        }
+
+        let normalizer = GenreNormalizer.shared
+        struct Tally { var name: String; var songs = 0; var genres: [String: Int] = [:] }
+        var byArtist: [String: Tally] = [:]
+        for row in songRows {
+            guard let id: String = row["a"], !id.isEmpty else { continue }
+            let name: String = row["n"] ?? ""
+            let count: Int = row["c"] ?? 0
+            var tally = byArtist[id] ?? Tally(name: name)
+            if tally.name.isEmpty { tally.name = name }
+            tally.songs += count
+            if let raw: String = row["g"], let genre = normalizer.normalize(raw) {
+                tally.genres[genre, default: 0] += count
+            }
+            byArtist[id] = tally
+        }
+
+        if byArtist.isEmpty {
+            // Songs not mirrored yet — the artist list alone, biggest first.
+            return artistRows.compactMap { row -> TasteArtistCandidate? in
+                let id: String = row["id"]
+                guard let name: String = row["n"], !name.isEmpty else { return nil }
+                let albums: Int = row["k"] ?? 0
+                return TasteArtistCandidate(
+                    id: id, name: name, genre: nil, songCount: albums, coverArt: covers[id])
+            }
+            .sorted { $0.songCount != $1.songCount ? $0.songCount > $1.songCount : $0.name < $1.name }
+            .prefix(limit)
+            .map { $0 }
+        }
+
+        return byArtist
+            .filter { !$0.value.name.isEmpty && $0.value.songs >= 2 }
+            .map { id, tally in
+                TasteArtistCandidate(
+                    id: id, name: tally.name,
+                    genre: tally.genres.max { $0.value < $1.value }?.key,
+                    songCount: tally.songs, coverArt: covers[id])
+            }
+            .sorted { $0.songCount != $1.songCount ? $0.songCount > $1.songCount : $0.name < $1.name }
+            .prefix(limit)
+            .map { $0 }
+    }
+}
+
 extension AppDatabase {
     fileprivate func allLibraryJSON(kind: LibraryIndexKind, serverKey: String) throws -> [String] {
         let names = table(for: kind)

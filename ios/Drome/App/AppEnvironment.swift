@@ -829,6 +829,10 @@ final class AppSession: ObservableObject, Identifiable {
             }
         }
 
+        player.onEarlySkip = { [weak self] song in
+            self?.ratings.noteEarlySkip(song)
+        }
+
         #if os(iOS)
         WidgetRecentSync.refresh(session: self, database: database)
         WidgetRecentSync.bindPlayback(session: self, database: database)

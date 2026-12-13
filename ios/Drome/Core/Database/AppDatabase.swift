@@ -327,6 +327,29 @@ final class AppDatabase: @unchecked Sendable {
                 );
                 """)
         }
+        // Per-listener steering: early skips (fade) + Tune Your Taste picks (stay).
+        migrator.registerMigration("v10_taste_signals") { db in
+            try db.execute(sql: """
+                CREATE TABLE taste_skips (
+                    user_key     TEXT NOT NULL,
+                    song_id      TEXT NOT NULL,
+                    artist_id    TEXT,
+                    artist_name  TEXT,
+                    genre        TEXT,
+                    skipped_at   REAL NOT NULL
+                );
+                CREATE INDEX taste_skips_user ON taste_skips (user_key, skipped_at);
+                CREATE TABLE taste_tuning (
+                    user_key    TEXT NOT NULL,
+                    kind        TEXT NOT NULL,
+                    key         TEXT NOT NULL,
+                    name        TEXT,
+                    value       INTEGER NOT NULL,
+                    updated_at  REAL NOT NULL,
+                    PRIMARY KEY (user_key, kind, key)
+                );
+                """)
+        }
         return migrator
     }
 
@@ -547,6 +570,84 @@ final class AppDatabase: @unchecked Sendable {
         try pool.write { db in
             try db.execute(sql: "DELETE FROM rotation_overrides WHERE user_key = ? AND song_id = ?",
                            arguments: [userKey, songId])
+        }
+    }
+
+    // MARK: - Taste signals (skips + Tune Your Taste)
+
+    /// Keeps the newest 600 skips per listener; older ones have faded anyway.
+    func recordTasteSkip(userKey: String, song: Song, genre: String?, at: TimeInterval) throws {
+        try pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO taste_skips (user_key, song_id, artist_id, artist_name, genre, skipped_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, arguments: [userKey, song.id, song.artistId, song.artist, genre, at])
+            try db.execute(sql: """
+                DELETE FROM taste_skips WHERE user_key = ? AND rowid NOT IN (
+                    SELECT rowid FROM taste_skips WHERE user_key = ?
+                    ORDER BY skipped_at DESC LIMIT 600)
+                """, arguments: [userKey, userKey])
+        }
+    }
+
+    func tasteSkips(userKey: String) throws -> [TasteSkipRow] {
+        try pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT song_id, artist_id, artist_name, genre, skipped_at
+                FROM taste_skips WHERE user_key = ? ORDER BY skipped_at ASC
+                """, arguments: [userKey])
+            .map { row in
+                TasteSkipRow(
+                    songId: row["song_id"], artistId: row["artist_id"],
+                    artistName: row["artist_name"], genre: row["genre"],
+                    skippedAt: row["skipped_at"])
+            }
+        }
+    }
+
+    func clearTasteSkips(userKey: String) throws {
+        try pool.write { db in
+            try db.execute(sql: "DELETE FROM taste_skips WHERE user_key = ?", arguments: [userKey])
+        }
+    }
+
+    func tasteTuning(userKey: String) throws -> [TasteTuningRow] {
+        try pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT kind, key, name, value, updated_at
+                FROM taste_tuning WHERE user_key = ?
+                """, arguments: [userKey])
+            .compactMap { row in
+                guard let kind = TasteTuningRow.Kind(rawValue: row["kind"]) else { return nil }
+                return TasteTuningRow(
+                    kind: kind, key: row["key"], name: row["name"],
+                    value: row["value"], updatedAt: row["updated_at"])
+            }
+        }
+    }
+
+    /// Replaces this listener's picks. Unchanged rows keep their date, so a
+    /// "more" doesn't get re-counted as fresh every time the screen is saved.
+    func replaceTasteTuning(userKey: String, rows: [TasteTuningRow]) throws {
+        try pool.write { db in
+            let existing = try Row.fetchAll(db, sql: """
+                SELECT kind, key, value, updated_at FROM taste_tuning WHERE user_key = ?
+                """, arguments: [userKey])
+            var kept: [String: (value: Int, at: Double)] = [:]
+            for row in existing {
+                let kind: String = row["kind"]
+                let key: String = row["key"]
+                kept[kind + "|" + key] = (row["value"], row["updated_at"])
+            }
+            try db.execute(sql: "DELETE FROM taste_tuning WHERE user_key = ?", arguments: [userKey])
+            for row in rows where row.value != 0 {
+                let previous = kept[row.kind.rawValue + "|" + row.key]
+                let at = previous?.value == row.value ? previous!.at : row.updatedAt
+                try db.execute(sql: """
+                    INSERT INTO taste_tuning (user_key, kind, key, name, value, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, arguments: [userKey, row.kind.rawValue, row.key, row.name, row.value, at])
+            }
         }
     }
 
@@ -1145,4 +1246,24 @@ final class AppDatabase: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM rotation_overrides WHERE user_key = ?", arguments: [from])
         }
     }
+}
+
+struct TasteSkipRow: Sendable {
+    let songId: String
+    let artistId: String?
+    let artistName: String?
+    let genre: String?
+    let skippedAt: TimeInterval
+}
+
+struct TasteTuningRow: Sendable, Equatable {
+    enum Kind: String, Sendable { case artist, genre }
+    let kind: Kind
+    /// Artist id, or normalized genre name.
+    let key: String
+    /// Display name, kept so the tune screen and the profile can show it offline.
+    let name: String?
+    /// +1 more, -1 less.
+    let value: Int
+    let updatedAt: TimeInterval
 }

@@ -66,6 +66,9 @@ ios/scripts/run-playback-resilience-tests.sh
 # New picks policy tests
 ios/scripts/run-new-picks-policy-tests.sh
 
+# Taste steering tests (skips + Tune Your Taste)
+ios/scripts/run-taste-steering-tests.sh
+
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```

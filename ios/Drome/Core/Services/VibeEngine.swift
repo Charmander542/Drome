@@ -197,12 +197,13 @@ enum VibeEngine {
     /// Inside a vibe, lean toward artists and genres this listener actually plays.
     /// A zero-history profile leaves the score untouched, and a miss can't
     /// pull the song out of the vibe — it only reorders the room.
+    /// Skips and Tune Your Taste picks lean it further, even on a cold profile.
     private static func personalScore(_ score: Double, song: Song, memory: ListenerMemory) -> Double {
-        guard memory.hasSignal else { return score }
-        let affinity = memory.affinity(
-            genre: normalizedGenre(song),
-            artist: song.artistId)
-        return score * (0.72 + 0.56 * affinity)
+        let genre = normalizedGenre(song)
+        let steer = memory.steer(genre: genre, artist: song.artistId)
+        guard memory.hasSignal else { return score * steer }
+        let affinity = memory.affinity(genre: genre, artist: song.artistId)
+        return score * (0.72 + 0.56 * affinity) * steer
     }
 
     /// Walk the chosen set so energy and genre don't lurch between songs.

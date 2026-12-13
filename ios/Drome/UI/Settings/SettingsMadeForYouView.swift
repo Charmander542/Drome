@@ -11,9 +11,35 @@ struct SettingsMadeForYouView: View {
     @State private var allGenres: [String] = []
     @State private var signatureOnAppear = ""
     @State private var isRebuilding = false
+    @State private var learnsFromSkips = TastePreferences.learnsFromSkips
+    @State private var skipArtists = 0
+    @State private var confirmForgetSkips = false
 
     var body: some View {
         List {
+            Section {
+                NavigationLink {
+                    TuneTasteView()
+                } label: {
+                    Label("Tune your taste", systemImage: "slider.horizontal.3")
+                        .foregroundStyle(.white)
+                }
+                Toggle("Learn from skips", isOn: $learnsFromSkips)
+                    .tint(DromeTheme.accent)
+                    .onChange(of: learnsFromSkips) { _, on in
+                        TastePreferences.learnsFromSkips = on
+                    }
+                if skipArtists > 0 {
+                    Button("Forget skips") { confirmForgetSkips = true }
+                        .foregroundStyle(DromeTheme.accent)
+                }
+            } header: {
+                Text("Your taste")
+            } footer: {
+                Text("Pick genres and artists you want more or less of. Skipping a song in its first 30 seconds during shuffle, autoplay or a mix plays that artist a little less; it wears off over a few weeks. Only this account is affected.")
+            }
+            .listRowBackground(DromeTheme.elevated)
+
             Section {
                 Toggle("Time of day", isOn: $daypart)
                     .tint(DromeTheme.accent)
@@ -102,6 +128,18 @@ struct SettingsMadeForYouView: View {
         }
         .settingsListPage()
         .navigationTitle("Made for you")
+        .confirmationDialog(
+            "Forget skips?", isPresented: $confirmForgetSkips, titleVisibility: .visible
+        ) {
+            Button("Forget skips", role: .destructive) {
+                Task {
+                    await session.ratings.clearSkips()
+                    skipArtists = session.ratings.activeSkipArtists
+                }
+            }
+        } message: {
+            Text("Artists you've been skipping go back to playing as often as before.")
+        }
         .task { await loadGenres() }
         .onAppear {
             hydrate()
@@ -115,6 +153,8 @@ struct SettingsMadeForYouView: View {
     }
 
     private func hydrate() {
+        learnsFromSkips = TastePreferences.learnsFromSkips
+        skipArtists = session.ratings.activeSkipArtists
         daypart = MadeForYouPreferences.daypartEnabled
         dailyMixes = MadeForYouPreferences.dailyMixesEnabled
         length = MadeForYouPreferences.length

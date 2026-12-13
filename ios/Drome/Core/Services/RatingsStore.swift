@@ -38,24 +38,78 @@ final class RatingsStore: ObservableObject {
         Task { await self.rebuildMemory() }
     }
 
-    /// Fold local play history into `memory`. Off the main thread for the read.
+    /// Fold local play history, early skips and Tune Your Taste picks into
+    /// `memory`. Off the main thread for the reads.
     func rebuildMemory() async {
         let key = userKey
         let db = database
-        let rows = await Task.detached(priority: .utility) {
-            (try? db.playHistoryWeights(userKey: key, limit: 800)) ?? []
+        let (rows, skips, tuning) = await Task.detached(priority: .utility) {
+            ((try? db.playHistoryWeights(userKey: key, limit: 800)) ?? [],
+             (try? db.tasteSkips(userKey: key)) ?? [],
+             (try? db.tasteTuning(userKey: key)) ?? [])
         }.value
-        var next = ListenerMemory.empty
-        for row in rows.reversed() {
-            let genre = GenreNormalizer.shared.normalize(row.song.genre ?? "")
-            next.observe(
-                genre: genre,
-                artist: row.song.artistId,
-                artistName: row.song.artist,
-                amount: ListenerMemory.playAmount(row.plays),
-                at: row.lastPlayed)
+        memory = Self.foldMemory(history: rows, skips: skips, tuning: tuning)
+    }
+
+    /// One timeline, oldest first, so decay lands every event at its own age.
+    /// Plays are counted when a song starts, so each skip takes one back.
+    nonisolated static func foldMemory(
+        history rows: [(song: Song, plays: Int, lastPlayed: TimeInterval)],
+        skips: [TasteSkipRow],
+        tuning: [TasteTuningRow]
+    ) -> ListenerMemory {
+        enum Event {
+            case play(Song, Int)
+            case skip(TasteSkipRow)
+            case tune(TasteTuningRow)
         }
-        memory = next
+        var skipsPerSong: [String: Int] = [:]
+        for skip in skips { skipsPerSong[skip.songId, default: 0] += 1 }
+
+        var events: [(at: TimeInterval, event: Event)] = []
+        events.reserveCapacity(rows.count + skips.count + tuning.count)
+        for row in rows {
+            let plays = row.plays - (skipsPerSong[row.song.id] ?? 0)
+            if plays > 0 { events.append((row.lastPlayed, .play(row.song, plays))) }
+        }
+        for skip in skips { events.append((skip.skippedAt, .skip(skip))) }
+        for pick in tuning where pick.value > 0 { events.append((pick.updatedAt, .tune(pick))) }
+        events.sort { $0.at < $1.at }
+
+        var next = ListenerMemory.empty
+        for (at, event) in events {
+            switch event {
+            case .play(let song, let plays):
+                next.observe(
+                    genre: GenreNormalizer.shared.normalize(song.genre ?? ""),
+                    artist: song.artistId,
+                    artistName: song.artist,
+                    amount: ListenerMemory.playAmount(plays),
+                    at: at)
+            case .skip(let skip):
+                next.observeSkip(
+                    genre: skip.genre, artist: skip.artistId, artistName: skip.artistName,
+                    undoPlay: false, at: at)
+            case .tune(let pick):
+                switch pick.kind {
+                case .artist:
+                    next.observe(
+                        genre: nil, artist: pick.key, artistName: pick.name,
+                        amount: ListenerMemory.tunedArtistAmount, at: at)
+                case .genre:
+                    next.observe(
+                        genre: pick.key, artist: nil,
+                        amount: ListenerMemory.tunedGenreAmount, at: at)
+                }
+            }
+        }
+        for pick in tuning {
+            switch pick.kind {
+            case .artist: next.tunedArtists[pick.key] = pick.value
+            case .genre: next.tunedGenres[pick.key] = pick.value
+            }
+        }
+        return next
     }
 
     /// One more play, folded into the profile without rereading history.
@@ -67,6 +121,52 @@ final class RatingsStore: ObservableObject {
             artistName: song.artist,
             amount: 1,
             at: at.timeIntervalSince1970)
+    }
+
+    /// A shuffled / autoplayed song skipped in its first seconds.
+    func noteEarlySkip(_ song: Song, at: Date = Date()) {
+        guard TastePreferences.learnsFromSkips, !song.isPreview else { return }
+        let genre = GenreNormalizer.shared.normalize(song.genre ?? "")
+        let time = at.timeIntervalSince1970
+        memory.observeSkip(
+            genre: genre, artist: song.artistId, artistName: song.artist,
+            undoPlay: true, at: time)
+        let key = userKey
+        let db = database
+        Task.detached(priority: .utility) {
+            try? db.recordTasteSkip(userKey: key, song: song, genre: genre, at: time)
+        }
+    }
+
+    /// Forget every skip this listener has made.
+    func clearSkips() async {
+        let key = userKey
+        let db = database
+        await Task.detached(priority: .utility) {
+            try? db.clearTasteSkips(userKey: key)
+        }.value
+        await rebuildMemory()
+    }
+
+    /// How many skips are still shaping the profile (for Settings).
+    var activeSkipArtists: Int { memory.artistAversion.filter { $0.value >= 0.5 }.count }
+
+    func tuning() async -> [TasteTuningRow] {
+        let key = userKey
+        let db = database
+        return await Task.detached(priority: .utility) {
+            (try? db.tasteTuning(userKey: key)) ?? []
+        }.value
+    }
+
+    /// Save Tune Your Taste picks and refold the profile.
+    func saveTuning(_ rows: [TasteTuningRow]) async {
+        let key = userKey
+        let db = database
+        await Task.detached(priority: .utility) {
+            try? db.replaceTasteTuning(userKey: key, rows: rows)
+        }.value
+        await rebuildMemory()
     }
 
     private func loadCachedRatings() async {

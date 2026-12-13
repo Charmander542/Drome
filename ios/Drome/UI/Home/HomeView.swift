@@ -23,6 +23,8 @@ struct HomeView: View {
     @State private var error: String?
     @State private var showSettings = false
     @State private var scrollToTopToken = 0
+    @State private var showTunePrompt = false
+    @State private var showTuneSheet = false
     @StateObject private var handoffs = HandoffInbox()
     @StateObject private var housemates = HousematesShelf()
     @Environment(\.scenePhase) private var scenePhase
@@ -57,6 +59,11 @@ struct HomeView: View {
                     }
 
                     VibeTuner()
+
+                    if showTunePrompt {
+                        tunePromptCard
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
 
                     // Made for you: time of day + Daily Mix packs (+ New Picks with wishlist).
                     DailyMixRail(
@@ -191,6 +198,15 @@ struct HomeView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showTuneSheet, onDismiss: refreshTunePrompt) {
+            NavigationStack {
+                TuneTasteView(presentedAsSheet: true)
+            }
+            .dromeSession(session)
+            .environmentObject(env)
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Color.black)
+        }
         .sheet(isPresented: $showSettings, onDismiss: {
             // Sharing may have just been turned on or off.
             Task { await housemates.refresh(session) }
@@ -265,6 +281,7 @@ struct HomeView: View {
 
     private func dismissHomeSheets() {
         showSettings = false
+        showTuneSheet = false
     }
 
     private func loadAll(force: Bool) async {
@@ -278,6 +295,72 @@ struct HomeView: View {
         await mixes
         await inbox
         await shelf
+        refreshTunePrompt()
+    }
+
+    /// New listener on this account (no plays, ratings or picks yet).
+    private func refreshTunePrompt() {
+        let key = TastePreferences.tunePromptDismissedKey(userKey: session.account.userKey)
+        let memory = session.ratings.memory
+        let show = !UserDefaults.standard.bool(forKey: key)
+            && !memory.hasSignal && !memory.hasTuning
+            && session.ratings.ratings.count < 12
+        guard show != showTunePrompt else { return }
+        withAnimation(.snappy) { showTunePrompt = show }
+    }
+
+    private func dismissTunePrompt() {
+        UserDefaults.standard.set(
+            true, forKey: TastePreferences.tunePromptDismissedKey(userKey: session.account.userKey))
+        withAnimation(.snappy) { showTunePrompt = false }
+    }
+
+    private var tunePromptCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(DromeTheme.accent)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Tune your taste")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("Sharing this library? Pick the genres and artists you like, and shuffle and your mixes will lean toward your music.")
+                        .font(.footnote)
+                        .foregroundStyle(DromeTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    dismissTunePrompt()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Not now")
+            }
+            Button {
+                showTuneSheet = true
+            } label: {
+                Text("Get started")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(DromeTheme.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 40)
+        }
+        .padding(14)
+        .background(DromeTheme.elevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, DromeTheme.Space.screen)
+        .accessibilityIdentifier("drome.home.tune-prompt")
     }
 
     private func loadHome(force: Bool) async {

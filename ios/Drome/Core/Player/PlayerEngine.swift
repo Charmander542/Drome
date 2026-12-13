@@ -86,6 +86,12 @@ final class PlayerEngine: ObservableObject {
     }
     /// Fired when a track becomes current (explicit `setCurrent` or gapless advance).
     var onTrackStarted: ((Song) -> Void)?
+    /// A song the player chose (shuffle, autoplay, a mix) skipped in its first
+    /// seconds — feeds the listener's taste profile.
+    var onEarlySkip: ((Song) -> Void)?
+    /// The queue item the listener picked themselves (tapped, or Play Next /
+    /// Add to Queue). Skipping it says nothing about taste.
+    private var handPickedItemID: UUID?
     /// Called before music audio starts so podcast can yield the session.
     var onWillStartPlayback: (() -> Void)?
     /// Sleep timer “end of track”: return `true` to pause instead of advancing.
@@ -1308,7 +1314,12 @@ final class PlayerEngine: ObservableObject {
             }
             history.removeAll()
             // Direct user tap — always honor the chosen track even if low-rated.
-            setCurrent(QueueItem(song: startSong), startPlaying: true, allowLowRated: true)
+            let picked = QueueItem(song: startSong)
+            // A mix / vibe opens on its own first song — the player chose it.
+            // Tapping a particular row (including in a mix) is the listener's pick.
+            let mixOpener = context.kind == .mix && index == 0
+            handPickedItemID = mixOpener ? nil : picked.id
+            setCurrent(picked, startPlaying: true, allowLowRated: true)
             // Catalogue previews never seed Infinite Shuffle.
             if !startSong.isPreview {
                 ensureAutoplayBuffer()
@@ -1704,12 +1715,26 @@ final class PlayerEngine: ObservableObject {
                 removeUpcoming(matchingArtist: artist)
             }
         }
+        noteEarlySkipIfLearnable()
         // Drop leading low-rated tracks when the user opted into global skip.
         drainLowRatedFromQueues(resyncWindow: false)
         let skips = 1 + pendingNextCount
         pendingNextCount = 0
         DromeDiagnostics.logPlayer("next advanceBy(\(skips))")
         advanceBy(skips, playImmediately: keepPlaying)
+    }
+
+    /// Skipping a song the player picked (shuffle, autoplay, a mix) within its
+    /// first seconds plays that artist a little less from now on. Songs the
+    /// listener chose themselves, and a stalled song that never got going,
+    /// don't count.
+    private func noteEarlySkipIfLearnable() {
+        guard let item = current, !item.song.isPreview,
+              item.id != handPickedItemID,
+              elapsed >= 1, elapsed < ListenerMemory.earlySkipSeconds else { return }
+        let playerChose = item.isAutoplay || shuffleMode != .off || context?.kind == .mix
+        guard playerChose, context?.kind != .outOfRotation else { return }
+        onEarlySkip?(item.song)
     }
 
     /// “Not for this station” — song out for this Nonstop; artist twice bans upcoming.
@@ -1840,6 +1865,7 @@ final class PlayerEngine: ObservableObject {
         }
         if goingNext {
             guard let upNext = peekUpcoming(limit: 1).first else { return }
+            noteEarlySkipIfLearnable()
             cancelAutoplayWork()
             if let current {
                 history.append(current)
@@ -2735,6 +2761,7 @@ final class PlayerEngine: ObservableObject {
                 contextQueue.removeSubrange(0...idx)
             }
             // User tapped a specific queue row — play it even if low-rated.
+            handPickedItemID = item.id
             setCurrent(item, startPlaying: true, allowLowRated: true)
             ensureAutoplayBuffer()
         }
@@ -4033,6 +4060,7 @@ final class PlayerEngine: ObservableObject {
     private func consumeFromQueues(_ item: QueueItem) {
         if let idx = userQueue.firstIndex(where: { $0.id == item.id }) {
             userQueue.remove(at: idx)
+            handPickedItemID = item.id
         } else if let idx = contextQueue.firstIndex(where: { $0.id == item.id }) {
             contextQueue.remove(at: idx)
         }

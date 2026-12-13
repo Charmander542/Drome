@@ -474,11 +474,16 @@ enum MadeForYouStore {
             }
         }
 
+        // Skips and Tune Your Taste "less" picks shrink an artist's pull.
+        let memory = session.ratings.memory
         for (i, entry) in history.enumerated() {
             let recency = max(0.35, 1.0 - Double(i) / 250.0)
             var w = recency
             if (entry.song.userRating ?? 0) >= 4 { w += 1.5 }
             if entry.song.starred != nil { w += 1.0 }
+            w *= memory.steer(
+                genre: GenreNormalizer.shared.normalize(entry.song.genre ?? ""),
+                artist: entry.song.artistId)
             weigh(entry.song, weight: w)
         }
 
@@ -515,9 +520,14 @@ enum MadeForYouStore {
             return lhs.genre < rhs.genre
         }
 
+        // A genre they turned down shouldn't headline its own Daily Mix
+        // (unless that's all there is to build from).
+        let wanted = buckets.filter { (memory.tunedGenres[$0.genre] ?? 0) >= 0 }
+        let shelfBuckets = wanted.count >= 2 ? wanted : buckets
+
         var used = Set<String>()
         var clusters: [ArtistCluster] = []
-        for bucket in buckets {
+        for bucket in shelfBuckets {
             var names: [String] = []
             for a in bucket.artists {
                 guard !used.contains(a.key) else { continue }
@@ -580,6 +590,7 @@ enum MadeForYouStore {
             pool += (try? await client.randomSongs(size: 60)) ?? []
         }
         pool = applyGenreExclusions(pool)
+        pool = steered(pool, memory: session.ratings.memory, keepAtLeast: length)
         return rested(pool, used: used, served: served, length: length, seed: seed)
     }
 
@@ -740,6 +751,17 @@ enum MadeForYouStore {
             if a.1 != b.1 { return a.1 < b.1 }
             return a.2 < b.2
         }.map(\.0)
+    }
+
+    /// Drops songs from artists / genres this listener keeps skipping or
+    /// turned down, unless that would leave the mix short.
+    private static func steered(_ songs: [Song], memory: ListenerMemory, keepAtLeast: Int) -> [Song] {
+        let kept = songs.filter { song in
+            (song.userRating ?? 0) >= 3 || memory.steer(
+                genre: GenreNormalizer.shared.normalize(song.genre ?? ""),
+                artist: song.artistId) >= 0.4
+        }
+        return kept.count >= keepAtLeast ? kept : songs
     }
 
     private static func applyGenreExclusions(_ songs: [Song]) -> [Song] {
