@@ -295,7 +295,7 @@ struct AlbumDetailView: View {
 
     @ViewBuilder
     private func header(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxxLarge {
             accessibilityHeader(album, canPlay: canPlay, songsReady: songsReady)
         } else {
             standardHeader(album, canPlay: canPlay, songsReady: songsReady)
@@ -346,11 +346,10 @@ struct AlbumDetailView: View {
         .accessibilityIdentifier("drome.album.screen")
     }
 
-    /// Side-by-side sleeve and one-line credits. A stacked AX5 title plus a
-    /// 112pt cover made one list row taller than an iPhone SE, so the table
-    /// would not scroll and Play/Shuffle sat under the mini player.
-    /// Text is capped at AX1 so both buttons clear the player on first paint
-    /// from AX1 through AX5, including a 375pt phone.
+    /// Side-by-side sleeve and one-line credits. A stacked title plus a 240pt
+    /// cover puts Play and Shuffle under the mini player on a 375pt phone
+    /// once type reaches xxxLarge, and at every accessibility size. Text is
+    /// capped at AX1 so both buttons clear the player on first paint.
     private func accessibilityHeader(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 12) {
@@ -402,7 +401,10 @@ struct AlbumDetailView: View {
     /// the list is untouched. The floor covers the case where the measured
     /// player height has not reached this screen.
     private var albumBottomScrollMargin: CGFloat {
-        guard dynamicTypeSize.isAccessibilitySize else { return 0 }
+        guard dynamicTypeSize >= .xxxLarge else { return 0 }
+        if !dynamicTypeSize.isAccessibilitySize {
+            return max(miniPlayerClearance, 120)
+        }
         let floor: CGFloat
         if dynamicTypeSize >= .accessibility5 {
             floor = 240

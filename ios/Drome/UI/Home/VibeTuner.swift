@@ -25,9 +25,29 @@ struct VibeTuner: View {
 
     private var chipCaptionSize: CGFloat { chipCaptionSizeScaled }
 
-    /// Minimum AX dial column width so shortLabels ("Happy", "Night", …) fit.
+    /// Minimum AX dial column width so "Focus" fits without turning into "Foc…".
     private var axMinSlotWidth: CGFloat {
-        max(70, chipCaptionSize * 4.0 + 12)
+        max(96, chipCaptionSize * 4.0 + 12)
+    }
+
+    /// Caption under a station. Capped at xxxLarge so an accessibility size
+    /// doesn't set caption2 wider than the column, and allowed to tighten
+    /// so the whole word stays visible when the column is crowded.
+    @ViewBuilder
+    private func vibeCaption(_ vibe: MoodVibe, slot: CGFloat?) -> some View {
+        let label = Text(vibe.shortLabel)
+            .font(.caption2.weight(vibe == selected ? .bold : .medium))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
+            .lineLimit(2)
+            .minimumScaleFactor(0.6)
+            .allowsTightening(true)
+            .multilineTextAlignment(.center)
+        if let slot {
+            label.frame(width: slot, alignment: .center)
+        } else {
+            label.frame(maxWidth: .infinity, alignment: .center)
+        }
     }
 
     var body: some View {
@@ -209,13 +229,7 @@ struct VibeTuner: View {
 
             HStack(spacing: 0) {
                 ForEach(vibes) { vibe in
-                    Text(vibe.shortLabel)
-                        .font(.caption2.weight(vibe == selected ? .bold : .medium))
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                        .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .frame(maxWidth: .infinity)
+                    vibeCaption(vibe, slot: nil)
                 }
             }
         }
@@ -257,13 +271,7 @@ struct VibeTuner: View {
                     }
                     HStack(spacing: 0) {
                         ForEach(vibes) { vibe in
-                            Text(vibe.shortLabel)
-                                .font(.caption2.weight(vibe == selected ? .bold : .medium))
-                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                                .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.5)
-                                .frame(width: slot)
+                            vibeCaption(vibe, slot: slot)
                                 .allowsHitTesting(false)
                         }
                     }

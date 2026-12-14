@@ -576,12 +576,25 @@ struct NowPlayingView: View {
 
         // Art scales with the pane; gaps are fixed lengths derived from slack
         // (not live Spacers) so dismiss-drag can’t reflow the stack.
-        let artSide = min(contentWidth, max(200, paneHeight * 0.38))
-        let fixedBlock: CGFloat = artSide + 56 + 28 + 44 + 72 + 44 + bottomPad
+        // The Large-phone cover stays when that slack already clears the
+        // stars. A short phone, or XL and up, measures the text and shrinks
+        // the cover so the badge cannot draw through the rating.
+        let preferredArt = min(contentWidth, max(200, paneHeight * 0.38))
+        let legacyFixed = preferredArt + 56 + 28 + 44 + 72 + 44 + bottomPad
+        let legacySlack = paneHeight - legacyFixed
+        let legacyAfterMeta = max(10, legacySlack * 0.14)
+        let tighten = dynamicTypeSize > .large || legacyAfterMeta < 16
+        let artSide = tighten
+            ? regularPaneArtSide(contentWidth: contentWidth, paneHeight: paneHeight, bottomPad: bottomPad)
+            : preferredArt
+        let textBlock = tighten
+            ? regularPaneTextBlock(bottomPad: bottomPad)
+            : (56 + 28 + 44 + 72 + 44 + bottomPad)
+        let fixedBlock = artSide + textBlock
         let slack = max(0, paneHeight - fixedBlock)
         let topGap = max(6, slack * 0.10)
         let afterArt = max(14, slack * 0.26)
-        let afterMeta = max(10, slack * 0.14)
+        let afterMeta = max(tighten ? 12 : 10, slack * 0.14)
         let afterRating = max(12, slack * 0.16)
         let afterScrub = max(6, slack * 0.10)
         let afterTransport = max(8, slack * 0.12)
@@ -597,12 +610,14 @@ struct NowPlayingView: View {
             Color.clear.frame(height: afterArt)
 
             metadataBlock
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: contentWidth, alignment: .leading)
                 .id(player.current?.id)
 
             Color.clear.frame(height: afterMeta)
 
             ratingBlock
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: contentWidth, alignment: .leading)
                 .id(player.current?.id)
 
@@ -639,9 +654,8 @@ struct NowPlayingView: View {
             paneHeight: paneHeight,
             bottomPad: bottomPad)
 
-        return VStack(spacing: 8) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 16) {
+        return ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 16) {
                     if artSide >= 96 {
                         artwork(side: artSide, containerWidth: contentWidth)
                             .frame(maxWidth: .infinity)
@@ -667,18 +681,64 @@ struct NowPlayingView: View {
                 }
                 .padding(.horizontal, horizontalPad)
                 .padding(.top, 4)
-                .padding(.bottom, 8)
+                .padding(.bottom, 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        // Song rows were painting over the Song/Lyrics picker.
+        .clipped()
+        // The pinned transport is a bottom inset, not a sibling that the
+        // scroll view draws under. The fade covers a row that would otherwise
+        // sit half-cut on the boundary at rest.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [
+                        DromeTheme.background.opacity(0),
+                        DromeTheme.background.opacity(0.94)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom)
+                    .frame(height: 28)
+                    .allowsHitTesting(false)
+                transport
+                    .padding(.horizontal, horizontalPad)
+                    .padding(.bottom, bottomPad)
+                    .background(DromeTheme.background.opacity(0.94))
             }
-            .scrollBounceBehavior(.basedOnSize)
-            // Song rows were painting over the Song/Lyrics picker.
-            .clipped()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            transport
-                .padding(.horizontal, horizontalPad)
-                .padding(.bottom, bottomPad)
         }
         .frame(width: max(0, width), height: paneHeight, alignment: .top)
+    }
+
+    /// Height of everything under the cover, including the bottom safe pad
+    /// and not the gaps. Used when the legacy slack would let the badge
+    /// meet the stars.
+    private func regularPaneTextBlock(bottomPad: CGFloat) -> CGFloat {
+        let hideBadge = dynamicTypeSize >= .xxxLarge
+        let titleH: CGFloat
+        let artistH: CGFloat
+        let badgeH: CGFloat
+        #if os(iOS)
+        titleH = UIFont.preferredFont(forTextStyle: .title3).lineHeight + 2
+        artistH = UIFont.preferredFont(forTextStyle: .subheadline).lineHeight
+        badgeH = UIFont.preferredFont(forTextStyle: .caption2).lineHeight + 8
+        #else
+        titleH = 26
+        artistH = 20
+        badgeH = 16
+        #endif
+        let meta = titleH + 4 + artistH + (hideBadge ? 0 : 4 + badgeH)
+        return meta + 32 + 44 + 56 + 36 + bottomPad
+    }
+
+    /// Cover size once the text stack is measured. Never taller than the
+    /// Large-phone cover.
+    private func regularPaneArtSide(contentWidth: CGFloat, paneHeight: CGFloat, bottomPad: CGFloat) -> CGFloat {
+        let text = regularPaneTextBlock(bottomPad: bottomPad)
+        let minGaps: CGFloat = 6 + 14 + 12 + 12 + 6 + 8 + 8
+        let budget = paneHeight - text - minGaps
+        let preferred = min(contentWidth, max(200, paneHeight * 0.38))
+        if budget >= preferred { return preferred }
+        return min(preferred, max(96, budget))
     }
 
     /// Art height that still leaves title, artist, and the scrubber on screen.
@@ -697,8 +757,9 @@ struct NowPlayingView: View {
         #else
         playGlyph = 53
         #endif
-        // Stack gap + capped transport (play row, shuffle row) + bottom pad.
-        let transportBlock = 8 + 4 + max(56, playGlyph) + 8 + 44 + bottomPad
+        // Stack gap + capped transport (play row, shuffle row) + the fade
+        // above the pinned controls + bottom pad.
+        let transportBlock = 8 + 4 + max(56, playGlyph) + 8 + 44 + 28 + bottomPad
         let viewport = max(0, paneHeight - transportBlock)
 
         let titleLine = UIFont.preferredFont(forTextStyle: .title3).lineHeight
@@ -1178,9 +1239,11 @@ struct NowPlayingView: View {
                         .padding(.vertical, 5)
                         .background(.white.opacity(0.15), in: Capsule())
                         .accessibilityLabel("Thirty-second preview")
-                } else {
+                } else if dynamicTypeSize < .xxxLarge {
                     // Always occupy the badge row so a track with no quality
                     // chip doesn't pull the scrubber and transport up.
+                    // xxxLarge and above omit it: the line was drawing through
+                    // the stars, and large type is where the owner wants it gone.
                     qualityBadgeLine(player.activeStreamBadge ?? song?.qualityBadge, wraps: false)
                 }
             }
