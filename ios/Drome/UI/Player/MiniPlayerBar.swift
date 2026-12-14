@@ -71,16 +71,6 @@ struct MiniPlayerBar: View {
                         outputButton(remote: remote)
                     }
                 }
-
-                // AX hides the side button so play doesn't collide with AirPlay.
-                // A second row keeps output reachable without widening the title row.
-                if dynamicTypeSize.isAccessibilitySize {
-                    HStack {
-                        Spacer(minLength: 0)
-                        outputButton(remote: remote)
-                    }
-                    .padding(.bottom, 4)
-                }
             }
             .overlay(alignment: .topLeading) {
                 // Overlay so the label doesn't push the title sideways when it appears.
@@ -152,7 +142,8 @@ struct MiniPlayerBar: View {
             .accessibilityIdentifier("music-mini-player")
             .accessibilityHint(remote ? "Playing on another Connect device." : "")
             // AX3–AX5 overlap the title and artist. Cap growth at AX2.
-            // AirPlay moves to its own row at accessibility sizes.
+            // The output button is omitted at accessibility sizes (it used to
+            // stack a second row). Connect and AirPlay stay on Now Playing.
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .sheet(isPresented: $showOutput) {
                 AudioOutputSheet()

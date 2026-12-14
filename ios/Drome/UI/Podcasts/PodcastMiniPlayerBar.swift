@@ -66,8 +66,9 @@ private struct PodcastMiniPlayerChrome: View {
     var body: some View {
         let title = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
         // Skip-30 and AirPlay share one row of fixed frames and overlap at AX3/AX5.
-        // Keep play/pause on the title row. AirPlay moves to a second row.
-        // Cap type at AX2 so the title and show name still fit.
+        // Keep play/pause on the title row. At accessibility sizes both leave
+        // the mini player: a second AirPlay row stacked the bar. Output stays
+        // on the full Now Playing screen. Cap type at AX2 so the title fits.
         let hideSecondary = dynamicTypeSize.isAccessibilitySize
 
         AccessibilityCappedMetric(base: 48) { side in
@@ -138,16 +139,6 @@ private struct PodcastMiniPlayerChrome: View {
 
                     outputButton
                 }
-            }
-
-            // Skip-30 stays off this row at AX so it cannot cover AirPlay.
-            // AirPlay gets its own row so output stays reachable.
-            if hideSecondary {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    outputButton
-                }
-                .padding(.bottom, 4)
             }
         }
         .padding(.leading, 8)

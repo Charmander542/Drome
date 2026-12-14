@@ -1070,7 +1070,9 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Badge and Download/More sit under the scrubber so the times stay on screen.
+    /// Download/More sit under the scrubber so the times stay on screen.
+    /// The quality badge is omitted here: at accessibility sizes it wrapped
+    /// onto two lines. Leaving it out (instead of hiding it) keeps no gap.
     private var accessibilitySupplemental: some View {
         let song = player.current?.song
 
@@ -1083,8 +1085,6 @@ struct NowPlayingView: View {
                     .padding(.vertical, 5)
                     .background(.white.opacity(0.15), in: Capsule())
                     .accessibilityLabel("Thirty-second preview")
-            } else {
-                qualityBadgeLine(player.activeStreamBadge ?? song?.qualityBadge, wraps: true)
             }
 
             if let song {
@@ -1439,8 +1439,9 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Quality chip. An empty badge still reserves the row so later controls
-    /// don't jump. The default row is one line; accessibility badges reserve two.
+    /// Quality chip for the default layout, including xxxLarge. An empty badge
+    /// still reserves one line so the scrubber doesn't jump. Accessibility
+    /// sizes do not call this — the badge is left out of that layout.
     @ViewBuilder
     private func qualityBadgeLine(_ badge: String?, wraps: Bool) -> some View {
         let trimmed = badge?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
