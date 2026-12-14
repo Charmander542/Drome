@@ -684,11 +684,19 @@ struct NowPlayingView: View {
     /// Art height that still leaves title, artist, and the scrubber on screen.
     /// Below 96pt the cover is omitted so a short phone can show the times.
     private func accessibilityArtSide(contentWidth: CGFloat, paneHeight: CGFloat, bottomPad: CGFloat) -> CGFloat {
+        // Play glyph is a 44pt ScaledMetric relative to SwiftUI `.title`, capped at AX1.
+        // UIFont.TextStyle has `.title1`, not `.title`. Trait-collection fonts are iOS-only;
+        // watchOS has `preferredFont(forTextStyle:)` but not `compatibleWith:`.
+        let playGlyph: CGFloat
+        #if os(iOS)
         let ax1 = UITraitCollection(preferredContentSizeCategory: .accessibilityMedium)
         let large = UITraitCollection(preferredContentSizeCategory: .large)
-        let largeTitle = UIFont.preferredFont(forTextStyle: .title, compatibleWith: large).pointSize
-        let ax1Title = UIFont.preferredFont(forTextStyle: .title, compatibleWith: ax1).pointSize
-        let playGlyph = 44 * (ax1Title / max(largeTitle, 1))
+        let largeTitle = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: large).pointSize
+        let ax1Title = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: ax1).pointSize
+        playGlyph = 44 * (ax1Title / max(largeTitle, 1))
+        #else
+        playGlyph = 53
+        #endif
         // Stack gap + capped transport (play row, shuffle row) + bottom pad.
         let transportBlock = 8 + 4 + max(56, playGlyph) + 8 + 44 + bottomPad
         let viewport = max(0, paneHeight - transportBlock)
