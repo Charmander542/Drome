@@ -223,7 +223,8 @@ struct MoodVibeCard: View {
                         .tint(vibe.ink)
                 } else {
                     Image(systemName: vibe.symbol)
-                        .font(.system(size: 28, weight: .semibold))
+                        .font(.title.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(vibe.ink)
                 }
             }

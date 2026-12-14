@@ -375,8 +375,10 @@ struct SearchView: View {
             }
             if source == .library {
                 resultFilterChips
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                     .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(40))
-                    .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? CGFloat(44) : nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
             }
         }
         .padding(.horizontal, 16)
@@ -892,11 +894,7 @@ struct SearchView: View {
                     artistId: nil, coverArt: item.coverArt,
                     songCount: nil, duration: nil, playCount: nil,
                     created: nil, year: nil, genre: nil, userRating: nil),
-                trailing: AnyView(
-                    Text("ALBUM")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(DromeTheme.muted)
-                )
+                trailing: AnyView(kindMark("ALBUM"))
             ) {
                 dismissKeyboard()
                 bumpRecent(item)
@@ -908,11 +906,8 @@ struct SearchView: View {
                     SongRow(
                         song: song,
                         showAlbum: true,
-                        trailing: AnyView(
-                            Text("SONG")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(DromeTheme.muted)
-                        ),
+                        trailing: dynamicTypeSize.isAccessibilitySize ? nil : AnyView(kindMark("SONG")),
+                        footnote: dynamicTypeSize.isAccessibilitySize ? "SONG" : nil,
                         lightweight: true
                     ) {
                         playRecentSongItem(item, song: song)
@@ -945,7 +940,8 @@ struct SearchView: View {
     }
 
     private func recentItemLabel(_ item: RecentSearchItem, shape: CoverShape) -> some View {
-        HStack(spacing: 12) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        return HStack(alignment: .center, spacing: 12) {
             RemoteImage(
                 url: session.artworkURL(id: item.coverArt ?? item.entityId, size: 120),
                 placeholderSymbol: recentPlaceholder(for: item.kind))
@@ -956,16 +952,26 @@ struct SearchView: View {
                 Text(item.title)
                     .font(DromeTheme.rowTitle)
                     .foregroundStyle(.white)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? 2 : 1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text(item.subtitle)
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? 2 : 1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                if stacked {
+                    kindMark(item.kind.rawValue.uppercased())
+                }
             }
-            Spacer(minLength: 0)
-            Text(item.kind.rawValue.uppercased())
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(DromeTheme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !stacked {
+                Spacer(minLength: 0)
+                kindMark(item.kind.rawValue.uppercased())
+            }
         }
     }
 
@@ -1207,11 +1213,7 @@ struct SearchView: View {
             if let album = hit.album {
                 AlbumMediaRow(
                     album: album,
-                    trailing: AnyView(
-                        Text("ALBUM")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(DromeTheme.muted)
-                    )
+                    trailing: AnyView(kindMark("ALBUM"))
                 ) {
                     dismissKeyboard()
                     rememberHit(hit)
@@ -1222,11 +1224,8 @@ struct SearchView: View {
                 SongRow(
                     song: song,
                     showAlbum: true,
-                    trailing: AnyView(
-                        Text("SONG")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(DromeTheme.muted)
-                    ),
+                    trailing: dynamicTypeSize.isAccessibilitySize ? nil : AnyView(kindMark("SONG")),
+                    footnote: dynamicTypeSize.isAccessibilitySize ? "SONG" : nil,
                     lightweight: true
                 ) {
                     dismissKeyboard()
@@ -1259,8 +1258,17 @@ struct SearchView: View {
 
     private enum CoverShape { case circle, rounded }
 
+    private func kindMark(_ title: String) -> some View {
+        Text(title)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(DromeTheme.muted)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
     private func hitLabel(_ hit: SearchHit, shape: CoverShape) -> some View {
-        HStack(spacing: 12) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        return HStack(alignment: .center, spacing: 12) {
             RemoteImage(url: session.artworkURL(id: hit.coverArt, size: 120),
                         placeholderSymbol: placeholder(for: hit.kind))
                 .frame(width: 44, height: 44)
@@ -1271,7 +1279,10 @@ struct SearchView: View {
                     Text(hit.title)
                         .font(DromeTheme.rowTitle)
                         .foregroundStyle(.white)
-                        .lineLimit(1)
+                        .lineLimit(stacked ? 2 : 1)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if hit.kind == .song, let song = hit.song {
                         // Don't remount on every ratings.revision — that made
                         // search feel like a hang when ingest published.
@@ -1283,14 +1294,19 @@ struct SearchView: View {
                 Text(hit.subtitle)
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? 2 : 1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                if stacked {
+                    kindMark(kindBadge(hit.kind))
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 0)
-
-            Text(kindBadge(hit.kind))
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(DromeTheme.muted)
+            if !stacked {
+                Spacer(minLength: 0)
+                kindMark(kindBadge(hit.kind))
+            }
         }
     }
 

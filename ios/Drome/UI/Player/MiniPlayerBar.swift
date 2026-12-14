@@ -28,16 +28,10 @@ struct MiniPlayerBar: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
-                    if player.isSlowConnection {
-                        Text("Slow connection")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DromeTheme.muted)
-                            .padding(.horizontal, 6)
-                            .accessibilityIdentifier("drome.music.mini.slowConnection")
-                    }
                     chromeStrip
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .layoutPriority(1)
+                        .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
                         .gesture(swipeGesture)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("drome.music.mini.open")
@@ -77,15 +71,18 @@ struct MiniPlayerBar: View {
                         outputButton(remote: remote)
                     }
                 }
-
-                // AX hides the side button so play doesn't collide with AirPlay.
-                // A second row keeps output reachable without widening the title row.
-                if dynamicTypeSize.isAccessibilitySize {
-                    HStack {
-                        Spacer(minLength: 0)
-                        outputButton(remote: remote)
-                    }
-                    .padding(.bottom, 4)
+            }
+            .overlay(alignment: .topLeading) {
+                // Overlay so the label doesn't push the title sideways when it appears.
+                if player.isSlowConnection {
+                    Text("Slow connection")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 1)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("drome.music.mini.slowConnection")
                 }
             }
             .padding(.leading, 8)
@@ -145,7 +142,8 @@ struct MiniPlayerBar: View {
             .accessibilityIdentifier("music-mini-player")
             .accessibilityHint(remote ? "Playing on another Connect device." : "")
             // AX3–AX5 overlap the title and artist. Cap growth at AX2.
-            // AirPlay moves to its own row at accessibility sizes.
+            // The output button is omitted at accessibility sizes (it used to
+            // stack a second row). Connect and AirPlay stay on Now Playing.
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .sheet(isPresented: $showOutput) {
                 AudioOutputSheet()

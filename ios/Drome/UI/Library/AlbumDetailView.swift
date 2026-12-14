@@ -8,6 +8,8 @@ struct AlbumDetailView: View {
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var ratings: RatingsStore
     @EnvironmentObject private var downloads: DownloadManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.miniPlayerClearance) private var miniPlayerClearance
 
     @State private var album: AlbumWithSongs?
     @State private var error: String?
@@ -50,7 +52,7 @@ struct AlbumDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationDestination(item: $artistDestination) { dest in
             ArtistDetailView(artistID: dest.id, placeholderName: dest.name)
@@ -217,6 +219,10 @@ struct AlbumDetailView: View {
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        // Extra room at the end of the list so the last row can scroll above
+        // the mini player. Not a safe-area inset: shrinking the viewport can
+        // leave one header row taller than the list, and then it will not scroll.
+        .modifier(AlbumMiniPlayerScrollMargin(height: albumBottomScrollMargin))
         .background(
             ArtworkCanvas(
                 coverURL: session.artworkURL(id: album.coverArt ?? album.id, size: 800),
@@ -287,7 +293,18 @@ struct AlbumDetailView: View {
         }
     }
 
+    @ViewBuilder
     private func header(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+        if dynamicTypeSize >= .xxxLarge {
+            accessibilityHeader(album, canPlay: canPlay, songsReady: songsReady)
+        } else {
+            standardHeader(album, canPlay: canPlay, songsReady: songsReady)
+        }
+    }
+
+    /// Default-size header. Kept identical to the pre-accessibility layout:
+    /// 240pt sleeve, title under it, one action row.
+    private func standardHeader(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
         VStack(spacing: DromeTheme.Space.lg) {
             RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 800))
                 .frame(width: 240, height: 240)
@@ -322,38 +339,139 @@ struct AlbumDetailView: View {
             }
             .frame(maxWidth: .infinity)
 
-            LibraryAlbumActionRow(
-                canPlay: canPlay,
-                songsReady: songsReady,
-                songIDs: album.songs.map(\.id),
-                mixBusy: mixBusy,
-                onShuffle: {
-                    player.playShuffled(
-                        album.songs,
-                        context: PlaybackContext(label: album.name, kind: .album(id: album.id)))
-                },
-                onPlay: {
-                    player.play(
-                        album.songs, startAt: 0,
-                        context: PlaybackContext(label: album.name, kind: .album(id: album.id)))
-                },
-                onInstantMix: {
-                    Task { await startInstantMix(album) }
-                },
-                onDownload: {
-                    downloads.download(
-                        album.songs, albumId: album.id,
-                        albumName: album.name, artist: album.artist)
-                },
-                onCancelDownload: {
-                    downloads.cancel(songIds: album.songs.map(\.id))
-                }
-            )
-            .padding(.horizontal, DromeTheme.Space.screen)
+            albumActionRow(album, canPlay: canPlay, songsReady: songsReady)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, DromeTheme.Space.section)
         .accessibilityIdentifier("drome.album.screen")
+    }
+
+    /// Side-by-side sleeve and one-line credits. A stacked title plus a 240pt
+    /// cover puts Play and Shuffle under the mini player on a 375pt phone
+    /// once type reaches xxxLarge, and at every accessibility size. Text is
+    /// capped at AX1 so both buttons clear the player on first paint.
+    private func accessibilityHeader(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
+                RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 400))
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(album.name)
+                        .font(.headline.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let artist = album.artist, !artist.isEmpty {
+                        accessibilityArtistLink(
+                            artist: ArtistCredits.display(albumArtist: artist, artists: nil),
+                            artistId: album.artistId)
+                    }
+
+                    if let detail = detailMetaLine(album) {
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(DromeTheme.muted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    StarRatingControl(rating: album.userRating ?? 0, size: 16) { newRating in
+                        Task { await rateAlbum(album, rating: newRating) }
+                    }
+                }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            }
+            .padding(.horizontal, DromeTheme.Space.screen)
+
+            albumActionRow(album, canPlay: canPlay, songsReady: songsReady)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("drome.album.screen")
+    }
+
+    /// Extra scroll space at accessibility sizes so the last song can move
+    /// above the mini player and the tab bar. Zero at the default size, so
+    /// the list is untouched. The floor covers the case where the measured
+    /// player height has not reached this screen.
+    private var albumBottomScrollMargin: CGFloat {
+        guard dynamicTypeSize >= .xxxLarge else { return 0 }
+        if !dynamicTypeSize.isAccessibilitySize {
+            return max(miniPlayerClearance, 120)
+        }
+        let floor: CGFloat
+        if dynamicTypeSize >= .accessibility5 {
+            floor = 240
+        } else if dynamicTypeSize >= .accessibility4 {
+            floor = 200
+        } else if dynamicTypeSize >= .accessibility3 {
+            floor = 160
+        } else if dynamicTypeSize >= .accessibility2 {
+            floor = 120
+        } else {
+            floor = 96
+        }
+        return max(miniPlayerClearance, floor)
+    }
+
+    private func albumActionRow(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+        LibraryAlbumActionRow(
+            canPlay: canPlay,
+            songsReady: songsReady,
+            songIDs: album.songs.map(\.id),
+            mixBusy: mixBusy,
+            onShuffle: {
+                player.playShuffled(
+                    album.songs,
+                    context: PlaybackContext(label: album.name, kind: .album(id: album.id)))
+            },
+            onPlay: {
+                player.play(
+                    album.songs, startAt: 0,
+                    context: PlaybackContext(label: album.name, kind: .album(id: album.id)))
+            },
+            onInstantMix: {
+                Task { await startInstantMix(album) }
+            },
+            onDownload: {
+                downloads.download(
+                    album.songs, albumId: album.id,
+                    albumName: album.name, artist: album.artist)
+            },
+            onCancelDownload: {
+                downloads.cancel(songIds: album.songs.map(\.id))
+            }
+        )
+        .padding(.horizontal, DromeTheme.Space.screen)
+    }
+
+    @ViewBuilder
+    private func accessibilityArtistLink(artist: String, artistId: String?) -> some View {
+        if let artistId, !artistId.isEmpty {
+            Button {
+                artistDestination = ArtistNav(id: artistId, name: artist)
+            } label: {
+                accessibilityArtistName(artist)
+            }
+            .buttonStyle(.plain)
+        } else {
+            accessibilityArtistName(artist)
+        }
+    }
+
+    private func accessibilityArtistName(_ artist: String) -> some View {
+        Text(artist)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(DromeTheme.muted)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -780,5 +898,20 @@ enum AlbumCompleteCache {
 
     private static func entries() -> [String: Any] {
         UserDefaults.standard.dictionary(forKey: key) ?? [:]
+    }
+}
+
+/// Bottom scroll margin so album rows can move above the mini player.
+/// A zero height leaves the list unchanged (the default size).
+private struct AlbumMiniPlayerScrollMargin: ViewModifier {
+    var height: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if height > 0 {
+            content.contentMargins(.bottom, height, for: .scrollContent)
+        } else {
+            content
+        }
     }
 }

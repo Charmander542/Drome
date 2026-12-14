@@ -22,8 +22,6 @@ struct NowPlayingView: View {
     @EnvironmentObject private var sleepTimer: SleepTimerController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Play glyph stays 50pt in the default layout. Accessibility sizes scale from 44.
-    @ScaledMetric(relativeTo: .title) private var accessibilityPlayGlyph: CGFloat = 44
     var onClose: (() -> Void)? = nil
 
     @State private var tab: Pane = .song
@@ -578,12 +576,25 @@ struct NowPlayingView: View {
 
         // Art scales with the pane; gaps are fixed lengths derived from slack
         // (not live Spacers) so dismiss-drag can’t reflow the stack.
-        let artSide = min(contentWidth, max(200, paneHeight * 0.38))
-        let fixedBlock: CGFloat = artSide + 56 + 28 + 44 + 72 + 44 + bottomPad
+        // The Large-phone cover stays when that slack already clears the
+        // stars. A short phone, or XL and up, measures the text and shrinks
+        // the cover so the badge cannot draw through the rating.
+        let preferredArt = min(contentWidth, max(200, paneHeight * 0.38))
+        let legacyFixed = preferredArt + 56 + 28 + 44 + 72 + 44 + bottomPad
+        let legacySlack = paneHeight - legacyFixed
+        let legacyAfterMeta = max(10, legacySlack * 0.14)
+        let tighten = dynamicTypeSize > .large || legacyAfterMeta < 16
+        let artSide = tighten
+            ? regularPaneArtSide(contentWidth: contentWidth, paneHeight: paneHeight, bottomPad: bottomPad)
+            : preferredArt
+        let textBlock = tighten
+            ? regularPaneTextBlock(bottomPad: bottomPad)
+            : (56 + 28 + 44 + 72 + 44 + bottomPad)
+        let fixedBlock = artSide + textBlock
         let slack = max(0, paneHeight - fixedBlock)
         let topGap = max(6, slack * 0.10)
         let afterArt = max(14, slack * 0.26)
-        let afterMeta = max(10, slack * 0.14)
+        let afterMeta = max(tighten ? 12 : 10, slack * 0.14)
         let afterRating = max(12, slack * 0.16)
         let afterScrub = max(6, slack * 0.10)
         let afterTransport = max(8, slack * 0.12)
@@ -599,12 +610,14 @@ struct NowPlayingView: View {
             Color.clear.frame(height: afterArt)
 
             metadataBlock
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: contentWidth, alignment: .leading)
                 .id(player.current?.id)
 
             Color.clear.frame(height: afterMeta)
 
             ratingBlock
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: contentWidth, alignment: .leading)
                 .id(player.current?.id)
 
@@ -627,47 +640,143 @@ struct NowPlayingView: View {
         .frame(width: max(0, width), height: paneHeight, alignment: .top)
     }
 
-    /// Scrollable stack: smaller art, wrapping title and artist, rating on its
-    /// own row, and two-row controls. The fixed pane overlaps itself at AX5.
+    /// Scrollable stack. Art, title, artist, and the scrubber stay in the first
+    /// viewport at AX5; secondary controls scroll. A leading stack of fixed-width
+    /// children inside an expanded frame sat flush on the screen edge — pad by
+    /// the same 24pt as the regular pane and let each row fill that width.
     private func accessibilitySongPane(width: CGFloat, height: CGFloat, bottomInset: CGFloat) -> some View {
         let horizontalPad: CGFloat = 24
         let contentWidth = max(0, width - horizontalPad * 2)
         let paneHeight = max(0, height)
-        let bottomPad = max(20, bottomInset) + 12
-        let artCap: CGFloat = dynamicTypeSize >= .accessibility3 ? 168 : 210
-        let artSide = min(contentWidth * 0.62, artCap)
+        let bottomPad = max(12, bottomInset)
+        let artSide = accessibilityArtSide(
+            contentWidth: contentWidth,
+            paneHeight: paneHeight,
+            bottomPad: bottomPad)
 
-        return VStack(spacing: 12) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 18) {
-                    artwork(side: artSide, containerWidth: max(0, width))
-                        .frame(maxWidth: .infinity)
+        return ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 16) {
+                    if artSide >= 96 {
+                        artwork(side: artSide, containerWidth: contentWidth)
+                            .frame(maxWidth: .infinity)
+                    }
 
                     accessibilityMetadata
-                        .frame(width: contentWidth, alignment: .leading)
-                        .id(player.current?.id)
-
-                    ratingBlock
-                        .frame(width: contentWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .id(player.current?.id)
 
                     scrubber
-                        .frame(width: contentWidth)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 8)
-                .padding(.bottom, 8)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: .infinity)
+                        .frame(maxWidth: .infinity)
 
-            transport
-                .frame(width: contentWidth)
-            bottomBar
-                .frame(width: contentWidth)
-                .padding(.bottom, bottomPad)
+                    accessibilitySupplemental
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(player.current?.id)
+
+                    ratingBlock
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(player.current?.id)
+
+                    bottomBar
+                        .padding(.top, 4)
+                }
+                .padding(.horizontal, horizontalPad)
+                .padding(.top, 4)
+                .padding(.bottom, 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        // Song rows were painting over the Song/Lyrics picker.
+        .clipped()
+        // The pinned transport is a bottom inset, not a sibling that the
+        // scroll view draws under. The fade covers a row that would otherwise
+        // sit half-cut on the boundary at rest.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [
+                        DromeTheme.background.opacity(0),
+                        DromeTheme.background.opacity(0.94)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom)
+                    .frame(height: 28)
+                    .allowsHitTesting(false)
+                transport
+                    .padding(.horizontal, horizontalPad)
+                    .padding(.bottom, bottomPad)
+                    .background(DromeTheme.background.opacity(0.94))
+            }
         }
         .frame(width: max(0, width), height: paneHeight, alignment: .top)
+    }
+
+    /// Height of everything under the cover, including the bottom safe pad
+    /// and not the gaps. Used when the legacy slack would let the badge
+    /// meet the stars.
+    private func regularPaneTextBlock(bottomPad: CGFloat) -> CGFloat {
+        let hideBadge = dynamicTypeSize >= .xxxLarge
+        let titleH: CGFloat
+        let artistH: CGFloat
+        let badgeH: CGFloat
+        #if os(iOS)
+        titleH = UIFont.preferredFont(forTextStyle: .title3).lineHeight + 2
+        artistH = UIFont.preferredFont(forTextStyle: .subheadline).lineHeight
+        badgeH = UIFont.preferredFont(forTextStyle: .caption2).lineHeight + 8
+        #else
+        titleH = 26
+        artistH = 20
+        badgeH = 16
+        #endif
+        let meta = titleH + 4 + artistH + (hideBadge ? 0 : 4 + badgeH)
+        return meta + 32 + 44 + 56 + 36 + bottomPad
+    }
+
+    /// Cover size once the text stack is measured. Never taller than the
+    /// Large-phone cover.
+    private func regularPaneArtSide(contentWidth: CGFloat, paneHeight: CGFloat, bottomPad: CGFloat) -> CGFloat {
+        let text = regularPaneTextBlock(bottomPad: bottomPad)
+        let minGaps: CGFloat = 6 + 14 + 12 + 12 + 6 + 8 + 8
+        let budget = paneHeight - text - minGaps
+        let preferred = min(contentWidth, max(200, paneHeight * 0.38))
+        if budget >= preferred { return preferred }
+        return min(preferred, max(96, budget))
+    }
+
+    /// Art height that still leaves title, artist, and the scrubber on screen.
+    /// Below 96pt the cover is omitted so a short phone can show the times.
+    private func accessibilityArtSide(contentWidth: CGFloat, paneHeight: CGFloat, bottomPad: CGFloat) -> CGFloat {
+        // Play glyph is a 44pt ScaledMetric relative to SwiftUI `.title`, capped at AX1.
+        // UIFont.TextStyle has `.title1`, not `.title`. Trait-collection fonts are iOS-only;
+        // watchOS has `preferredFont(forTextStyle:)` but not `compatibleWith:`.
+        let playGlyph: CGFloat
+        #if os(iOS)
+        let ax1 = UITraitCollection(preferredContentSizeCategory: .accessibilityMedium)
+        let large = UITraitCollection(preferredContentSizeCategory: .large)
+        let largeTitle = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: large).pointSize
+        let ax1Title = UIFont.preferredFont(forTextStyle: .title1, compatibleWith: ax1).pointSize
+        playGlyph = 44 * (ax1Title / max(largeTitle, 1))
+        #else
+        playGlyph = 53
+        #endif
+        // Stack gap + capped transport (play row, shuffle row) + the fade
+        // above the pinned controls + bottom pad.
+        let transportBlock = 8 + 4 + max(56, playGlyph) + 8 + 44 + 28 + bottomPad
+        let viewport = max(0, paneHeight - transportBlock)
+
+        let titleLine = UIFont.preferredFont(forTextStyle: .title3).lineHeight
+        let artistLine = UIFont.preferredFont(forTextStyle: .subheadline).lineHeight
+        let timeLine = UIFont.preferredFont(forTextStyle: .caption2).lineHeight
+        let artistLines: CGFloat = dynamicTypeSize >= .accessibility5 ? 2 : 3
+        let scrubberBlock = max(44, 28 + 6 + timeLine)
+        // Top padding, two reserved title lines, artist, gap, scrubber, a little slack.
+        let aboveScrubber = 4 + (titleLine * 2 + 8) + 8 + (artistLine * artistLines) + 16 + scrubberBlock + 16
+        let artRoom = viewport - aboveScrubber - 16
+        let artCap: CGFloat = {
+            if dynamicTypeSize >= .accessibility5 { return 140 }
+            if dynamicTypeSize >= .accessibility3 { return 160 }
+            return 180
+        }()
+        let proposed = min(contentWidth * 0.72, artCap, max(0, artRoom))
+        return proposed >= 96 ? proposed : 0
     }
 
     private func artwork(side: CGFloat, containerWidth: CGFloat) -> some View {
@@ -693,7 +802,11 @@ struct NowPlayingView: View {
         .onAppear { artContainerWidth = safeWidth }
         .onChange(of: safeWidth) { _, width in artContainerWidth = width }
         .gesture(artSwipeGesture(containerWidth: safeWidth))
-        .simultaneousGesture(swipeUpToLyricsGesture)
+        // Vertical scroll owns the artwork at accessibility sizes. The swipe-up
+        // lyrics gesture was stealing that pan.
+        .simultaneousGesture(
+            swipeUpToLyricsGesture,
+            including: dynamicTypeSize.isAccessibilitySize ? .none : .all)
         .onChange(of: player.current?.song.id) { _, _ in
             guard !artSwipeAnimating else { return }
             reloadArtPages(keepingDrag: false)
@@ -972,6 +1085,7 @@ struct NowPlayingView: View {
     private var accessibilityMetadata: some View {
         let song = player.current?.song
         let title = cleaned(song?.title) ?? "Unknown Title"
+        let artistLines = dynamicTypeSize >= .accessibility5 ? 2 : 3
 
         return VStack(alignment: .leading, spacing: 8) {
             Group {
@@ -983,8 +1097,8 @@ struct NowPlayingView: View {
                             .font(.title3.weight(.bold))
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(4)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(2, reservesSpace: true)
+                            .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
@@ -993,8 +1107,8 @@ struct NowPlayingView: View {
                         .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.leading)
-                        .lineLimit(4)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(2, reservesSpace: true)
+                        .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1004,15 +1118,26 @@ struct NowPlayingView: View {
                     song: song,
                     font: .subheadline,
                     color: Color.white.opacity(0.7),
-                    lineLimit: 3,
+                    lineLimit: artistLines,
                     wraps: true)
             } else {
                 Text("Unknown Artist")
                     .font(.subheadline)
                     .foregroundStyle(Color.white.opacity(0.7))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2, reservesSpace: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
+    /// Download/More sit under the scrubber so the times stay on screen.
+    /// The quality badge is omitted here: at accessibility sizes it wrapped
+    /// onto two lines. Leaving it out (instead of hiding it) keeps no gap.
+    private var accessibilitySupplemental: some View {
+        let song = player.current?.song
+
+        return VStack(alignment: .leading, spacing: 8) {
             if song?.isPreview == true {
                 Text("Preview")
                     .font(.caption.weight(.semibold))
@@ -1021,16 +1146,6 @@ struct NowPlayingView: View {
                     .padding(.vertical, 5)
                     .background(.white.opacity(0.15), in: Capsule())
                     .accessibilityLabel("Thirty-second preview")
-            } else if let badge = player.activeStreamBadge ?? song?.qualityBadge {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let kind = QualityBadge.kind(from: badge) {
-                        QualityBadge(kind: kind, compact: true)
-                    }
-                    Text(badge)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DromeTheme.accent.opacity(0.95))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
 
             if let song {
@@ -1047,6 +1162,7 @@ struct NowPlayingView: View {
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.title3.weight(.bold))
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                             .foregroundStyle(.white)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
@@ -1123,16 +1239,12 @@ struct NowPlayingView: View {
                         .padding(.vertical, 5)
                         .background(.white.opacity(0.15), in: Capsule())
                         .accessibilityLabel("Thirty-second preview")
-                } else if let badge = player.activeStreamBadge ?? song?.qualityBadge {
-                    HStack(spacing: 6) {
-                        if let kind = QualityBadge.kind(from: badge) {
-                            QualityBadge(kind: kind, compact: true)
-                        }
-                        Text(badge)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DromeTheme.accent.opacity(0.95))
-                            .lineLimit(1)
-                    }
+                } else if dynamicTypeSize < .xxxLarge {
+                    // Always occupy the badge row so a track with no quality
+                    // chip doesn't pull the scrubber and transport up.
+                    // xxxLarge and above omit it: the line was drawing through
+                    // the stars, and large type is where the owner wants it gone.
+                    qualityBadgeLine(player.activeStreamBadge ?? song?.qualityBadge, wraps: false)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1179,6 +1291,7 @@ struct NowPlayingView: View {
                 } else {
                     Image(systemName: wishlistAdded ? "checkmark.circle.fill" : "plus.circle")
                         .font(.title3.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(wishlistAdded ? DromeTheme.accent : Color.white.opacity(0.7))
                 }
             }
@@ -1228,6 +1341,7 @@ struct NowPlayingView: View {
                 } else {
                     Image(systemName: downloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
                         .font(.title3.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(downloaded ? DromeTheme.muted : Color.white.opacity(0.7))
                 }
             }
@@ -1381,9 +1495,37 @@ struct NowPlayingView: View {
                 }
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.5))
+                .lineLimit(1)
             }
-            .frame(height: 44)
+            .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 44 : nil)
+            .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : 44)
         }
+    }
+
+    /// Quality chip for the default layout, including xxxLarge. An empty badge
+    /// still reserves one line so the scrubber doesn't jump. Accessibility
+    /// sizes do not call this — the badge is left out of that layout.
+    @ViewBuilder
+    private func qualityBadgeLine(_ badge: String?, wraps: Bool) -> some View {
+        let trimmed = badge?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let visible = !trimmed.isEmpty
+        let text = visible ? trimmed : "Lossless"
+        HStack(alignment: .center, spacing: 6) {
+            if let kind = QualityBadge.kind(from: visible ? text : "LOSSLESS") {
+                QualityBadge(kind: kind, compact: true)
+            }
+            Text(text)
+                .font(wraps ? .caption.weight(.semibold) : .caption2.weight(.semibold))
+                .foregroundStyle(DromeTheme.accent.opacity(0.95))
+                // Accessibility badges wrap to two lines. Reserve both so a
+                // track with no badge doesn't pull Download, rating, and the
+                // bottom bar up. The default row stays one line.
+                .lineLimit(wraps ? 2 : 1, reservesSpace: wraps)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+        }
+        .opacity(visible ? 1 : 0)
+        .accessibilityHidden(!visible)
     }
 
     private var transport: some View {
@@ -1516,12 +1658,8 @@ struct NowPlayingView: View {
                     } else {
                         player.playPause()
                     }
-                } label: {
-                    Image(systemName: transportPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: accessibilityPlayGlyph))
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 56, minHeight: 56)
-                        .contentShape(Rectangle())
+                }                 label: {
+                    AccessibilityPlayIcon(playing: transportPlaying)
                 }
                 .buttonStyle(ScaleButtonStyle())
                 .accessibilityLabel(transportPlaying ? "Pause" : "Play")
@@ -1573,6 +1711,8 @@ struct NowPlayingView: View {
             }
         }
         .padding(.top, 4)
+        // Cap glyphs so the pinned transport leaves room for the scrubber at AX5.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private var transportPlaying: Bool {
@@ -1586,86 +1726,82 @@ struct NowPlayingView: View {
     private var bottomBar: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(spacing: 12) {
-                    HStack {
-                        Button { showAddToPlaylist = true } label: {
-                            Image(systemName: "text.badge.plus")
-                                .font(.title2)
-                                .foregroundStyle(Color.white.opacity(0.6))
-                                .frame(minWidth: 44, minHeight: 44)
+                // One row, glyphs capped at AX1, so this bar can live in the
+                // scroll content without eating the scrubber's viewport.
+                HStack(spacing: 0) {
+                    accessibilityBottomButton(
+                        systemImage: "text.badge.plus",
+                        label: "Add to playlist",
+                        identifier: "drome.nowplaying.add-playlist",
+                        disabled: player.current?.song == nil
+                    ) { showAddToPlaylist = true }
+
+                    accessibilityBottomButton(
+                        systemImage: "list.bullet",
+                        label: "Queue",
+                        identifier: "drome.nowplaying.queue"
+                    ) { showQueue = true }
+
+                    accessibilityBottomButton(
+                        systemImage: sleepTimer.isActive ? "moon.fill" : "moon.zzz",
+                        tint: sleepTimer.isActive ? DromeTheme.accent : Color.white.opacity(0.6),
+                        label: sleepTimer.isActive ? "Sleep timer active" : "Sleep timer",
+                        identifier: "drome.nowplaying.sleep"
+                    ) { showSleepTimer = true }
+
+                    accessibilityBottomButton(
+                        systemImage: session.connect?.isRemote == true
+                            ? "speaker.wave.2.fill"
+                            : "hifispeaker.2.fill",
+                        tint: session.connect?.isRemote == true ? DromeTheme.accent : Color.white.opacity(0.6),
+                        label: session.connect != nil ? "Connect and AirPlay" : "AirPlay",
+                        identifier: "drome.nowplaying.connect"
+                    ) { showConnect = true }
+
+                    accessibilityBottomButton(
+                        systemImage: "slider.vertical.3",
+                        tint: AudioFXPreferences.equalizerEnabled ? DromeTheme.accent : Color.white.opacity(0.6),
+                        label: "Equalizer",
+                        identifier: "drome.nowplaying.eq"
+                    ) { showEqualizer = true }
+
+                    accessibilityBottomButton(
+                        systemImage: "square.and.arrow.up",
+                        label: "Share",
+                        identifier: "drome.nowplaying.share",
+                        disabled: player.current?.song == nil
+                    ) {
+                        if let song = player.current?.song {
+                            SongShare.present(song: song)
                         }
-                        .disabled(player.current?.song == nil)
-                        .accessibilityLabel("Add to playlist")
-                        .accessibilityIdentifier("drome.nowplaying.add-playlist")
-
-                        Spacer(minLength: 4)
-
-                        Button { showQueue = true } label: {
-                            Image(systemName: "list.bullet")
-                                .font(.title2)
-                                .foregroundStyle(Color.white.opacity(0.6))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel("Queue")
-                        .accessibilityIdentifier("drome.nowplaying.queue")
-
-                        Spacer(minLength: 4)
-
-                        Button { showSleepTimer = true } label: {
-                            Image(systemName: sleepTimer.isActive ? "moon.fill" : "moon.zzz")
-                                .font(.title2)
-                                .foregroundStyle(sleepTimer.isActive ? DromeTheme.accent : Color.white.opacity(0.6))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel(sleepTimer.isActive ? "Sleep timer active" : "Sleep timer")
-                        .accessibilityIdentifier("drome.nowplaying.sleep")
-                    }
-                    HStack {
-                        Button { showConnect = true } label: {
-                            Image(systemName: session.connect?.isRemote == true
-                                  ? "speaker.wave.2.fill"
-                                  : "hifispeaker.2.fill")
-                                .font(.title2)
-                                .foregroundStyle(session.connect?.isRemote == true ? DromeTheme.accent : Color.white.opacity(0.6))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
-                        .accessibilityIdentifier("drome.nowplaying.connect")
-
-                        Spacer(minLength: 4)
-
-                        Button { showEqualizer = true } label: {
-                            Image(systemName: "slider.vertical.3")
-                                .font(.title2)
-                                .foregroundStyle(
-                                    AudioFXPreferences.equalizerEnabled ? DromeTheme.accent : Color.white.opacity(0.6)
-                                )
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .accessibilityLabel("Equalizer")
-                        .accessibilityIdentifier("drome.nowplaying.eq")
-
-                        Spacer(minLength: 4)
-
-                        Button {
-                            if let song = player.current?.song {
-                                SongShare.present(song: song)
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.title2)
-                                .foregroundStyle(Color.white.opacity(0.6))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .disabled(player.current?.song == nil)
-                        .accessibilityLabel("Share")
-                        .accessibilityIdentifier("drome.nowplaying.share")
                     }
                 }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             } else {
                 standardBottomBar
             }
         }
+    }
+
+    private func accessibilityBottomButton(
+        systemImage: String,
+        tint: Color = Color.white.opacity(0.6),
+        label: String,
+        identifier: String,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
     private var standardBottomBar: some View {
@@ -1968,6 +2104,21 @@ private struct ConditionalDismissGesture<G: Gesture>: ViewModifier {
         // Now Playing (and RemoteImage state), which flashes the album art away
         // the instant dismiss commits.
         content.simultaneousGesture(gesture, including: enabled ? .all : .none)
+    }
+}
+
+/// Play glyph for the accessibility transport. `@ScaledMetric` lives here so it
+/// reads the transport's capped Dynamic Type, not the screen's AX5 size.
+private struct AccessibilityPlayIcon: View {
+    var playing: Bool
+    @ScaledMetric(relativeTo: .title) private var glyph: CGFloat = 44
+
+    var body: some View {
+        Image(systemName: playing ? "pause.fill" : "play.fill")
+            .font(.system(size: glyph))
+            .foregroundStyle(.white)
+            .frame(minWidth: 56, minHeight: 56)
+            .contentShape(Rectangle())
     }
 }
 

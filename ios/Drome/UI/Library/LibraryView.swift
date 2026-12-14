@@ -30,6 +30,14 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// Height of the accessibility filter chips, measured from the row itself.
+private struct LibraryFilterBarHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 /// Aura-style ownership chips on the Playlists tab.
 enum PlaylistOwnershipFilter: String, CaseIterable, Identifiable {
     case mine
@@ -54,8 +62,9 @@ struct LibraryView: View {
     @Environment(\.tabPopToRootTrigger) private var tabPopToRootTrigger
     @Environment(\.tabScrollToTopTrigger) private var tabScrollToTopTrigger
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Explicit height so the AX horizontal ScrollView isn't a blank band.
-    @ScaledMetric(relativeTo: .caption) private var filterBarHeightScaled: CGFloat = 44
+    /// Fallback until the chip row reports its height. Only used at accessibility sizes.
+    @ScaledMetric(relativeTo: .caption) private var accessibilityFilterBarFallback: CGFloat = 48
+    @State private var accessibilityFilterBarHeight: CGFloat = 0
 
     @State private var filter: LibraryFilter = .playlists
     @State private var playlists: [Playlist] = []
@@ -302,10 +311,19 @@ struct LibraryView: View {
         }
     }
 
+    /// Chip-row height only. A flexible scroll view was covering the shelves below.
+    private var accessibilityFilterBarFrameHeight: CGFloat {
+        accessibilityFilterBarHeight > 1
+            ? accessibilityFilterBarHeight
+            : accessibilityFilterBarFallback
+    }
+
     private var filterBar: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                // Horizontal scroll + intrinsic labels → no mid-word wraps ("Al-bums").
+                // Explicit height makes this a layout sibling of the list.
+                // A flexible ScrollView (or one clipped after it grew) kept a
+                // tall accessibility frame over Downloaded and Top Rated.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(LibraryFilter.topBarCases) { item in
@@ -332,27 +350,39 @@ struct LibraryView: View {
                                         }
                                     }
                                 }
-                                // Size the chip to the word. A flexible width
-                                // inside the scroll view was squeezing "Albums" to "Al".
-                                .fixedSize(horizontal: true, vertical: false)
+                                .fixedSize(horizontal: true, vertical: true)
                                 .padding(.horizontal, 10)
                                 .padding(.top, 10)
                                 .padding(.bottom, 6)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .fixedSize(horizontal: true, vertical: true)
                             .accessibilityLabel(item.rawValue)
                             .accessibilityIdentifier(item.accessibilityIdentifier)
                             .accessibilityAddTraits(filter == item ? .isSelected : [])
                         }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: LibraryFilterBarHeightKey.self,
+                                value: proxy.size.height)
+                        }
+                    }
                 }
+                .contentMargins(.vertical, 0, for: .scrollContent)
                 .dromeIgnoreMiniPlayerScrollMargin()
-                // minHeight, not a fixed height — a short frame was clipping the line.
-                .frame(minHeight: max(filterBarHeightScaled, 52))
+                .frame(height: accessibilityFilterBarFrameHeight)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .onPreferenceChange(LibraryFilterBarHeightKey.self) { height in
+                    let next = height.rounded(.up)
+                    guard next > 1, abs(next - accessibilityFilterBarHeight) > 0.5 else { return }
+                    accessibilityFilterBarHeight = next
+                }
             } else {
                 // Match main at default / XXXL (equal-width, fixed 44pt).
                 HStack(spacing: 0) {

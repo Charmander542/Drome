@@ -190,6 +190,28 @@ extension View {
     func dromeIgnoreMiniPlayerScrollMargin() -> some View {
         contentMargins(.bottom, 0, for: .scrollContent)
     }
+
+    /// Solid bar at accessibility sizes so large text doesn't scroll under the
+    /// status bar and back button. The default size stays transparent.
+    func dromeDetailNavigationBackdrop() -> some View {
+        modifier(DetailNavigationBackdrop())
+    }
+}
+
+private struct DetailNavigationBackdrop: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            content
+                .toolbarBackground(DromeTheme.background, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+        } else {
+            content
+                .toolbarBackground(.hidden, for: .navigationBar)
+        }
+    }
 }
 
 private struct MiniPlayerClearanceModifier: ViewModifier {
@@ -467,48 +489,24 @@ private struct ReplaceQueuePrompt: View {
     }
 }
 
-/// Keeps a single word from hyphenating mid-glyph at accessibility sizes.
-/// One line at the caller’s font when it fits; otherwise two lines at a
-/// smaller text style, with word joiners so SwiftUI cannot insert a hyphen.
+/// Wraps a settings or shelf title at the caller’s font.
+/// Up to three lines, broken on word boundaries, so a long title stays
+/// the same size as the rows around it instead of truncating early.
 struct AccessibilityFittingLabel: View {
     var text: String
     var font: Font
     var color: Color = .white
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            singleLine(font)
-            singleLine(.callout.weight(.semibold))
-            singleLine(.subheadline.weight(.semibold))
-            singleLine(.footnote.weight(.semibold))
-            Text(Self.unbreakableWords(text))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(color)
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-                .allowsTightening(true)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func singleLine(_ font: Font) -> some View {
         Text(text)
             .font(font)
             .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    /// Word joiner (U+2060) inside each word. Spaces stay breakable.
-    private static func unbreakableWords(_ string: String) -> String {
-        string.split(separator: " ", omittingEmptySubsequences: false)
-            .map { word in
-                word.map(String.init).joined(separator: "\u{2060}")
-            }
-            .joined(separator: " ")
+            .lineLimit(3)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.leading)
+            .allowsTightening(true)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

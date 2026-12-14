@@ -140,9 +140,13 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Home network")
                                 .foregroundStyle(DromeTheme.accent)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(homeNetworkLabel)
                                 .foregroundStyle(DromeTheme.muted)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -374,56 +378,101 @@ struct SettingsView: View {
         Button {
             path.append(route)
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(DromeTheme.accent)
-                    .frame(minWidth: 28, alignment: .center)
-                    .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
-                VStack(alignment: .leading, spacing: 2) {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        // “Appearance” hyphenates as “Appear-ance” at AX5.
+            if dynamicTypeSize.isAccessibilitySize {
+                // Icon beside the title leaves a column narrower than "Streaming"
+                // or "Playback", so those words break mid-glyph. Stack the icon
+                // above the title so each word gets the row width.
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Image(systemName: systemImage)
+                            .font(.title3.weight(.semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .foregroundStyle(DromeTheme.accent)
+                            .frame(minWidth: 28, minHeight: 28, alignment: .leading)
                         AccessibilityFittingLabel(text: title, font: .body)
-                    } else {
+                        if let subtitle {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(DromeTheme.muted)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(.body.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        .foregroundStyle(Color.white.opacity(0.28))
+                }
+                .padding(.vertical, subtitle == nil ? 2 : 4)
+            } else {
+                HStack(spacing: 14) {
+                    Image(systemName: systemImage)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(DromeTheme.accent)
+                        .frame(minWidth: 28, alignment: .center)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             .font(.body)
                             .foregroundStyle(.white)
+                        if let subtitle {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(DromeTheme.muted)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(1)
+                        }
                     }
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(DromeTheme.muted)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 1)
-                            .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.28))
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.28))
+                .padding(.vertical, subtitle == nil ? 2 : 4)
             }
-            .padding(.vertical, subtitle == nil ? 2 : 4)
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier(accessibilityId ?? "drome.settings.link.\(title.lowercased())")
     }
 
+    @ViewBuilder
     private func settingsIconLabel(title: String, systemImage: String?) -> some View {
-        HStack(spacing: 14) {
-            if let systemImage {
-                Image(systemName: systemImage)
+        if dynamicTypeSize.isAccessibilitySize {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.title3.weight(.semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .foregroundStyle(DromeTheme.accent)
+                    }
+                    AccessibilityFittingLabel(text: title, font: .body)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(DromeTheme.accent)
-                    .frame(minWidth: 28, alignment: .center)
-                    .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(28))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    .foregroundStyle(Color.white.opacity(0.28))
             }
-            Text(title)
-                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                .foregroundStyle(.white)
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.28))
+        } else {
+            HStack(spacing: 14) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(DromeTheme.accent)
+                        .frame(minWidth: 28, alignment: .center)
+                        .frame(width: 28)
+                }
+                Text(title)
+                    .foregroundStyle(.white)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.28))
+            }
         }
     }
 

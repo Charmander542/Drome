@@ -92,28 +92,28 @@ struct QueueView: View {
                 player.jump(to: item)
             }
 
-            ZStack {
-                Image(systemName: "line.3.horizontal")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(DromeTheme.muted)
-                QueueDragHandle(
-                    onBegan: {
-                        drag = HandleDrag(id: item.id, origin: index, inUserQueue: inUserQueue)
-                    },
-                    onChanged: { translationY in
-                        guard let drag, drag.id == item.id else { return }
-                        let count = drag.inUserQueue ? player.userQueue.count : player.contextQueue.count
-                        guard count > 0 else { return }
-                        let target = min(max(0, drag.origin + Int((translationY / 64).rounded())), count - 1)
-                        player.moveQueueItem(id: drag.id, toIndex: target, inUserQueue: drag.inUserQueue)
-                    },
-                    onEnded: {
-                        drag = nil
-                    }
-                )
-            }
-            .frame(width: 44, height: 48)
-            .contentShape(Rectangle())
+            Image(systemName: "line.3.horizontal")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(DromeTheme.muted)
+                .frame(minWidth: 44, minHeight: 48)
+                .overlay {
+                    QueueDragHandle(
+                        onBegan: {
+                            drag = HandleDrag(id: item.id, origin: index, inUserQueue: inUserQueue)
+                        },
+                        onChanged: { translationY in
+                            guard let drag, drag.id == item.id else { return }
+                            let count = drag.inUserQueue ? player.userQueue.count : player.contextQueue.count
+                            guard count > 0 else { return }
+                            let target = min(max(0, drag.origin + Int((translationY / 64).rounded())), count - 1)
+                            player.moveQueueItem(id: drag.id, toIndex: target, inUserQueue: drag.inUserQueue)
+                        },
+                        onEnded: {
+                            drag = nil
+                        }
+                    )
+                }
+                .contentShape(Rectangle())
             .accessibilityLabel("Reorder")
         }
         .opacity(drag?.id == item.id ? 0.72 : 1)

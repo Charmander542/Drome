@@ -65,7 +65,7 @@ struct MeditationPackView: View {
         .modifier(TopEdgeHiddenUntil(visible: showNavTitle))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {

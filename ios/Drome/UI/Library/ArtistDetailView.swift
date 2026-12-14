@@ -60,7 +60,7 @@ struct ArtistDetailView: View {
         // button when pushing discography / related artists.
         .navigationTitle(artist?.name ?? placeholderName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         // Undo Search's opaque nav chrome so the hero bleeds under the status bar
         // (otherwise a black strip sits above the art).
         .background(ArtistHeroNavChrome())
@@ -719,14 +719,30 @@ private struct ArtistHeroNavChrome: UIViewRepresentable {
         let nav = host.navigationController
         let item = host.navigationItem
 
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithTransparentBackground()
-        appearance.backgroundColor = .clear
-        appearance.shadowColor = .clear
-        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
-        item.standardAppearance = appearance
-        item.scrollEdgeAppearance = appearance
-        item.compactAppearance = appearance
+        let title: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor.white]
+        let edge = UINavigationBarAppearance()
+        edge.configureWithTransparentBackground()
+        edge.backgroundColor = .clear
+        edge.shadowColor = .clear
+        edge.titleTextAttributes = title
+
+        let ax = host.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if ax {
+            // Large text scrolls under the back button unless the bar is solid.
+            let bar = UINavigationBarAppearance()
+            bar.configureWithOpaqueBackground()
+            bar.backgroundColor = UIColor(DromeTheme.background)
+            bar.shadowColor = .clear
+            bar.titleTextAttributes = title
+            item.standardAppearance = bar
+            item.scrollEdgeAppearance = bar
+            item.compactAppearance = bar
+        } else {
+            // Hero bleeds under the status bar at the default size.
+            item.standardAppearance = edge
+            item.scrollEdgeAppearance = edge
+            item.compactAppearance = edge
+        }
         nav?.navigationBar.isTranslucent = true
         return true
     }

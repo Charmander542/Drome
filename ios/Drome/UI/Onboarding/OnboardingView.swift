@@ -99,11 +99,13 @@ struct OnboardingView: View {
         Button("Skip") { finish() }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.white.opacity(0.88))
-            .lineLimit(1)
+            .lineLimit(accessibilityLayout ? 2 : 1)
             .minimumScaleFactor(0.7)
+            .multilineTextAlignment(.trailing)
             .padding(.horizontal, 4)
             .frame(minHeight: 44)
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: accessibilityLayout ? .infinity : nil, alignment: .trailing)
+            .fixedSize(horizontal: !accessibilityLayout, vertical: false)
             .contentShape(Rectangle())
             // Survives parent screen ID — tests look up this button directly.
             .accessibilityIdentifier("drome.onboarding.skip")
@@ -140,10 +142,6 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            auroraBackground
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
             VStack(spacing: 0) {
                 // Default size keeps Skip in the header. Accessibility sizes
                 // put it in the bottom bar with the dots and Continue.
@@ -156,6 +154,7 @@ struct OnboardingView: View {
                     .transition(pageTransition)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .gesture(tourDragGesture)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("drome.onboarding.screen")
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -166,12 +165,22 @@ struct OnboardingView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Ellipses are 300–460pt. As a ZStack sibling they widen the page past
+        // 375pt, so Skip clips and Continue starts off the leading edge.
         .background {
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: OnboardingWindowHeightKey.self,
-                    value: geo.size.height)
+            ZStack {
+                auroraBackground
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: OnboardingWindowHeightKey.self,
+                        value: geo.size.height)
+                }
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .onPreferenceChange(OnboardingWindowHeightKey.self) { height in
             if abs(height - windowHeight) > 1 { windowHeight = height }
@@ -275,12 +284,22 @@ struct OnboardingView: View {
     ///
     /// AX5 on a short phone (~667pt): mock capped at 150, and the bar is well
     /// over 160. The scroll view gets only the height that is left.
+    /// The column is locked to the window width so Continue and the body
+    /// copy cannot grow past the screen.
     private var accessibilityPageChrome: some View {
         let mockCap: CGFloat = dynamicTypeSize >= .accessibility5
             ? 150
             : OnboardingTourChrome.mockMaxHeightAX
 
-        return VStack(spacing: 0) {
+        return GeometryReader { geo in
+            let width = max(0, geo.size.width)
+            accessibilityPageColumn(mockCap: mockCap)
+                .frame(width: width, height: max(0, geo.size.height), alignment: .top)
+        }
+    }
+
+    private func accessibilityPageColumn(mockCap: CGFloat) -> some View {
+        VStack(spacing: 0) {
             if page == 0 {
                 Text("DROME")
                     .font(DromeTheme.brandFont)
@@ -551,13 +570,11 @@ struct OnboardingView: View {
     private var controlsBar: some View {
         VStack(spacing: 0) {
             bottomChrome
-            HStack {
-                Spacer(minLength: 16)
-                skipButton
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 4)
+            skipButton
+                .padding(.horizontal, 20)
+                .padding(.bottom, 4)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private var bottomChrome: some View {
@@ -570,10 +587,12 @@ struct OnboardingView: View {
             } label: {
                 Text(continueLabel)
                     .font(.headline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .lineLimit(accessibilityLayout ? 2 : 1)
+                    .minimumScaleFactor(accessibilityLayout ? 0.7 : 0.85)
+                    .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, OnboardingTourChrome.continueVerticalPadding)
+                    .padding(.horizontal, accessibilityLayout ? 12 : 0)
                     .background(
                         liveAccent,
                         in: RoundedRectangle(
@@ -588,7 +607,7 @@ struct OnboardingView: View {
                         reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.78),
                         value: accentStore.customRGB)
             }
-            .padding(.horizontal, 24)
+            .modifier(OnboardingContinueWidth(constrain: accessibilityLayout))
             .accessibilityIdentifier("onboarding-continue")
         }
         .padding(.top, 18)
@@ -795,6 +814,25 @@ struct OnboardingView: View {
     private func finish() {
         OnboardingPreference.markCompleted(userKey: userKey)
         onFinished()
+    }
+}
+
+/// At accessibility sizes, keep Continue inside the screen with plain styling
+/// so the system button doesn't add width. Default size keeps the original padding.
+private struct OnboardingContinueWidth: ViewModifier {
+    var constrain: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if constrain {
+            content
+                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity)
+        } else {
+            content
+                .padding(.horizontal, 24)
+        }
     }
 }
 

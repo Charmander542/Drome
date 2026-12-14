@@ -5,6 +5,9 @@ struct SongRow: View {
     var index: Int?
     var showAlbum: Bool = false
     var trailing: AnyView? = nil
+    /// Kind label ("SONG") shown under the subtitle at accessibility sizes so
+    /// the title keeps the full row width.
+    var footnote: String? = nil
     /// When true (default), attaches List swipe actions for queue.
     var enablesSwipeActions: Bool = true
     /// Cheaper row for huge catalogs (plain artist text, still shows cover).
@@ -49,6 +52,8 @@ struct SongRow: View {
             index: index,
             showAlbum: showAlbum,
             trailing: trailing,
+            footnote: footnote,
+            stacksDuration: dynamicTypeSize.isAccessibilitySize,
             isCurrent: player.current?.song.id == song.id,
             rating: ratings.rating(for: song),
             inRotation: rotation.contains(song.id),
@@ -80,7 +85,7 @@ struct SongRow: View {
                 Image(systemName: "ellipsis")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(DromeTheme.muted)
-                    .frame(width: 32, height: 44)
+                    .frame(minWidth: 32, minHeight: 44)
                     .contentShape(Rectangle())
             }
             // Borderless so the List doesn't route the whole row's tap here.
@@ -188,6 +193,8 @@ private struct EquatableSongRowContent: View, Equatable {
     let index: Int?
     let showAlbum: Bool
     let trailing: AnyView?
+    var footnote: String? = nil
+    var stacksDuration: Bool = false
     let isCurrent: Bool
     let rating: Int
     let inRotation: Bool
@@ -207,6 +214,8 @@ private struct EquatableSongRowContent: View, Equatable {
             && lhs.song.displayArtist == rhs.song.displayArtist
             && lhs.index == rhs.index
             && lhs.showAlbum == rhs.showAlbum
+            && lhs.footnote == rhs.footnote
+            && lhs.stacksDuration == rhs.stacksDuration
             && lhs.isCurrent == rhs.isCurrent
             && lhs.rating == rhs.rating
             && lhs.inRotation == rhs.inRotation
@@ -238,6 +247,7 @@ private struct EquatableSongRowContent: View, Equatable {
                         .foregroundStyle(isCurrent ? accent : .white)
                         .lineLimit(titleLineLimit)
                         .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
                         .layoutPriority(1)
                     RatingBadge(rating: rating)
                     if inRotation {
@@ -257,15 +267,30 @@ private struct EquatableSongRowContent: View, Equatable {
                     .foregroundStyle(DromeTheme.muted)
                     .lineLimit(titleLineLimit)
                     .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                if stacksDuration, trailing == nil {
+                    Text(song.durationText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                }
+                if let footnote, !footnote.isEmpty {
+                    Text(footnote)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             if let trailing {
                 trailing
-            } else {
+            } else if !stacksDuration {
                 Text(song.durationText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(1)
             }
         }
     }
