@@ -51,10 +51,22 @@ final class AudiobookLibrary: ObservableObject {
         Task { await refresh() }
     }
 
+    /// See MeditationLibrary.refreshAgain.
+    private var refreshAgain = false
+
     func refresh() async {
-        guard !isRefreshing else { return }
+        guard !isRefreshing else {
+            refreshAgain = true
+            return
+        }
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            isRefreshing = false
+            if refreshAgain {
+                refreshAgain = false
+                Task { await refresh() }
+            }
+        }
         do {
             let found = try await discoverBooks()
             books = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -70,7 +82,15 @@ final class AudiobookLibrary: ObservableObject {
     }
 
     private func discoverBooks() async throws -> [Audiobook] {
-        let folders = (try? await client.musicFolders()) ?? []
+        // Unreachable server: throw so the saved shelf stays (see MeditationLibrary).
+        let folders: [MusicFolder]
+        do {
+            folders = try await client.musicFolders()
+        } catch where SubsonicClient.isUnreachable(error) {
+            throw error
+        } catch {
+            folders = []
+        }
         if let bookFolder = folders.first(where: { $0.looksLikeAudiobooks && !$0.looksLikeMeditation }) {
             source = .library(name: bookFolder.name)
             applyMusicScope(folders: folders, bookFolder: bookFolder)
@@ -86,7 +106,14 @@ final class AudiobookLibrary: ObservableObject {
         }
 
         applyMusicScope(folders: folders, bookFolder: nil)
-        let genres = (try? await client.genres()) ?? []
+        let genres: [Genre]
+        do {
+            genres = try await client.genres()
+        } catch where SubsonicClient.isUnreachable(error) {
+            throw error
+        } catch {
+            genres = []
+        }
         let bookGenres = genres.map(\.value).filter { name in
             let lower = name.lowercased()
             return lower.contains("audiobook") || lower.contains("audio book")

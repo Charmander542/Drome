@@ -528,6 +528,7 @@ final class AppSession: ObservableObject, Identifiable {
     private var cachedConnectClientKey: String?
     private var playbackSideEffectCancellables = Set<AnyCancellable>()
     private var listenCatalogCancellable: AnyCancellable?
+    private var listenAddressCancellable: AnyCancellable?
     private var reachabilityProbeTask: Task<Void, Never>?
     private var artistOwnershipCache: [String: ArtistOwnership]?
     private var artistOwnershipServerKey: String?
@@ -769,6 +770,18 @@ final class AppSession: ObservableObject, Identifiable {
             mirrorSession.meditations.refreshIfNeeded()
             mirrorSession.audiobooks.refreshIfNeeded()
         }
+        // Launch lookups may have gone to the home address before the app
+        // switched to the away one: look again at the address that answers.
+        listenAddressCancellable = NotificationCenter.default
+            .publisher(for: .dromeServerBaseURLChanged)
+            .receive(on: RunLoop.main)
+            .sink { [weak mirrorSession] _ in
+                guard let mirrorSession else { return }
+                Task { @MainActor in
+                    await mirrorSession.meditations.refresh()
+                    await mirrorSession.audiobooks.refresh()
+                }
+            }
         // New meditation packs / books found: drop them from the library copy.
         listenCatalogCancellable = NotificationCenter.default
             .publisher(for: .dromeListenCatalogChanged)

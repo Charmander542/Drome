@@ -56,10 +56,23 @@ final class MeditationLibrary: ObservableObject {
         Task { await refresh() }
     }
 
+    /// Asked for while a refresh was running (e.g. the server address just
+    /// switched): run once more when it finishes.
+    private var refreshAgain = false
+
     func refresh() async {
-        guard !isRefreshing else { return }
+        guard !isRefreshing else {
+            refreshAgain = true
+            return
+        }
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            isRefreshing = false
+            if refreshAgain {
+                refreshAgain = false
+                Task { await refresh() }
+            }
+        }
         do {
             let found = try await discoverPacks()
             packs = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -77,7 +90,16 @@ final class MeditationLibrary: ObservableObject {
     }
 
     private func discoverPacks() async throws -> [MeditationPack] {
-        let folders = (try? await client.musicFolders()) ?? []
+        // Unreachable server: throw so the saved packs stay (an empty lookup
+        // would read as "no meditations" and wipe them).
+        let folders: [MusicFolder]
+        do {
+            folders = try await client.musicFolders()
+        } catch where SubsonicClient.isUnreachable(error) {
+            throw error
+        } catch {
+            folders = []
+        }
         applyMusicScope(folders: folders)
         if let folder = folders.first(where: \.looksLikeMeditation) {
             source = .library(name: folder.name)
@@ -92,7 +114,14 @@ final class MeditationLibrary: ObservableObject {
             return all.map(MeditationPack.init(album:))
         }
 
-        let genres = (try? await client.genres()) ?? []
+        let genres: [Genre]
+        do {
+            genres = try await client.genres()
+        } catch where SubsonicClient.isUnreachable(error) {
+            throw error
+        } catch {
+            genres = []
+        }
         let matching = genres.map(\.value).filter { name in
             let lower = name.lowercased()
             return Self.genreWords.contains { lower.contains($0) }

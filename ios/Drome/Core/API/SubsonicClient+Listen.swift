@@ -5,6 +5,16 @@ import Foundation
 extension SubsonicClient {
     // MARK: Libraries
 
+    /// True when the server didn't answer (offline, wrong address, timeout,
+    /// HTTP error) — as opposed to answering with something we can't use.
+    /// Listen discovery must not read that as "no meditation / book library".
+    static func isUnreachable(_ error: Error) -> Bool {
+        if error is URLError || error is CancellationError { return true }
+        if case SubsonicError.http = error { return true }
+        if case SubsonicError.notLoggedIn = error { return true }
+        return (error as NSError).domain == NSURLErrorDomain
+    }
+
     func musicFolders() async throws -> [MusicFolder] {
         try await request(MusicFoldersPayload.self, endpoint: "getMusicFolders")
             .musicFolders.musicFolder?.values ?? []
