@@ -691,21 +691,21 @@ struct LibraryAlbumActionRow: View {
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
+            // Each label gets the full row. Side by side, AX5 headline truncates
+            // to "Pl…" / "S…" because Label ignores minimumScaleFactor.
             VStack(spacing: 10) {
-                HStack(spacing: 12) {
-                    labeledAction(
-                        title: "Play",
-                        systemImage: "play.fill",
-                        fill: DromeTheme.accent,
-                        showsProgress: !songsReady,
-                        action: onPlay)
-                    labeledAction(
-                        title: "Shuffle",
-                        systemImage: "shuffle",
-                        fill: DromeTheme.elevated2,
-                        showsProgress: false,
-                        action: onShuffle)
-                }
+                labeledAction(
+                    title: "Play",
+                    systemImage: "play.fill",
+                    fill: DromeTheme.accent,
+                    showsProgress: !songsReady,
+                    action: onPlay)
+                labeledAction(
+                    title: "Shuffle",
+                    systemImage: "shuffle",
+                    fill: DromeTheme.elevated2,
+                    showsProgress: false,
+                    action: onShuffle)
                 HStack(spacing: 12) {
                     chip(
                         systemImage: "antenna.radiowaves.left.and.right",
@@ -765,19 +765,23 @@ struct LibraryAlbumActionRow: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Group {
+            HStack(spacing: 8) {
                 if showsProgress {
                     ProgressView()
                 } else {
-                    Label(title, systemImage: systemImage)
+                    Image(systemName: systemImage)
+                        .font(.headline.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    Text(title)
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .layoutPriority(1)
                 }
             }
-            .font(.headline)
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .padding(.horizontal, 8)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
             .background(fill, in: RoundedRectangle(
                 cornerRadius: DromeTheme.Radius.md, style: .continuous))
             .foregroundStyle(.white)

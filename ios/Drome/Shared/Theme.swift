@@ -502,7 +502,9 @@ struct AccessibilityFittingLabel: View {
             .font(font)
             .foregroundStyle(color)
             .lineLimit(3)
+            .truncationMode(.tail)
             .multilineTextAlignment(.leading)
+            .allowsTightening(true)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

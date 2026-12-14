@@ -8,6 +8,8 @@ struct AlbumDetailView: View {
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var ratings: RatingsStore
     @EnvironmentObject private var downloads: DownloadManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.miniPlayerClearance) private var miniPlayerClearance
 
     @State private var album: AlbumWithSongs?
     @State private var error: String?
@@ -217,6 +219,9 @@ struct AlbumDetailView: View {
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .modifier(AlbumMiniPlayerScrollMargin(
+            active: dynamicTypeSize.isAccessibilitySize,
+            height: miniPlayerClearance))
         .background(
             ArtworkCanvas(
                 coverURL: session.artworkURL(id: album.coverArt ?? album.id, size: 800),
@@ -290,7 +295,7 @@ struct AlbumDetailView: View {
     private func header(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
         VStack(spacing: DromeTheme.Space.lg) {
             RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 800))
-                .frame(width: 240, height: 240)
+                .frame(width: headerArtSide, height: headerArtSide)
                 .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 12, y: 6)
 
@@ -298,6 +303,8 @@ struct AlbumDetailView: View {
                 Text(album.name)
                     .font(.title.bold())
                     .multilineTextAlignment(.center)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : nil)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.8 : 1)
                     .frame(maxWidth: .infinity)
 
                 if let artist = album.artist, !artist.isEmpty {
@@ -354,6 +361,14 @@ struct AlbumDetailView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, DromeTheme.Space.section)
         .accessibilityIdentifier("drome.album.screen")
+    }
+
+    /// 240pt sleeve at the default size. Smaller at accessibility sizes so
+    /// Play and Shuffle land above the mini player on first paint.
+    private var headerArtSide: CGFloat {
+        if dynamicTypeSize >= .accessibility5 { return 112 }
+        if dynamicTypeSize.isAccessibilitySize { return 160 }
+        return 240
     }
 
     @ViewBuilder
@@ -780,5 +795,21 @@ enum AlbumCompleteCache {
 
     private static func entries() -> [String: Any] {
         UserDefaults.standard.dictionary(forKey: key) ?? [:]
+    }
+}
+
+/// Bottom scroll margin at accessibility sizes so album actions can scroll
+/// clear of the floating mini player. Omitted at the default size.
+private struct AlbumMiniPlayerScrollMargin: ViewModifier {
+    var active: Bool
+    var height: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content.contentMargins(.bottom, max(0, height), for: .scrollContent)
+        } else {
+            content
+        }
     }
 }

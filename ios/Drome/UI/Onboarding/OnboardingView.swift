@@ -142,10 +142,6 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            auroraBackground
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
             VStack(spacing: 0) {
                 // Default size keeps Skip in the header. Accessibility sizes
                 // put it in the bottom bar with the dots and Continue.
@@ -169,12 +165,22 @@ struct OnboardingView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Ellipses are 300–460pt. As a ZStack sibling they widen the page past
+        // 375pt, so Skip clips and Continue starts off the leading edge.
         .background {
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: OnboardingWindowHeightKey.self,
-                    value: geo.size.height)
+            ZStack {
+                auroraBackground
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: OnboardingWindowHeightKey.self,
+                        value: geo.size.height)
+                }
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .onPreferenceChange(OnboardingWindowHeightKey.self) { height in
             if abs(height - windowHeight) > 1 { windowHeight = height }

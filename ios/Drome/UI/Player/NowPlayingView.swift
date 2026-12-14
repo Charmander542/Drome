@@ -1439,8 +1439,8 @@ struct NowPlayingView: View {
         }
     }
 
-    /// One-line quality chip. An empty badge still reserves the row so the
-    /// scrubber doesn't jump when the next song has no quality label.
+    /// Quality chip. An empty badge still reserves the row so later controls
+    /// don't jump. The default row is one line; accessibility badges reserve two.
     @ViewBuilder
     private func qualityBadgeLine(_ badge: String?, wraps: Bool) -> some View {
         let trimmed = badge?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1453,10 +1453,12 @@ struct NowPlayingView: View {
             Text(text)
                 .font(wraps ? .caption.weight(.semibold) : .caption2.weight(.semibold))
                 .foregroundStyle(DromeTheme.accent.opacity(0.95))
-                .lineLimit(wraps ? 3 : 1)
+                // Accessibility badges wrap to two lines. Reserve both so a
+                // track with no badge doesn't pull Download, rating, and the
+                // bottom bar up. The default row stays one line.
+                .lineLimit(wraps ? 2 : 1, reservesSpace: wraps)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: wraps)
         }
         .opacity(visible ? 1 : 0)
         .accessibilityHidden(!visible)
