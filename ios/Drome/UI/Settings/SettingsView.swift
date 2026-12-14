@@ -438,6 +438,7 @@ struct SettingsView: View {
         .accessibilityIdentifier(accessibilityId ?? "drome.settings.link.\(title.lowercased())")
     }
 
+    @ViewBuilder
     private func settingsIconLabel(title: String, systemImage: String?) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
             HStack(alignment: .center, spacing: 12) {
