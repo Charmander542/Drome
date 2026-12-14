@@ -46,7 +46,7 @@ struct DailyMixDetailView: View {
         }
         .navigationTitle(display?.title ?? title ?? "Daily Mix")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task { await loadIfNeeded() }
         .task(id: display?.id) {

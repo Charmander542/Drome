@@ -50,7 +50,7 @@ struct AlbumDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationDestination(item: $artistDestination) { dest in
             ArtistDetailView(artistID: dest.id, placeholderName: dest.name)

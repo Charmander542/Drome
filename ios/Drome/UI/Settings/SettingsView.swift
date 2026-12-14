@@ -393,10 +393,12 @@ struct SettingsView: View {
                         Text(subtitle)
                             .font(.caption)
                             .foregroundStyle(DromeTheme.muted)
+                            .multilineTextAlignment(.leading)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 1)
                             .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))

@@ -87,6 +87,11 @@ struct AlbumMediaRow: View {
 
     @Environment(\.session) private var session
     @Environment(\.songNavigator) private var songNavigator
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var stacksTrailing: Bool {
+        dynamicTypeSize.isAccessibilitySize && trailing != nil
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -98,22 +103,32 @@ struct AlbumMediaRow: View {
                 Text(album.name)
                     .font(DromeTheme.rowTitle)
                     .foregroundStyle(.white)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text(subtitle ?? album.artist ?? "Unknown Artist")
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                if stacksTrailing, let trailing {
+                    trailing
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 0)
-
-            if let trailing {
-                trailing
-            } else if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DromeTheme.muted.opacity(0.6))
+            if !stacksTrailing {
+                Spacer(minLength: 0)
+                if let trailing {
+                    trailing
+                } else if showsChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted.opacity(0.6))
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

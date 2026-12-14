@@ -91,19 +91,26 @@ private struct PodcastMiniPlayerChrome: View {
                             Text(title.isEmpty ? "Episode" : title)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .lineLimit(hideSecondary ? 2 : 1)
-                                .fixedSize(horizontal: false, vertical: hideSecondary)
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Text(showName)
                                 .font(.caption)
                                 .foregroundStyle(Color.white.opacity(0.65))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(1)
                         .id(episode.id)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel("Open now playing")
                 .accessibilityIdentifier("drome.podcast.mini.open")
 

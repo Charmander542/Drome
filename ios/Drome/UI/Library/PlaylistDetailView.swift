@@ -157,7 +157,7 @@ struct PlaylistDetailView: View {
                          ? "Your Library"
                          : "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             // Kick the hero cover before the playlist body returns — list thumbs

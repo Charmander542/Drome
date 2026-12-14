@@ -15,8 +15,8 @@ struct VibeTuner: View {
     /// Non-nil while an AX pan is in progress; holds offset at touch-down.
     @State private var axDragStartOffset: CGFloat?
 
-    /// 9pt at the default size. Grows with Dynamic Type, including the standard dial.
-    @ScaledMetric(relativeTo: .caption2) private var chipCaptionSizeScaled: CGFloat = 9
+    /// Tracks caption2 (11pt at the default size) so dial columns grow with the labels.
+    @ScaledMetric(relativeTo: .caption2) private var chipCaptionSizeScaled: CGFloat = 11
     @ScaledMetric(relativeTo: .caption2) private var stationIconSizeScaled: CGFloat = 9
     @ScaledMetric(relativeTo: .body) private var stationIconSelectedSizeScaled: CGFloat = 14
     @ScaledMetric(relativeTo: .body) private var stationDotSizeScaled: CGFloat = 22
@@ -210,7 +210,7 @@ struct VibeTuner: View {
             HStack(spacing: 0) {
                 ForEach(vibes) { vibe in
                     Text(vibe.shortLabel)
-                        .font(.system(size: chipCaptionSize, weight: vibe == selected ? .bold : .medium))
+                        .font(.caption2.weight(vibe == selected ? .bold : .medium))
                         .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -226,7 +226,7 @@ struct VibeTuner: View {
         let slot = axMinSlotWidth
         let contentWidth = slot * CGFloat(vibes.count)
         let selectedIndex = vibes.firstIndex(of: selected) ?? 0
-        let rowHeight = dialHeight + 8 + chipCaptionSize
+        let rowHeight = dialHeight + 8 + chipCaptionSize + 4
 
         return GeometryReader { geo in
             let visible = geo.size.width.isFinite ? max(0, geo.size.width) : 0
@@ -257,7 +257,7 @@ struct VibeTuner: View {
                     HStack(spacing: 0) {
                         ForEach(vibes) { vibe in
                             Text(vibe.shortLabel)
-                                .font(.system(size: chipCaptionSize, weight: vibe == selected ? .bold : .medium))
+                                .font(.caption2.weight(vibe == selected ? .bold : .medium))
                                 .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)

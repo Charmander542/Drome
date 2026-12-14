@@ -28,16 +28,10 @@ struct MiniPlayerBar: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
-                    if player.isSlowConnection {
-                        Text("Slow connection")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(DromeTheme.muted)
-                            .padding(.horizontal, 6)
-                            .accessibilityIdentifier("drome.music.mini.slowConnection")
-                    }
                     chromeStrip
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .layoutPriority(1)
+                        .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
                         .gesture(swipeGesture)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("drome.music.mini.open")
@@ -86,6 +80,19 @@ struct MiniPlayerBar: View {
                         outputButton(remote: remote)
                     }
                     .padding(.bottom, 4)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                // Overlay so the label doesn't push the title sideways when it appears.
+                if player.isSlowConnection {
+                    Text("Slow connection")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 1)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("drome.music.mini.slowConnection")
                 }
             }
             .padding(.leading, 8)

@@ -54,8 +54,6 @@ struct LibraryView: View {
     @Environment(\.tabPopToRootTrigger) private var tabPopToRootTrigger
     @Environment(\.tabScrollToTopTrigger) private var tabScrollToTopTrigger
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Explicit height so the AX horizontal ScrollView isn't a blank band.
-    @ScaledMetric(relativeTo: .caption) private var filterBarHeightScaled: CGFloat = 44
 
     @State private var filter: LibraryFilter = .playlists
     @State private var playlists: [Playlist] = []
@@ -306,6 +304,8 @@ struct LibraryView: View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 // Horizontal scroll + intrinsic labels → no mid-word wraps ("Al-bums").
+                // fixedSize on the vertical axis keeps the row at the chip height so
+                // it can't cover the album list and eat those taps.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(LibraryFilter.topBarCases) { item in
@@ -332,27 +332,26 @@ struct LibraryView: View {
                                         }
                                     }
                                 }
-                                // Size the chip to the word. A flexible width
-                                // inside the scroll view was squeezing "Albums" to "Al".
-                                .fixedSize(horizontal: true, vertical: false)
+                                .fixedSize(horizontal: true, vertical: true)
                                 .padding(.horizontal, 10)
                                 .padding(.top, 10)
                                 .padding(.bottom, 6)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .fixedSize(horizontal: true, vertical: true)
                             .accessibilityLabel(item.rawValue)
                             .accessibilityIdentifier(item.accessibilityIdentifier)
                             .accessibilityAddTraits(filter == item ? .isSelected : [])
                         }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                 }
+                .scrollClipDisabled(false)
                 .dromeIgnoreMiniPlayerScrollMargin()
-                // minHeight, not a fixed height — a short frame was clipping the line.
-                .frame(minHeight: max(filterBarHeightScaled, 52))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
             } else {
                 // Match main at default / XXXL (equal-width, fixed 44pt).
                 HStack(spacing: 0) {

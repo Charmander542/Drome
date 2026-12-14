@@ -131,7 +131,7 @@ struct DownloadsView: View {
         .background(DromeTheme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             if canEdit {
