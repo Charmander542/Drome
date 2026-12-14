@@ -489,33 +489,22 @@ private struct ReplaceQueuePrompt: View {
     }
 }
 
-/// Keeps a single word from hyphenating mid-glyph at accessibility sizes.
-/// Wraps at the caller’s font. Shrinks with `minimumScaleFactor` only when
-/// two lines still don’t fit, so a list of labels stays one text style.
+/// Wraps a settings or shelf title at the caller’s font.
+/// Up to three lines, broken on word boundaries, so a long title stays
+/// the same size as the rows around it instead of truncating early.
 struct AccessibilityFittingLabel: View {
     var text: String
     var font: Font
     var color: Color = .white
 
     var body: some View {
-        Text(Self.unbreakableWords(text))
+        Text(text)
             .font(font)
             .foregroundStyle(color)
-            .lineLimit(2)
-            .minimumScaleFactor(0.75)
-            .allowsTightening(true)
+            .lineLimit(3)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// Word joiner (U+2060) inside each word. Spaces stay breakable.
-    private static func unbreakableWords(_ string: String) -> String {
-        string.split(separator: " ", omittingEmptySubsequences: false)
-            .map { word in
-                word.map(String.init).joined(separator: "\u{2060}")
-            }
-            .joined(separator: " ")
     }
 }
 

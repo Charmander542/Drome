@@ -17,8 +17,6 @@ struct VibeTuner: View {
 
     /// Tracks caption2 (11pt at the default size) so dial columns grow with the labels.
     @ScaledMetric(relativeTo: .caption2) private var chipCaptionSizeScaled: CGFloat = 11
-    @ScaledMetric(relativeTo: .caption2) private var stationIconSizeScaled: CGFloat = 9
-    @ScaledMetric(relativeTo: .body) private var stationIconSelectedSizeScaled: CGFloat = 14
     @ScaledMetric(relativeTo: .body) private var stationDotSizeScaled: CGFloat = 22
     @ScaledMetric(relativeTo: .title3) private var stationDotSelectedSizeScaled: CGFloat = 36
 
@@ -93,7 +91,9 @@ struct VibeTuner: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("VIBE TUNER")
                     .font(.caption2.weight(.bold))
-                    .tracking(1.6)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .foregroundStyle(Color.white.opacity(0.45))
                 Text(selected.title)
                     .font(.title2.weight(.bold))
@@ -211,9 +211,10 @@ struct VibeTuner: View {
                 ForEach(vibes) { vibe in
                     Text(vibe.shortLabel)
                         .font(.caption2.weight(vibe == selected ? .bold : .medium))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.5)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -258,9 +259,10 @@ struct VibeTuner: View {
                         ForEach(vibes) { vibe in
                             Text(vibe.shortLabel)
                                 .font(.caption2.weight(vibe == selected ? .bold : .medium))
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                                .minimumScaleFactor(0.5)
                                 .frame(width: slot)
                                 .allowsHitTesting(false)
                         }
@@ -344,15 +346,12 @@ struct VibeTuner: View {
 
     private func station(_ vibe: MoodVibe) -> some View {
         let on = vibe == selected
-        let dot: CGFloat
-        let icon: CGFloat
-        if ax {
-            dot = on ? min(stationDotSelectedSizeScaled, 48) : min(stationDotSizeScaled, 32)
-            icon = on ? min(stationIconSelectedSizeScaled, 20) : min(stationIconSizeScaled, 14)
-        } else {
-            dot = on ? 36 : 22
-            icon = on ? 14 : 9
-        }
+        let dot: CGFloat = {
+            if ax {
+                return on ? min(stationDotSelectedSizeScaled, 48) : min(stationDotSizeScaled, 32)
+            }
+            return on ? 36 : 22
+        }()
         return ZStack {
             Circle()
                 .fill(vibe.wash)
@@ -361,7 +360,8 @@ struct VibeTuner: View {
                 }
                 .frame(width: dot, height: dot)
             Image(systemName: vibe.symbol)
-                .font(.system(size: icon, weight: .semibold))
+                .font((on ? Font.footnote : Font.caption2).weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .foregroundStyle(vibe.ink)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

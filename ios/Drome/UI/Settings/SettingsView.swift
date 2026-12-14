@@ -140,9 +140,13 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Home network")
                                 .foregroundStyle(DromeTheme.accent)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(homeNetworkLabel)
                                 .foregroundStyle(DromeTheme.muted)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

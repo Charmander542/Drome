@@ -603,6 +603,7 @@ struct LibraryPlayShuffleRow: View {
                 playButton
                 if showsShuffle { shuffleButton }
             }
+            .frame(maxWidth: .infinity)
         } else {
             HStack(spacing: DromeTheme.Space.md) {
                 playButton
@@ -614,8 +615,8 @@ struct LibraryPlayShuffleRow: View {
     private var playButton: some View {
         Button(action: onPlay) {
             Label(playTitle, systemImage: playSystemImage)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+                .lineLimit(1)
+                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.8)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 11)
@@ -635,8 +636,8 @@ struct LibraryPlayShuffleRow: View {
                     ProgressView()
                 }
             }
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+            .lineLimit(1)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.8)
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11)
@@ -657,6 +658,20 @@ struct LibraryPlayShuffleRow: View {
     }
 }
 
+/// Caps secondary album-action icons at accessibility sizes. Off at the default size.
+private struct AlbumActionIconCap: ViewModifier {
+    var enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        } else {
+            content
+        }
+    }
+}
+
 /// Album action strip: icon chips + wide Play (Aura album page layout).
 struct LibraryAlbumActionRow: View {
     var canPlay: Bool
@@ -672,48 +687,106 @@ struct LibraryAlbumActionRow: View {
 
     @State private var downloadRequested = false
     @State private var confirmCancel = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            chip(
-                systemImage: "shuffle",
-                label: "Shuffle",
-                disabled: !canPlay,
-                action: onShuffle)
-
-            Button(action: onPlay) {
-                Group {
-                    if songsReady {
-                        Label("Play", systemImage: "play.fill")
-                    } else {
-                        ProgressView()
-                    }
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    labeledAction(
+                        title: "Play",
+                        systemImage: "play.fill",
+                        fill: DromeTheme.accent,
+                        showsProgress: !songsReady,
+                        action: onPlay)
+                    labeledAction(
+                        title: "Shuffle",
+                        systemImage: "shuffle",
+                        fill: DromeTheme.elevated2,
+                        showsProgress: false,
+                        action: onShuffle)
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .frame(height: 40)
-                .background(DromeTheme.accent, in: RoundedRectangle(
-                    cornerRadius: DromeTheme.Radius.md, style: .continuous))
-                .foregroundStyle(.white)
+                HStack(spacing: 12) {
+                    chip(
+                        systemImage: "antenna.radiowaves.left.and.right",
+                        label: mixBusy ? "Mixing" : "Instant Mix",
+                        disabled: !canPlay || mixBusy,
+                        flexible: true,
+                        action: onInstantMix)
+                    downloadChip(flexible: true)
+                    Spacer(minLength: 0)
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(!canPlay)
+            .frame(maxWidth: .infinity)
+        } else {
+            HStack(spacing: 12) {
+                chip(
+                    systemImage: "shuffle",
+                    label: "Shuffle",
+                    disabled: !canPlay,
+                    action: onShuffle)
 
-            chip(
-                systemImage: mixBusy
-                    ? "antenna.radiowaves.left.and.right"
-                    : "antenna.radiowaves.left.and.right",
-                label: mixBusy ? "Mixing" : "Instant Mix",
-                disabled: !canPlay || mixBusy,
-                action: onInstantMix)
+                Button(action: onPlay) {
+                    Group {
+                        if songsReady {
+                            Label("Play", systemImage: "play.fill")
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(DromeTheme.accent, in: RoundedRectangle(
+                        cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canPlay)
 
-            downloadChip
+                chip(
+                    systemImage: "antenna.radiowaves.left.and.right",
+                    label: mixBusy ? "Mixing" : "Instant Mix",
+                    disabled: !canPlay || mixBusy,
+                    action: onInstantMix)
+
+                downloadChip()
+            }
         }
     }
 
-    private var downloadChip: some View {
+    private func labeledAction(
+        title: String,
+        systemImage: String,
+        fill: Color,
+        showsProgress: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Group {
+                if showsProgress {
+                    ProgressView()
+                } else {
+                    Label(title, systemImage: systemImage)
+                }
+            }
+            .font(.headline)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
+            .background(fill, in: RoundedRectangle(
+                cornerRadius: DromeTheme.Radius.md, style: .continuous))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canPlay)
+    }
+
+    private func downloadChip(flexible: Bool = false) -> some View {
         CollectionDownloadObserver(songIDs: songIDs, requested: $downloadRequested) { phase in
             Button {
                 switch phase {
@@ -726,8 +799,10 @@ struct LibraryAlbumActionRow: View {
                     break
                 }
             } label: {
-                DownloadProgressGlyph(phase: phase, size: 22)
-                    .frame(width: 50, height: 40)
+                DownloadProgressGlyph(phase: phase, size: flexible ? 28 : 22)
+                    .frame(width: flexible ? nil : 50, height: flexible ? nil : 40)
+                    .frame(minWidth: flexible ? 44 : nil, minHeight: flexible ? 44 : nil)
+                    .padding(.horizontal, flexible ? 12 : 0)
                     .background(
                         DromeTheme.elevated2,
                         in: RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
@@ -763,13 +838,17 @@ struct LibraryAlbumActionRow: View {
         label: String,
         disabled: Bool,
         accent: Bool = false,
+        flexible: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.title3)
+                .modifier(AlbumActionIconCap(enabled: flexible))
                 .foregroundStyle(accent ? DromeTheme.accent : .white)
-                .frame(width: 50, height: 40)
+                .frame(width: flexible ? nil : 50, height: flexible ? nil : 40)
+                .frame(minWidth: flexible ? 44 : nil, minHeight: flexible ? 44 : nil)
+                .padding(.horizontal, flexible ? 12 : 0)
                 .background(
                     DromeTheme.elevated2,
                     in: RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))

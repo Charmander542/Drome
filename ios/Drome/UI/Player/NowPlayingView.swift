@@ -634,18 +634,18 @@ struct NowPlayingView: View {
         let contentWidth = max(0, width - horizontalPad * 2)
         let paneHeight = max(0, height)
         let bottomPad = max(12, bottomInset)
-        let artCap: CGFloat = {
-            if dynamicTypeSize >= .accessibility5 { return 140 }
-            if dynamicTypeSize >= .accessibility3 { return 160 }
-            return 180
-        }()
-        let artSide = min(contentWidth * 0.72, artCap)
+        let artSide = accessibilityArtSide(
+            contentWidth: contentWidth,
+            paneHeight: paneHeight,
+            bottomPad: bottomPad)
 
         return VStack(spacing: 8) {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 16) {
-                    artwork(side: artSide, containerWidth: contentWidth)
-                        .frame(maxWidth: .infinity)
+                    if artSide >= 96 {
+                        artwork(side: artSide, containerWidth: contentWidth)
+                            .frame(maxWidth: .infinity)
+                    }
 
                     accessibilityMetadata
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -653,6 +653,10 @@ struct NowPlayingView: View {
 
                     scrubber
                         .frame(maxWidth: .infinity)
+
+                    accessibilitySupplemental
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(player.current?.id)
 
                     ratingBlock
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -675,6 +679,35 @@ struct NowPlayingView: View {
                 .padding(.bottom, bottomPad)
         }
         .frame(width: max(0, width), height: paneHeight, alignment: .top)
+    }
+
+    /// Art height that still leaves title, artist, and the scrubber on screen.
+    /// Below 96pt the cover is omitted so a short phone can show the times.
+    private func accessibilityArtSide(contentWidth: CGFloat, paneHeight: CGFloat, bottomPad: CGFloat) -> CGFloat {
+        let ax1 = UITraitCollection(preferredContentSizeCategory: .accessibilityMedium)
+        let large = UITraitCollection(preferredContentSizeCategory: .large)
+        let largeTitle = UIFont.preferredFont(forTextStyle: .title, compatibleWith: large).pointSize
+        let ax1Title = UIFont.preferredFont(forTextStyle: .title, compatibleWith: ax1).pointSize
+        let playGlyph = 44 * (ax1Title / max(largeTitle, 1))
+        // Stack gap + capped transport (play row, shuffle row) + bottom pad.
+        let transportBlock = 8 + 4 + max(56, playGlyph) + 8 + 44 + bottomPad
+        let viewport = max(0, paneHeight - transportBlock)
+
+        let titleLine = UIFont.preferredFont(forTextStyle: .title3).lineHeight
+        let artistLine = UIFont.preferredFont(forTextStyle: .subheadline).lineHeight
+        let timeLine = UIFont.preferredFont(forTextStyle: .caption2).lineHeight
+        let artistLines: CGFloat = dynamicTypeSize >= .accessibility5 ? 2 : 3
+        let scrubberBlock = max(44, 28 + 6 + timeLine)
+        // Top padding, two reserved title lines, artist, gap, scrubber, a little slack.
+        let aboveScrubber = 4 + (titleLine * 2 + 8) + 8 + (artistLine * artistLines) + 16 + scrubberBlock + 16
+        let artRoom = viewport - aboveScrubber - 16
+        let artCap: CGFloat = {
+            if dynamicTypeSize >= .accessibility5 { return 140 }
+            if dynamicTypeSize >= .accessibility3 { return 160 }
+            return 180
+        }()
+        let proposed = min(contentWidth * 0.72, artCap, max(0, artRoom))
+        return proposed >= 96 ? proposed : 0
     }
 
     private func artwork(side: CGFloat, containerWidth: CGFloat) -> some View {
@@ -983,6 +1016,7 @@ struct NowPlayingView: View {
     private var accessibilityMetadata: some View {
         let song = player.current?.song
         let title = cleaned(song?.title) ?? "Unknown Title"
+        let artistLines = dynamicTypeSize >= .accessibility5 ? 2 : 3
 
         return VStack(alignment: .leading, spacing: 8) {
             Group {
@@ -994,9 +1028,8 @@ struct NowPlayingView: View {
                             .font(.title3.weight(.bold))
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(2)
+                            .lineLimit(2, reservesSpace: true)
                             .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
@@ -1005,9 +1038,8 @@ struct NowPlayingView: View {
                         .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.leading)
-                        .lineLimit(2)
+                        .lineLimit(2, reservesSpace: true)
                         .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1017,15 +1049,24 @@ struct NowPlayingView: View {
                     song: song,
                     font: .subheadline,
                     color: Color.white.opacity(0.7),
-                    lineLimit: 3,
+                    lineLimit: artistLines,
                     wraps: true)
             } else {
                 Text("Unknown Artist")
                     .font(.subheadline)
                     .foregroundStyle(Color.white.opacity(0.7))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2, reservesSpace: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
+    /// Badge and Download/More sit under the scrubber so the times stay on screen.
+    private var accessibilitySupplemental: some View {
+        let song = player.current?.song
+
+        return VStack(alignment: .leading, spacing: 8) {
             if song?.isPreview == true {
                 Text("Preview")
                     .font(.caption.weight(.semibold))

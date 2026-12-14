@@ -77,7 +77,9 @@ struct VibeTunerWidgetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("VIBE TUNER")
                     .font(.caption2.weight(.bold))
-                    .tracking(1.6)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .foregroundStyle(selected.ink.opacity(0.7))
                 Text(selected.title)
                     .font(.headline.weight(.bold))
@@ -161,10 +163,11 @@ struct VibeTunerWidgetView: View {
             HStack(spacing: 0) {
                 ForEach(vibes) { vibe in
                     Text(vibe.shortLabel)
-                        .font(.system(size: 8, weight: vibe == selected ? .bold : .medium))
+                        .font(.caption2.weight(vibe == selected ? .bold : .medium))
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .foregroundStyle(vibe == selected ? selected.ink : Color.white.opacity(0.38))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.5)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -183,7 +186,8 @@ struct VibeTunerWidgetView: View {
                 }
                 .frame(width: on ? selectedDiameter : idleDiameter, height: on ? selectedDiameter : idleDiameter)
             Image(systemName: vibe.symbol)
-                .font(.system(size: on ? 13 : 8, weight: .semibold))
+                .font((on ? Font.footnote : Font.caption2).weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .foregroundStyle(vibe.ink)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
