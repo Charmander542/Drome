@@ -76,7 +76,8 @@ final class LyricsIndexer: ObservableObject {
             let albums: [Album]
             do {
                 albums = try await client.albumList(type: .alphabeticalByName,
-                                                    size: pageSize, offset: offset)
+                                                    size: pageSize, offset: offset,
+                                                    unfilteredPage: true)
             } catch {
                 statusText = "Indexer paused (server unreachable)"
                 return
@@ -87,7 +88,7 @@ final class LyricsIndexer: ObservableObject {
                 return
             }
 
-            for album in albums {
+            for album in albums where !NonMusicCatalog.shared.contains(album) {
                 if Task.isCancelled { return }
                 statusText = "Indexing \(album.name)"
                 guard let full = try? await client.album(id: album.id) else { continue }

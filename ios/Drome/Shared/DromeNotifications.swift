@@ -14,6 +14,8 @@ extension Notification.Name {
     static let dromeReloadGenres = Notification.Name("drome.reloadGenres")
     /// Boot / stamp corpus finished writing songs+albums+artists into SQLite.
     static let dromeLibraryIndexUpdated = Notification.Name("drome.libraryIndexUpdated")
+    /// The set of meditation packs / books kept out of music changed.
+    static let dromeListenCatalogChanged = Notification.Name("drome.listenCatalogChanged")
 }
 
 #if !os(tvOS)

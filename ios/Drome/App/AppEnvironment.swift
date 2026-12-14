@@ -527,6 +527,7 @@ final class AppSession: ObservableObject, Identifiable {
     private var cachedConnectClient: DromeConnectClient?
     private var cachedConnectClientKey: String?
     private var playbackSideEffectCancellables = Set<AnyCancellable>()
+    private var listenCatalogCancellable: AnyCancellable?
     private var reachabilityProbeTask: Task<Void, Never>?
     private var artistOwnershipCache: [String: ArtistOwnership]?
     private var artistOwnershipServerKey: String?
@@ -760,6 +761,22 @@ final class AppSession: ObservableObject, Identifiable {
             guard !Task.isCancelled else { return }
             LibraryMirrorSync.refreshIfNeeded(session: mirrorSession)
         }
+        // Find meditation packs / books now (not only when Listen opens) so
+        // they stay out of Home, mixes and shuffle from the first launch.
+        Task { @MainActor [weak mirrorSession] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard let mirrorSession else { return }
+            mirrorSession.meditations.refreshIfNeeded()
+            mirrorSession.audiobooks.refreshIfNeeded()
+        }
+        // New meditation packs / books found: drop them from the library copy.
+        listenCatalogCancellable = NotificationCenter.default
+            .publisher(for: .dromeListenCatalogChanged)
+            .debounce(for: .seconds(2), scheduler: RunLoop.main)
+            .sink { [weak mirrorSession] _ in
+                guard let mirrorSession else { return }
+                LibraryMirrorSync.refreshIfNeeded(session: mirrorSession)
+            }
 
         // Pause library lyrics crawling while audio is playing so indexing
         // network I/O cannot starve the stream.

@@ -128,11 +128,13 @@ enum ArtistCatalog {
                 artistCount: 0,
                 albumCount: 0,
                 songCount: searchPageSize,
-                songOffset: offset)
+                songOffset: offset,
+                unfilteredPage: true)
             else { break }
             let songs = page.songs
             if songs.isEmpty { break }
-            for song in songs where belongs(song, artistId: artistId, artistName: artistName) {
+            for song in songs where belongs(song, artistId: artistId, artistName: artistName)
+                && !NonMusicCatalog.shared.contains(song) {
                 byID[song.id] = song
             }
             if songs.count < searchPageSize { break }

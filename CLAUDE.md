@@ -69,6 +69,9 @@ ios/scripts/run-new-picks-policy-tests.sh
 # Taste steering tests (skips + Tune Your Taste)
 ios/scripts/run-taste-steering-tests.sh
 
+# Meditation / audiobook albums kept out of music (NonMusicCatalog)
+ios/scripts/run-non-music-catalog-tests.sh
+
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```

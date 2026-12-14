@@ -39,8 +39,9 @@ final class AudiobookLibrary: ObservableObject {
         books = store.cachedBooks
         // Apply last known music scope before Home fires its first requests.
         if let scope = UserDefaults.standard.string(forKey: scopeDefaultsKey), !scope.isEmpty {
-            client.musicScopeFolderID = scope
+            client.musicScopeFolderIDs = Self.decodeScope(scope)
         }
+        publishToCatalog()
     }
 
     // MARK: Listing
@@ -58,6 +59,7 @@ final class AudiobookLibrary: ObservableObject {
             let found = try await discoverBooks()
             books = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             store.cacheBooks(books)
+            publishToCatalog()
             lastError = nil
             lastRefresh = Date()
         } catch {
@@ -98,7 +100,7 @@ final class AudiobookLibrary: ObservableObject {
         var seen = Set<String>()
         var all: [Audiobook] = []
         for genre in bookGenres {
-            let albums = try await client.albumList(type: .byGenre, size: 500, genre: genre)
+            let albums = try await client.albumList(type: .byGenre, size: 500, genre: genre, includeListen: true)
             for album in albums where seen.insert(album.id).inserted {
                 all.append(Audiobook(album: album))
             }
@@ -106,14 +108,31 @@ final class AudiobookLibrary: ObservableObject {
         return all
     }
 
-    /// Music plus book / meditation libraries: pin music calls to the music one.
+    /// Music plus book / meditation libraries: pin music calls to the music ones.
     private func applyMusicScope(folders: [MusicFolder], bookFolder: MusicFolder?) {
+        Self.applyMusicScope(folders: folders, client: client, defaultsKey: scopeDefaultsKey)
+    }
+
+    /// Shared with MeditationLibrary. A failed folder lookup keeps the old scope.
+    static func applyMusicScope(folders: [MusicFolder], client: SubsonicClient, defaultsKey: String) {
+        guard !folders.isEmpty else { return }
         let scope = MusicFolder.musicScope(in: folders)
-        if client.musicScopeFolderID != scope {
-            client.musicScopeFolderID = scope
-            DromeDiagnostics.log("music scope → \(scope ?? "all libraries")")
+        if client.musicScopeFolderIDs != scope {
+            client.musicScopeFolderIDs = scope
+            DromeDiagnostics.log("music scope → \(scope.isEmpty ? "all libraries" : scope.joined(separator: ","))")
         }
-        UserDefaults.standard.set(scope ?? "", forKey: scopeDefaultsKey)
+        UserDefaults.standard.set(scope.joined(separator: ","), forKey: defaultsKey)
+    }
+
+    static func decodeScope(_ stored: String) -> [String] {
+        stored.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Books stay out of music (Home, mixes, shuffle, search).
+    private func publishToCatalog() {
+        NonMusicCatalog.shared.replace(.audiobooks, with: books.map {
+            NonMusicCatalog.Entry(albumID: $0.id, artist: $0.author)
+        })
     }
 
     // MARK: Progress

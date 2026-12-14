@@ -24,29 +24,31 @@ final class SubsonicClient {
     private var cachedNativeToken: String?
     private var cachedNativeTokenAt: Date?
     private let scopeLock = NSLock()
-    private var scopedMusicFolderID: String?
+    private var scopedMusicFolderIDs: [String] = []
 
-    /// When the server keeps audiobooks in their own Navidrome library, music
-    /// calls are pinned to the music library so books never show up in Home,
-    /// shuffle, search or mixes. `nil` means "every library" (the default).
-    var musicScopeFolderID: String? {
+    /// When the server keeps audiobooks or meditations in their own Navidrome
+    /// libraries, music calls are pinned to the music libraries so those never
+    /// show up in Home, shuffle, search or mixes. Empty means "every library"
+    /// (the default). `NonMusicCatalog` filters whatever still slips through.
+    var musicScopeFolderIDs: [String] {
         get {
             scopeLock.lock()
             defer { scopeLock.unlock() }
-            return scopedMusicFolderID
+            return scopedMusicFolderIDs
         }
         set {
             scopeLock.lock()
-            scopedMusicFolderID = newValue
+            scopedMusicFolderIDs = newValue
             scopeLock.unlock()
         }
     }
 
-    /// `musicFolderId` query item for music-only calls (empty when unscoped).
+    /// `musicFolderId` query items for music-only calls (empty when unscoped).
     func musicScopeItems() -> [URLQueryItem] {
-        guard let id = musicScopeFolderID else { return [] }
-        return [URLQueryItem(name: "musicFolderId", value: id)]
+        musicScopeFolderIDs.map { URLQueryItem(name: "musicFolderId", value: $0) }
     }
+
+    private var listen: NonMusicCatalog { .shared }
 
     init(account: Account, password: String) {
         self.account = account
@@ -200,13 +202,22 @@ final class SubsonicClient {
     // MARK: - Library browsing
 
     func artists() async throws -> [ArtistIndex] {
-        try await request(ArtistsPayload.self, endpoint: "getArtists",
-                          parameters: musicScopeItems()).artists.index ?? []
+        let index = try await request(ArtistsPayload.self, endpoint: "getArtists",
+                                      parameters: musicScopeItems()).artists.index ?? []
+        return index.compactMap { group in
+            var group = group
+            group.artist = listen.music(group.artists)
+            return group.artists.isEmpty ? nil : group
+        }
     }
 
     func artist(id: String) async throws -> ArtistWithAlbums {
-        try await request(ArtistPayload.self, endpoint: "getArtist",
-                          parameters: [URLQueryItem(name: "id", value: id)]).artist
+        var artist = try await request(ArtistPayload.self, endpoint: "getArtist",
+                                       parameters: [URLQueryItem(name: "id", value: id)]).artist
+        if artist.album != nil {
+            artist.album = listen.music(artist.albums)
+        }
+        return artist
     }
 
     /// Biography + similar artists (Navidrome agents / Last.fm). Soft-fails to empty.
@@ -228,9 +239,16 @@ final class SubsonicClient {
                           parameters: [URLQueryItem(name: "id", value: id)]).song
     }
 
+    /// Music albums unless `musicFolderID` names a library, or `includeListen`
+    /// (meditation / audiobook discovery by genre) asks for everything.
+    /// `unfilteredPage` keeps the music scope but skips `NonMusicCatalog`, for
+    /// callers that page by offset and must count what the server returned;
+    /// they filter each page themselves.
     func albumList(type: AlbumListType, size: Int = 40, offset: Int = 0,
                    genre: String? = nil,
                    musicFolderID: String? = nil,
+                   includeListen: Bool = false,
+                   unfilteredPage: Bool = false,
                    timeout: TimeInterval? = nil) async throws -> [Album] {
         var params = [
             URLQueryItem(name: "type", value: type.rawValue),
@@ -242,11 +260,12 @@ final class SubsonicClient {
         }
         if let musicFolderID {
             params.append(URLQueryItem(name: "musicFolderId", value: musicFolderID))
-        } else {
+        } else if !includeListen {
             params += musicScopeItems()
         }
-        return try await request(AlbumList2Payload.self, endpoint: "getAlbumList2",
-                                 parameters: params, timeout: timeout).albumList2.album ?? []
+        let albums = try await request(AlbumList2Payload.self, endpoint: "getAlbumList2",
+                                       parameters: params, timeout: timeout).albumList2.album ?? []
+        return musicFolderID == nil && !includeListen && !unfilteredPage ? listen.music(albums) : albums
     }
 
     func genres() async throws -> [Genre] {
@@ -254,11 +273,12 @@ final class SubsonicClient {
     }
 
     func songsByGenre(_ genre: String, count: Int = 100, offset: Int = 0) async throws -> [Song] {
-        try await request(SongsByGenrePayload.self, endpoint: "getSongsByGenre", parameters: [
+        let songs = try await request(SongsByGenrePayload.self, endpoint: "getSongsByGenre", parameters: [
             URLQueryItem(name: "genre", value: genre),
             URLQueryItem(name: "count", value: String(count)),
             URLQueryItem(name: "offset", value: String(offset)),
         ] + musicScopeItems()).songsByGenre.songs
+        return listen.music(songs)
     }
 
     func randomSongs(size: Int = 50, genre: String? = nil) async throws -> [Song] {
@@ -267,29 +287,31 @@ final class SubsonicClient {
             params.append(URLQueryItem(name: "genre", value: genre))
         }
         params += musicScopeItems()
-        return try await request(RandomSongsPayload.self, endpoint: "getRandomSongs",
-                                 parameters: params).randomSongs.songs
+        return listen.music(try await request(RandomSongsPayload.self, endpoint: "getRandomSongs",
+                                              parameters: params).randomSongs.songs)
     }
 
     /// Songs similar to the given artist (id3), used for autoplay.
     func similarSongs(artistId: String, count: Int = 30) async throws -> [Song] {
-        try await request(SimilarSongs2Payload.self, endpoint: "getSimilarSongs2", parameters: [
+        listen.music(try await request(SimilarSongs2Payload.self, endpoint: "getSimilarSongs2", parameters: [
             URLQueryItem(name: "id", value: artistId),
             URLQueryItem(name: "count", value: String(count)),
-        ]).similarSongs2.songs
+        ] + musicScopeItems()).similarSongs2.songs)
     }
 
     func topSongs(artistName: String, count: Int = 20) async throws -> [Song] {
-        try await request(TopSongsPayload.self, endpoint: "getTopSongs", parameters: [
+        listen.music(try await request(TopSongsPayload.self, endpoint: "getTopSongs", parameters: [
             URLQueryItem(name: "artist", value: artistName),
             URLQueryItem(name: "count", value: String(count)),
-        ]).topSongs.songs
+        ] + musicScopeItems()).topSongs.songs)
     }
 
     // MARK: - Search
 
+    /// `unfilteredPage`: see `albumList` (offset paging counts raw results).
     func search(_ query: String, artistCount: Int = 8, albumCount: Int = 12,
-                songCount: Int = 30, songOffset: Int = 0) async throws -> SearchResult3 {
+                songCount: Int = 30, songOffset: Int = 0,
+                unfilteredPage: Bool = false) async throws -> SearchResult3 {
         var params = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "artistCount", value: String(artistCount)),
@@ -300,8 +322,13 @@ final class SubsonicClient {
             params.append(URLQueryItem(name: "songOffset", value: String(songOffset)))
         }
         params += musicScopeItems()
-        return try await request(Search3Payload.self, endpoint: "search3",
-                                 parameters: params).searchResult3
+        var result = try await request(Search3Payload.self, endpoint: "search3",
+                                       parameters: params).searchResult3
+        if unfilteredPage { return result }
+        if result.song != nil { result.song = listen.music(result.songs) }
+        if result.album != nil { result.album = listen.music(result.albums) }
+        if result.artist != nil { result.artist = listen.music(result.artists) }
+        return result
     }
 
     // MARK: - Playlists
@@ -356,8 +383,12 @@ final class SubsonicClient {
     // MARK: - Ratings, stars & scrobbling
 
     func starred() async throws -> Starred2Payload.Starred2 {
-        try await request(Starred2Payload.self, endpoint: "getStarred2",
-                          parameters: musicScopeItems()).starred2
+        var starred = try await request(Starred2Payload.self, endpoint: "getStarred2",
+                                        parameters: musicScopeItems()).starred2
+        if starred.song != nil { starred.song = listen.music(starred.songs) }
+        if starred.album != nil { starred.album = listen.music(starred.albums) }
+        if starred.artist != nil { starred.artist = listen.music(starred.artists) }
+        return starred
     }
 
     /// rating: 1...5, or 0 to clear.
@@ -447,7 +478,8 @@ final class SubsonicClient {
 
     /// Page through the native song index sorted by title — much faster and more
     /// coherent than reconstructing the catalog album-by-album.
-    func nativeSongs(start: Int, end: Int) async throws -> [Song] {
+    /// `unfiltered`: see `albumList`'s `unfilteredPage`.
+    func nativeSongs(start: Int, end: Int, unfiltered: Bool = false) async throws -> [Song] {
         let token = try await nativeAuthToken()
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw SubsonicError.invalidURL
@@ -461,10 +493,12 @@ final class SubsonicClient {
             URLQueryItem(name: "_sort", value: "title"),
             URLQueryItem(name: "_order", value: "ASC"),
         ]
-        if let scope = musicScopeFolderID {
-            // Navidrome 0.58+ native filter — keeps audiobook files out of
-            // the offline song mirror.
-            components.queryItems?.append(URLQueryItem(name: "library_id", value: scope))
+        let scope = musicScopeFolderIDs
+        if scope.count == 1 {
+            // Navidrome 0.58+ native filter — keeps audiobook / meditation
+            // files out of the offline song mirror. (Several music libraries:
+            // fetch all and let NonMusicCatalog drop the Listen albums.)
+            components.queryItems?.append(URLQueryItem(name: "library_id", value: scope[0]))
         }
         guard let url = components.url else { throw SubsonicError.invalidURL }
 
@@ -480,7 +514,8 @@ final class SubsonicClient {
             throw SubsonicError.http(status: status)
         }
         let files = try JSONDecoder().decode([NativeMediaFile].self, from: data)
-        return files.map { $0.asSong() }
+        let songs = files.map { $0.asSong() }
+        return unfiltered ? songs : listen.music(songs)
     }
 
     /// Upload a custom playlist cover via Navidrome's native API

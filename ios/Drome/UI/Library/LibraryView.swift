@@ -1884,12 +1884,12 @@ struct LibraryView: View {
         }
         let offset = replace ? 0 : albumsOffset
         do {
-            let page = try await session.client.albumList(
-                type: .alphabeticalByName, size: pageSize, offset: offset)
+            let rawPage = try await session.client.albumList(
+                type: .alphabeticalByName, size: pageSize, offset: offset, unfilteredPage: true)
             if Task.isCancelled { return }
             let key = serverKey()
             let index = session.library
-            if page.isEmpty {
+            if rawPage.isEmpty {
                 albumsHasMore = false
                 try? await Task.detached {
                     try index.appendAlbums([], serverKey: key, isComplete: true)
@@ -1897,8 +1897,10 @@ struct LibraryView: View {
                 return
             }
 
-            albumsOffset = offset + page.count
-            albumsHasMore = page.count >= pageSize && albumsOffset < 50_000
+            albumsOffset = offset + rawPage.count
+            albumsHasMore = rawPage.count >= pageSize && albumsOffset < 50_000
+            // Meditation packs / books stay on the Listen tab.
+            let page = NonMusicCatalog.shared.music(rawPage)
             let complete = !albumsHasMore
             try? await Task.detached(priority: .utility) {
                 if replace {
@@ -2090,12 +2092,12 @@ struct LibraryView: View {
         let end = start + pageSize
 
         do {
-            let page = try await session.client.nativeSongs(start: start, end: end)
+            let rawPage = try await session.client.nativeSongs(start: start, end: end, unfiltered: true)
             if Task.isCancelled { return }
             let key = serverKey()
             let index = session.library
 
-            if page.isEmpty {
+            if rawPage.isEmpty {
                 songHasMore = false
                 try? await Task.detached {
                     try index.appendSongs([], serverKey: key, isComplete: true)
@@ -2103,8 +2105,9 @@ struct LibraryView: View {
                 return
             }
 
-            songNativeOffset = start + page.count
-            songHasMore = page.count >= pageSize && songNativeOffset < 80_000
+            songNativeOffset = start + rawPage.count
+            songHasMore = rawPage.count >= pageSize && songNativeOffset < 80_000
+            let page = NonMusicCatalog.shared.music(rawPage)
             let complete = !songHasMore
             try? await Task.detached(priority: .utility) {
                 if replace {
@@ -2157,7 +2160,7 @@ struct LibraryView: View {
             let albumsPage: [Album]
             do {
                 albumsPage = try await session.client.albumList(
-                    type: .alphabeticalByName, size: pageSize, offset: offset)
+                    type: .alphabeticalByName, size: pageSize, offset: offset, unfilteredPage: true)
             } catch {
                 if collected.isEmpty, let fallback = try? await loadSongCatalogFallback() {
                     try? await Task.detached {
@@ -2176,7 +2179,7 @@ struct LibraryView: View {
             if albumsPage.isEmpty { break }
 
             await withTaskGroup(of: [Song].self) { group in
-                for album in albumsPage {
+                for album in NonMusicCatalog.shared.music(albumsPage) {
                     group.addTask {
                         ((try? await session.client.album(id: album.id))?.songs) ?? []
                     }

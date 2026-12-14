@@ -125,7 +125,12 @@ enum MadeForYouStore {
             return await regenerate(session: session)
         }
 
-        if mixes.isEmpty || needsFullRebuild(userKey: userKey) {
+        // A shelf built before meditations / books were kept out of music
+        // (or before a pack was found) gets rebuilt from music only.
+        let listen = NonMusicCatalog.shared
+        let hasListen = mixes.contains { $0.songs.contains(where: listen.contains) }
+
+        if mixes.isEmpty || hasListen || needsFullRebuild(userKey: userKey) {
             return await regenerate(session: session)
         }
 
@@ -454,8 +459,10 @@ enum MadeForYouStore {
 
     /// Top listening artists grouped by genre (companion-style Daily Mix seeds).
     private static func listeningClusters(session: AppSession, seed: UInt64) async -> [ArtistCluster] {
-        let history = (try? session.database.playHistorySongs(
-            userKey: session.account.userKey, limit: 250)) ?? []
+        let listen = NonMusicCatalog.shared
+        let history = ((try? session.database.playHistorySongs(
+            userKey: session.account.userKey, limit: 250)) ?? [])
+            .filter { !listen.contains($0.song) }
         var artistScore: [String: Double] = [:]
         var artistGenre: [String: String] = [:]
         var artistDisplay: [String: String] = [:]
@@ -494,7 +501,8 @@ enum MadeForYouStore {
         }
 
         // Memory top artists fill gaps when history is thin.
-        for name in session.ratings.memory.topPlayedArtists(limit: 20) {
+        for name in session.ratings.memory.topPlayedArtists(limit: 20)
+        where !listen.isListenArtistName(name) {
             let key = name.lowercased()
             if artistScore[key] == nil {
                 artistScore[key] = 1.0

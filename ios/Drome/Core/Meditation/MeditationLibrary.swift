@@ -38,6 +38,15 @@ final class MeditationLibrary: ObservableObject {
         scopeKey = AudiobookLibrary.scopeDefaultsKey(serverKey: serverKey)
         packs = store.cachedPacks
         sessionsByPack = store.cachedSessions
+        publishToCatalog()
+    }
+
+    /// Meditations live on the Listen tab only: keep them out of Home,
+    /// mixes, shuffle, radio and music search.
+    private func publishToCatalog() {
+        NonMusicCatalog.shared.replace(.meditation, with: packs.map {
+            NonMusicCatalog.Entry(albumID: $0.id, artist: $0.teacher)
+        })
     }
 
     // MARK: Listing
@@ -55,6 +64,7 @@ final class MeditationLibrary: ObservableObject {
             let found = try await discoverPacks()
             packs = found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             store.cachePacks(packs)
+            publishToCatalog()
             let ids = Set(packs.map(\.id))
             sessionsByPack = sessionsByPack.filter { ids.contains($0.key) }
             lastError = nil
@@ -95,7 +105,7 @@ final class MeditationLibrary: ObservableObject {
         var seen = Set<String>()
         var all: [MeditationPack] = []
         for genre in matching {
-            let albums = try await client.albumList(type: .byGenre, size: 500, genre: genre)
+            let albums = try await client.albumList(type: .byGenre, size: 500, genre: genre, includeListen: true)
             for album in albums where seen.insert(album.id).inserted {
                 all.append(MeditationPack(album: album))
             }
@@ -105,13 +115,7 @@ final class MeditationLibrary: ObservableObject {
 
     /// Same rule as AudiobookLibrary: keep music calls out of the other libraries.
     private func applyMusicScope(folders: [MusicFolder]) {
-        guard !folders.isEmpty else { return }
-        let scope = MusicFolder.musicScope(in: folders)
-        if client.musicScopeFolderID != scope {
-            client.musicScopeFolderID = scope
-            DromeDiagnostics.log("music scope → \(scope ?? "all libraries")")
-        }
-        UserDefaults.standard.set(scope ?? "", forKey: scopeKey)
+        AudiobookLibrary.applyMusicScope(folders: folders, client: client, defaultsKey: scopeKey)
     }
 
     // MARK: Sessions

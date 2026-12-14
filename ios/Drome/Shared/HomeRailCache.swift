@@ -28,14 +28,15 @@ enum HomeRailCache {
         lock.lock()
         if let mem = mixesMem[userKey] {
             lock.unlock()
-            return (mem.date, mem.mixes, mem.savedAt)
+            return (mem.date, NonMusicCatalog.shared.music(mem.mixes), mem.savedAt)
         }
         lock.unlock()
         guard let file = read(MixFile.self, name: "mixes-\(safe(userKey)).json") else { return nil }
         lock.lock()
         mixesMem[userKey] = file
         lock.unlock()
-        return (file.date, file.mixes, file.savedAt)
+        // Shelves saved before meditations were kept out of music.
+        return (file.date, NonMusicCatalog.shared.music(file.mixes), file.savedAt)
     }
 
     static func storeMixes(_ mixes: [DailyMix], date: String?, userKey: String) {
@@ -52,7 +53,7 @@ enum HomeRailCache {
         lock.lock()
         if let mem = newestMem[serverKey] {
             lock.unlock()
-            return (mem.albums, mem.savedAt)
+            return (NonMusicCatalog.shared.music(mem.albums), mem.savedAt)
         }
         lock.unlock()
         guard let file = read(NewestFile.self, name: "newest-\(safe(serverKey)).json") else {
@@ -61,7 +62,7 @@ enum HomeRailCache {
         lock.lock()
         newestMem[serverKey] = file
         lock.unlock()
-        return (file.albums, file.savedAt)
+        return (NonMusicCatalog.shared.music(file.albums), file.savedAt)
     }
 
     static func storeNewest(_ albums: [Album], serverKey: String) {

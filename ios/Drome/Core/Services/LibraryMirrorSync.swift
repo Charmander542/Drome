@@ -32,6 +32,19 @@ enum LibraryMirrorSync {
         let index = session.library
         let client = session.client
 
+        // Meditation packs / books never belong in the music library copy.
+        let listenIDs = NonMusicCatalog.shared.allAlbumIDs
+        if !listenIDs.isEmpty {
+            let removed = (try? await Task.detached(priority: .utility) {
+                try index.purgeAlbums(listenIDs, serverKey: key)
+            }.value) ?? 0
+            if removed > 0 {
+                DromeDiagnostics.logNetwork("libraryMirror dropped \(removed) meditation / book rows")
+                NotificationCenter.default.post(
+                    name: .dromeLibraryIndexUpdated, object: nil, userInfo: ["serverKey": key])
+            }
+        }
+
         let status: ScanStatus
         do {
             status = try await client.scanStatus()
@@ -55,11 +68,17 @@ enum LibraryMirrorSync {
             return
         }
 
-        let stamp = "\(status.lastScan ?? "")|\(status.count ?? -1)"
+        // The Listen fingerprint rides in the stamp: when the set of meditation
+        // packs / books changes (or a corpus predates the filter), rebuild so
+        // they drop out of the phone's library copy.
+        let listenStamp = NonMusicCatalog.shared.fingerprint
+        let stamp = "\(status.lastScan ?? "")|\(status.count ?? -1)|listen:\(listenStamp)"
         let meta = try? index.corpusMeta(serverKey: key)
         let corpusReady = (try? index.isCorpusReady(serverKey: key)) ?? false
+        let listenChanged = corpusReady && !listenStamp.isEmpty
+            && meta.map { !$0.scanStamp.hasSuffix("|listen:\(listenStamp)") } ?? false
 
-        if !force {
+        if !force && !listenChanged {
             if corpusReady, meta?.scanStamp == stamp {
                 return
             }
@@ -142,6 +161,7 @@ enum LibraryMirrorSync {
         index: LibraryIndex,
         serverKey: String
     ) async throws -> BuiltCounts {
+        let listen = NonMusicCatalog.shared
         let artists = try await client.artists().flatMap(\.artists)
         try await Task.detached(priority: .utility) {
             try index.replaceArtists(artists, serverKey: serverKey)
@@ -150,9 +170,11 @@ enum LibraryMirrorSync {
         let albumCount = try await pages(
             fetch: { offset in
                 try await client.albumList(
-                    type: .alphabeticalByName, size: pageSize, offset: offset)
+                    type: .alphabeticalByName, size: pageSize, offset: offset,
+                    unfilteredPage: true)
             },
-            write: { page, isFirst, isComplete in
+            write: { rawPage, isFirst, isComplete in
+                let page = listen.music(rawPage)
                 try await Task.detached(priority: .utility) {
                     if isFirst {
                         try index.replaceAlbums(page, serverKey: serverKey, isComplete: isComplete)
@@ -162,7 +184,8 @@ enum LibraryMirrorSync {
                 }.value
             })
 
-        let writeSongs: @Sendable ([Song], Bool, Bool) async throws -> Void = { page, isFirst, isComplete in
+        let writeSongs: @Sendable ([Song], Bool, Bool) async throws -> Void = { rawPage, isFirst, isComplete in
+            let page = listen.music(rawPage)
             try await Task.detached(priority: .utility) {
                 if isFirst {
                     try index.replaceSongs(page, serverKey: serverKey, isComplete: isComplete)
@@ -176,7 +199,7 @@ enum LibraryMirrorSync {
         do {
             songCount = try await pages(
                 fetch: { offset in
-                    try await client.nativeSongs(start: offset, end: offset + pageSize)
+                    try await client.nativeSongs(start: offset, end: offset + pageSize, unfiltered: true)
                 },
                 write: writeSongs)
         } catch {
@@ -188,7 +211,7 @@ enum LibraryMirrorSync {
                 fetch: { offset in
                     try await client.search(
                         "", artistCount: 0, albumCount: 0,
-                        songCount: pageSize, songOffset: offset
+                        songCount: pageSize, songOffset: offset, unfilteredPage: true
                     ).song ?? []
                 },
                 write: writeSongs)

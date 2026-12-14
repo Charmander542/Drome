@@ -180,6 +180,22 @@ struct HomeView: View {
                 await loadHome(force: false)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeListenCatalogChanged)
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)) { _ in
+            // New meditation packs / books found: drop them from what's on
+            // screen now, then let the shelf rebuild without them.
+            let listen = NonMusicCatalog.shared
+            newest = listen.music(newest)
+            dailyMixes = listen.music(dailyMixes)
+            recentEntries = recentEntries.filter { entry in
+                switch entry {
+                case .song(let song): return !listen.contains(song)
+                case .album(let id, _, _): return !listen.contains(albumID: id)
+                default: return true
+                }
+            }
+            Task { await loadMixes(force: false) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .dromeLibraryIndexUpdated)) { note in
             // Navidrome finished a scan with new music — refetch newest now.
             let key = note.userInfo?["serverKey"] as? String
@@ -373,12 +389,20 @@ struct HomeView: View {
         let recent = await Task.detached(priority: .utility) {
             (try? db.recentPlayEntries(userKey: userKey, limit: 40)) ?? []
         }.value
+        let listen = NonMusicCatalog.shared
         recentEntries = recent.filter { entry in
-            if case .playlist(let id, let name, _) = entry {
+            switch entry {
+            case .playlist(let id, let name, _):
                 return !PlaylistOrderStore.isHidden(id, userKey: userKey)
                     && !PlaylistOrderStore.isHiddenName(name, userKey: userKey)
+            // Meditations / books live on the Listen tab.
+            case .song(let song):
+                return !listen.contains(song)
+            case .album(let id, _, _):
+                return !listen.contains(albumID: id)
+            default:
+                return true
             }
-            return true
         }
 
         if let cachedLists = LibraryListCatalog.playlists(serverKey: serverKey),
@@ -469,7 +493,8 @@ struct HomeView: View {
             }
             let seedLocal = usable(local)
             let seedDisk = usable(disk?.mixes ?? [])
-            let seed = !seedLocal.isEmpty ? seedLocal : seedDisk
+            // Meditation / book tracks never paint, even from an old shelf.
+            let seed = NonMusicCatalog.shared.music(!seedLocal.isEmpty ? seedLocal : seedDisk)
             if !seed.isEmpty {
                 // Paint the cached shelf as-is — OOR filtering must not drop cards.
                 dailyMixes = seed
@@ -527,8 +552,11 @@ struct HomeView: View {
 
         let previousPacks = dailyMixes.filter { $0.id.hasPrefix("daily-") }.count
         let nextPacks = next.filter { $0.id.hasPrefix("daily-") }.count
-        // Don't replace a healthy pack rail with a thinner one mid-session.
-        if !dailyMixes.isEmpty, nextPacks < previousPacks, previousPacks > 0 {
+        // Don't replace a healthy pack rail with a thinner one mid-session
+        // (unless the old packs carried meditations / books).
+        let listen = NonMusicCatalog.shared
+        let oldHadListen = dailyMixes.contains { $0.songs.contains(where: listen.contains) }
+        if !dailyMixes.isEmpty, nextPacks < previousPacks, previousPacks > 0, !oldHadListen {
             // Allow daypart / New Picks patches while keeping existing packs.
             var merged = dailyMixes.filter { $0.id.hasPrefix("daily-") }
             if let daypart = next.first(where: { $0.id.hasPrefix("mfy.daypart.") }) {

@@ -45,13 +45,13 @@ struct MusicFolder: Decodable, Hashable, Identifiable {
             || lower.contains("breath")
     }
 
-    /// The one library music calls should stay in, when the server also has
-    /// book or meditation libraries. Nil when there's nothing to keep out,
-    /// or more than one music library to choose from.
-    static func musicScope(in folders: [MusicFolder]) -> String? {
-        let others = folders.filter { !$0.looksLikeAudiobooks && !$0.looksLikeMeditation }
-        guard others.count < folders.count, others.count == 1 else { return nil }
-        return others[0].id
+    /// The libraries music calls should stay in when the server also has
+    /// book or meditation libraries: every other library. Empty when there's
+    /// nothing to keep out (or nothing left to keep).
+    static func musicScope(in folders: [MusicFolder]) -> [String] {
+        let music = folders.filter { !$0.looksLikeAudiobooks && !$0.looksLikeMeditation }
+        guard music.count < folders.count, !music.isEmpty else { return [] }
+        return music.map(\.id).filter { !$0.isEmpty }
     }
 }
 

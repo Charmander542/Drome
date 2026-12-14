@@ -178,6 +178,13 @@ struct LibraryIndex: Sendable {
         try database.clearLibrary(kind: kind, serverKey: serverKey)
     }
 
+    /// Drop meditation packs / books (and their tracks) from the phone's
+    /// library copy without waiting for the next full rebuild.
+    @discardableResult
+    func purgeAlbums(_ albumIDs: Set<String>, serverKey: String) throws -> Int {
+        try database.purgeLibraryAlbums(albumIDs, serverKey: serverKey)
+    }
+
     func clearAll(serverKey: String) throws {
         try database.clearLibrary(kind: .songs, serverKey: serverKey)
         try database.clearLibrary(kind: .albums, serverKey: serverKey)
@@ -598,6 +605,41 @@ extension AppDatabase {
                 SELECT is_complete FROM library_sync WHERE server_key = ? AND kind = ?
                 """, arguments: [serverKey, kind.rawValue]) ?? 0
             return flag != 0
+        }
+    }
+
+    /// Rows removed (albums + songs). Chunks stay under SQLite's variable cap.
+    func purgeLibraryAlbums(_ albumIDs: Set<String>, serverKey: String) throws -> Int {
+        guard !albumIDs.isEmpty else { return 0 }
+        let ids = Array(albumIDs)
+        return try pool.write { db in
+            var removed = 0
+            for start in stride(from: 0, to: ids.count, by: 400) {
+                let chunk = Array(ids[start..<min(start + 400, ids.count)])
+                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                var args: [DatabaseValueConvertible] = [serverKey]
+                args += chunk
+                try db.execute(
+                    sql: "DELETE FROM library_albums WHERE server_key = ? AND id IN (\(marks))",
+                    arguments: StatementArguments(args))
+                removed += db.changesCount
+                try db.execute(sql: """
+                    DELETE FROM library_songs
+                    WHERE server_key = ? AND json_extract(song_json, '$.albumId') IN (\(marks))
+                    """, arguments: StatementArguments(args))
+                removed += db.changesCount
+            }
+            guard removed > 0 else { return 0 }
+            for kind in [LibraryIndexKind.albums, .songs] {
+                let names = table(for: kind)
+                let count = try Int.fetchOne(
+                    db, sql: "SELECT COUNT(*) FROM \(names.table) WHERE server_key = ?",
+                    arguments: [serverKey]) ?? 0
+                try db.execute(sql: """
+                    UPDATE library_sync SET item_count = ? WHERE server_key = ? AND kind = ?
+                    """, arguments: [count, serverKey, kind.rawValue])
+            }
+            return removed
         }
     }
 
