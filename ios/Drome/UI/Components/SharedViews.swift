@@ -691,9 +691,10 @@ struct LibraryAlbumActionRow: View {
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            // Each label gets the full row. Side by side, AX5 headline truncates
-            // to "Pl…" / "S…" because Label ignores minimumScaleFactor.
-            VStack(spacing: 10) {
+            // Full-width rows. Side by side, AX5 headline truncates to
+            // "Pl…" / "S…" because Label ignores minimumScaleFactor.
+            // Capped at AX1 so the pair stays above the mini player.
+            VStack(spacing: 8) {
                 labeledAction(
                     title: "Play",
                     systemImage: "play.fill",
@@ -717,6 +718,7 @@ struct LibraryAlbumActionRow: View {
                     Spacer(minLength: 0)
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .frame(maxWidth: .infinity)
         } else {
             HStack(spacing: 12) {
@@ -768,26 +770,36 @@ struct LibraryAlbumActionRow: View {
             HStack(spacing: 8) {
                 if showsProgress {
                     ProgressView()
+                        .tint(.white)
                 } else {
+                    // Color on the glyphs themselves. A later
+                    // `.foregroundStyle` after `background(_:in:)` was dropped
+                    // when the list reused the cell, so Shuffle came back as
+                    // an empty gray bar. minimumScaleFactor did the same by
+                    // scaling the off-screen label down to nothing.
                     Image(systemName: systemImage)
                         .font(.headline.weight(.semibold))
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        .foregroundStyle(Color.white)
+                        .accessibilityHidden(true)
                     Text(title)
                         .font(.headline.weight(.semibold))
+                        .foregroundStyle(Color.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.5)
+                        .truncationMode(.tail)
                         .layoutPriority(1)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .center)
+            .padding(.vertical, 8)
             .padding(.horizontal, 12)
-            .background(fill, in: RoundedRectangle(
-                cornerRadius: DromeTheme.Radius.md, style: .continuous))
-            .foregroundStyle(.white)
+            .background {
+                RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                    .fill(fill)
+            }
         }
         .buttonStyle(.plain)
         .disabled(!canPlay)
+        .accessibilityLabel(title)
     }
 
     private func downloadChip(flexible: Bool = false) -> some View {
