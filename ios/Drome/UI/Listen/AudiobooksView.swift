@@ -291,7 +291,7 @@ struct AudiobooksView: View {
             VStack(alignment: .leading, spacing: 10) {
                 setupStep(1, "Put each book in its own folder (one .m4b, or one file per chapter).")
                 setupStep(2, "In Navidrome → Settings → Libraries, add that folder as a library named “Audiobooks”.")
-                setupStep(3, "Pull down here to refresh. Drome keeps books out of your music automatically.")
+                setupStep(3, "Pull down here to refresh. Boop keeps books out of your music automatically.")
             }
             .padding(.horizontal, 28)
             Text("Or tag books with the genre “Audiobook” in your music library.")

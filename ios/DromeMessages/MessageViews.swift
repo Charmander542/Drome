@@ -200,14 +200,14 @@ struct SongPickerView: View {
             Group {
                 if model.client == nil {
                     ContentUnavailableView(
-                        "Open Drome first",
+                        "Open Boop first",
                         systemImage: "music.note.house",
-                        description: Text("Sign in to your library in Drome, then come back here to drop a playable card into the chat."))
+                        description: Text("Sign in to your library in Boop, then come back here to drop a playable card into the chat."))
                 } else {
                     list
                 }
             }
-            .navigationTitle("Drome")
+            .navigationTitle("Boop")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $model.query, prompt: "Search songs")
         }

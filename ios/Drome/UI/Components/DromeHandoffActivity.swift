@@ -20,7 +20,7 @@ final class DromeHandoffActivity: UIActivity {
         UIActivity.ActivityType("drome.handoff")
     }
 
-    override var activityTitle: String? { "Drome" }
+    override var activityTitle: String? { "Boop" }
 
     override var activityImage: UIImage? { Self.icon }
 

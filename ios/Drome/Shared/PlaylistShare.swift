@@ -59,7 +59,7 @@ enum PlaylistShare {
 
         let item = PlaylistShareItem(
             headline: headline,
-            detail: "Open in Drome to play this playlist.",
+            detail: "Open in Boop to play this playlist.",
             openURL: openURL,
             metadata: metadata)
         let activity = UIActivityViewController(activityItems: [item], applicationActivities: nil)

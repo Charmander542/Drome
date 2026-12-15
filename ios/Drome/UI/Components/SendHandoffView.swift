@@ -66,7 +66,7 @@ struct SendHandoffView: View {
                     }
                     .listRowBackground(DromeTheme.elevated)
                 } else if people.isEmpty {
-                    Text("No one else on this server uses Drome yet. People show up here after they sign in to Drome with the companion set up.")
+                    Text("No one else on this server uses Boop yet. People show up here after they sign in to Boop with the companion set up.")
                         .font(.subheadline)
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(DromeTheme.elevated)

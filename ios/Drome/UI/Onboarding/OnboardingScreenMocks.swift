@@ -325,12 +325,8 @@ struct OnboardingHomeMock: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Match real Home: DROME wordmark + gear Settings (not an avatar).
+            // Match real Home: just the gear Settings above the Vibe Tuner (no wordmark).
             HStack(alignment: .center, spacing: 8) {
-                Text("DROME")
-                    .font(.system(size: 16, weight: .heavy))
-                    .foregroundStyle(DromeTheme.accent)
-                    .tracking(1.2)
                 Spacer(minLength: 4)
                 Image(systemName: "gearshape.circle.fill")
                     .font(.system(size: 18, weight: .regular))
@@ -1195,10 +1191,6 @@ struct OnboardingSettingsMock: View {
         VStack(spacing: 0) {
             // Settings opens from Home’s gear — not an avatar.
             HStack {
-                Text("DROME")
-                    .font(.system(size: 14, weight: .heavy))
-                    .foregroundStyle(DromeTheme.accent)
-                    .tracking(1.0)
                 Spacer()
                 OnboardingSpotlight(
                     label: "Settings",

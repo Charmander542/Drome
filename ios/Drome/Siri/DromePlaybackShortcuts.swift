@@ -13,7 +13,7 @@ enum DromePlaybackCommands {
         var spoken: String {
             switch self {
             case .started(let label): return "Okay, playing \(label)."
-            case .notSignedIn: return "Open Drome and sign in first."
+            case .notSignedIn: return "Open Boop and sign in first."
             case .empty(let reason): return reason
             }
         }
@@ -188,7 +188,7 @@ enum DromePlaybackCommands {
 struct PlayFourStarsAndUpIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Play Liked Songs"
     static var description = IntentDescription(
-        "Play tracks you've rated four stars or higher — Drome’s take on Liked Songs.")
+        "Play tracks you've rated four stars or higher — Boop’s take on Liked Songs.")
     static var openAppWhenRun = true
 
     func perform() async throws -> some IntentResult & ProvidesDialog {

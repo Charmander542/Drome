@@ -182,7 +182,7 @@ final class RadioLogos {
             components.queryItems = query
             guard let url = components.url else { continue }
             var request = URLRequest(url: url, timeoutInterval: 8)
-            request.setValue("Drome/1.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("Boop/1.0", forHTTPHeaderField: "User-Agent")
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false
             else { continue }
@@ -202,7 +202,7 @@ final class RadioLogos {
     /// An image worth showing: decodes and isn't a tiny 16 px favicon.
     private static func download(_ url: URL) async -> (UIImage, Data)? {
         var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("Drome/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Boop/1.0", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
               data.count < 3_000_000,

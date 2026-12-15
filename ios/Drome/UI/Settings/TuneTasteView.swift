@@ -112,7 +112,7 @@ struct TuneTasteView: View {
             sectionHeader("Artists")
             if orderedArtists.isEmpty {
                 Text(artists.isEmpty
-                     ? "Artists show up here once Drome has finished copying your library."
+                     ? "Artists show up here once Boop has finished copying your library."
                      : "No artists match “\(query)”.")
                     .font(.footnote)
                     .foregroundStyle(DromeTheme.muted)

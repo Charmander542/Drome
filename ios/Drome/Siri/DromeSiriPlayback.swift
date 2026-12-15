@@ -38,9 +38,9 @@ enum DromeSiriPlayback {
                 }
                 return "That’s not in your library yet — I added \(title) to your wishlist."
             case .notSignedIn:
-                return "Open Drome and sign in first."
+                return "Open Boop and sign in first."
             case .notFound(let query):
-                return "I couldn’t find \(query) in your Drome library."
+                return "I couldn’t find \(query) in your Boop library."
             case .wishlistFailed(let message):
                 return message
             }

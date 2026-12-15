@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Drome is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS (Drome), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+Boop (internal codename: Drome) is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS (Drome target), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+
+**Naming:** the app is branded **Boop** (home-screen label "Boop"); user-visible text should say Boop. The old name **Drome** is kept on purpose in internal identifiers: Xcode target and scheme names, the `ios/Drome/` folders, bundle IDs (`drome.app*`), the `drome://` URL scheme, the `group.drome.app` app group, Application Support folder names, `DROME_*` server settings, `X-Drome-*` headers, `#DROME-MANAGED` playlist markers, and Swift type names. Don't rename those without a migration plan.
 
 The iOS app uses SwiftUI with a modular architecture separating Core (business logic), UI (views), and Shared (utilities). The Go backend handles Spotify link resolution, music downloads, and device pairing.
 

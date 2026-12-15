@@ -33,7 +33,7 @@ struct TVPairingView: View {
             } header: {
                 Text("Apple TV")
             } footer: {
-                Text("Leave Drome open on the Apple TV login screen. Both devices must be on the same Wi‑Fi.")
+                Text("Leave Boop open on the Apple TV login screen. Both devices must be on the same Wi‑Fi.")
             }
 
             Section {

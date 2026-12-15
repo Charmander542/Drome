@@ -88,7 +88,7 @@ struct AccentColourPicker: View {
     private var warning: String? {
         let luminance = Self.relativeLuminance(store.customRGB)
         if luminance < Self.darkest {
-            return "This colour is hard to see on Drome’s dark background."
+            return "This colour is hard to see on Boop’s dark background."
         }
         if luminance > Self.lightest {
             return "White labels are hard to read on this colour."

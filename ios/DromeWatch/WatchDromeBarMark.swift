@@ -27,6 +27,6 @@ struct WatchDromeBarMark: View {
             }
         }
         .frame(width: size * 1.35, height: size)
-        .accessibilityLabel("Drome")
+        .accessibilityLabel("Boop")
     }
 }

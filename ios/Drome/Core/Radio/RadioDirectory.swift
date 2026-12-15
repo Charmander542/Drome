@@ -142,7 +142,7 @@ enum RadioDirectory {
             if !query.isEmpty { components.queryItems = query }
             guard let url = components.url else { continue }
             var request = URLRequest(url: url, timeoutInterval: 8)
-            request.setValue("Drome/1.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("Boop/1.0", forHTTPHeaderField: "User-Agent")
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {

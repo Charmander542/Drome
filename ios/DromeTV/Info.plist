@@ -12,6 +12,6 @@
 		<string>_drome-pair._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Drome finds your iPhone on the local network so you can sign in without typing on the TV.</string>
+	<string>Boop finds your iPhone on the local network so you can sign in without typing on the TV.</string>
 </dict>
 </plist>

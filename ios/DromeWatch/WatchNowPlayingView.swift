@@ -157,15 +157,15 @@ struct WatchNowPlayingView: View {
             return "Starting Watch link…"
         }
         if !store.isPhoneConnected {
-            return "Install Drome on the paired iPhone, then open both apps"
+            return "Install Boop on the paired iPhone, then open both apps"
         }
         if let error = store.lastSyncError {
             return error
         }
         if store.isReachable {
-            return "Connected — start music in Drome on iPhone, or pick a playlist below"
+            return "Connected — start music in Boop on iPhone, or pick a playlist below"
         }
-        return "Open Drome on iPhone (keep both apps in foreground to sync)"
+        return "Open Boop on iPhone (keep both apps in foreground to sync)"
     }
 
     @ViewBuilder

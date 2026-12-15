@@ -101,7 +101,7 @@ struct BookFinderView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Search by title, author or ISBN.")
                             .font(.subheadline.weight(.semibold))
-                        Text("Pick a book, then a release. qBittorrent downloads it and Drome files it into your Audiobooks library — EPUBs sit next to the audiobook, like lyrics next to a song.")
+                        Text("Pick a book, then a release. qBittorrent downloads it and Boop files it into your Audiobooks library — EPUBs sit next to the audiobook, like lyrics next to a song.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

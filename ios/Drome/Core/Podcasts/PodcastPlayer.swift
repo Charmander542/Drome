@@ -75,7 +75,7 @@ final class PodcastPlayer: ObservableObject {
     /// `AVURLAssetHTTPHeaderFieldsKey` broke Podtrac/Art19 redirect chains and
     /// surfaced as "The requested URL was not found on this server".
     private static let userAgent =
-        "AppleCoreMedia/1.0.0 (Drome; like iPhone; podcast)"
+        "AppleCoreMedia/1.0.0 (Boop; like iPhone; podcast)"
 
     init(store: PodcastStore? = nil) {
         self.store = store
@@ -779,7 +779,7 @@ private final class PodcastNowPlayingCenter {
         let episodeID = episode.id
         artworkTask = Task.detached(priority: .utility) {
             var request = URLRequest(url: imageURL)
-            request.setValue("Drome/1.0 (Podcast; iOS)", forHTTPHeaderField: "User-Agent")
+            request.setValue("Boop/1.0 (Podcast; iOS)", forHTTPHeaderField: "User-Agent")
             request.timeoutInterval = 15
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   let http = response as? HTTPURLResponse,

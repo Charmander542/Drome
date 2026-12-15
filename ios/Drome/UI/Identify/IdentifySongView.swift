@@ -115,7 +115,7 @@ struct IdentifySongView: View {
             messageCard(
                 symbol: "mic.slash.fill",
                 title: "Microphone access is off",
-                detail: "Allow Drome to use the microphone in Settings to identify songs.",
+                detail: "Allow Boop to use the microphone in Settings to identify songs.",
                 action: ("Open Settings", {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }))

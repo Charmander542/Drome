@@ -381,7 +381,7 @@ private struct MediumIdleView: View {
                 RecentHeroHeader(item: items.first, artSize: layout.heroArtSize)
 
                 if items.isEmpty {
-                    EmptyWidgetView(message: "Play something in Drome")
+                    EmptyWidgetView(message: "Play something in Boop")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if gridItems.isEmpty {
                     Spacer(minLength: 0)

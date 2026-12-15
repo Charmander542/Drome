@@ -7,7 +7,6 @@ struct HomeView: View {
     @Environment(\.tabScrollToTopTrigger) private var tabScrollToTopTrigger
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var settingsGearSize: CGFloat = 40
-    @ScaledMetric(relativeTo: .title) private var wordmarkSize: CGFloat = 30
 
     @State private var recentEntries: [RecentPlayEntry] = []
     @State private var homePlaylists: [Playlist] = []
@@ -49,10 +48,9 @@ struct HomeView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: DromeTheme.Space.stack) {
-                    Color.clear.frame(height: 0).id("home-top")
-
-                    // Compact brand — Vibe Tuner is the hero immediately under it.
-                    homeBrandRow
+                    // No wordmark: Vibe Tuner is the first thing on Home, sitting just
+                    // under the sticky Settings gear.
+                    Color.clear.frame(height: gearClearance).id("home-top")
 
                     if onPublicDemo && !hasCompanion {
                         streamingOnlyBanner
@@ -258,25 +256,10 @@ struct HomeView: View {
         .accessibilityLabel("Settings")
     }
 
-    private var homeBrandRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text("DROME")
-                .font(.system(size: wordmarkSize, weight: .heavy, design: .default))
-                .foregroundStyle(DromeTheme.accent)
-                .tracking(1.6)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityAddTraits(.isHeader)
-
-            Spacer(minLength: 8)
-
-            // Reserve the gear’s footprint so DROME lines up beside it at rest.
-            Color.clear
-                .frame(width: settingsGearSize + 8, height: settingsGearSize + 8)
-        }
-        .padding(.horizontal, DromeTheme.Space.screen)
-        .padding(.top, 0)
-        .padding(.bottom, 2)
+    /// Height of the top spacer so the first card starts just below the gear
+    /// (gear + its padding + an 8pt gap), after the stack's own spacing.
+    private var gearClearance: CGFloat {
+        max(0, settingsGearSize + 8 + 8 - DromeTheme.Space.stack)
     }
 
     private var streamingOnlyBanner: some View {

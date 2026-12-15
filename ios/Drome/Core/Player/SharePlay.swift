@@ -16,7 +16,7 @@ struct DromeListenTogether: GroupActivity {
 
     var metadata: GroupActivityMetadata {
         var meta = GroupActivityMetadata()
-        meta.title = "Listen Together on Drome"
+        meta.title = "Listen Together on Boop"
         meta.type = .listenTogether
         return meta
     }
@@ -119,7 +119,7 @@ enum SharePlayLauncher {
                     return
                 }
                 host.present(picker, animated: true)
-                engine.sharePlayNotice = "Pick the FaceTime call, then they tap Join in Drome."
+                engine.sharePlayNotice = "Pick the FaceTime call, then they tap Join in Boop."
                 #else
                 await activateInFaceTime(activity, engine: engine)
                 #endif
@@ -138,12 +138,12 @@ enum SharePlayLauncher {
                 engine.markSharePlayStartedHere()
                 let started = try await activity.activate()
                 if started {
-                    engine.sharePlayNotice = "Jam started. Everyone on the call gets a prompt to open it in Drome."
+                    engine.sharePlayNotice = "Jam started. Everyone on the call gets a prompt to open it in Boop."
                 } else {
-                    engine.sharePlayNotice = "FaceTime didn’t start SharePlay. Try Start again, or share Drome from the FaceTime SharePlay button."
+                    engine.sharePlayNotice = "FaceTime didn’t start SharePlay. Try Start again, or share Boop from the FaceTime SharePlay button."
                 }
             } catch {
-                engine.sharePlayNotice = "Couldn’t join the jam. Both of you: FaceTime + Drome open, then tap Start."
+                engine.sharePlayNotice = "Couldn’t join the jam. Both of you: FaceTime + Boop open, then tap Start."
             }
         default:
             engine.sharePlayNotice = "Start FaceTime first. Then both of you tap Start on Now Playing."

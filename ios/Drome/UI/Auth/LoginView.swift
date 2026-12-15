@@ -221,7 +221,7 @@ struct LoginView: View {
                     .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
             }
 
-            Text("DROME")
+            Text("BOOP")
                 .font(.system(size: accessibilityLayout ? 36 : 32, weight: .heavy, design: .default))
                 .tracking(2)
                 .foregroundStyle(.white)

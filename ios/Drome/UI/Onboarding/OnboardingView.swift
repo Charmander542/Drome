@@ -45,7 +45,7 @@ struct OnboardingView: View {
         OnboardingTourPage(
             title: "Your music, tuned to you",
             caption: "Daily Mixes and Vibe Tuner on Home — private listening that learns what you love.",
-            accessibilityMockLabel: "Home screen preview with the DROME wordmark, Settings gear, Vibe Tuner near the top, and the tab bar at the bottom."),
+            accessibilityMockLabel: "Home screen preview with the Settings gear above the Vibe Tuner at the top, and the tab bar at the bottom."),
         OnboardingTourPage(
             title: "Everything in reach",
             caption: "Jump between Home, Search, Your Library, and Podcasts from the tab bar.",
@@ -301,7 +301,7 @@ struct OnboardingView: View {
     private func accessibilityPageColumn(mockCap: CGFloat) -> some View {
         VStack(spacing: 0) {
             if page == 0 {
-                Text("DROME")
+                Text("BOOP")
                     .font(DromeTheme.brandFont)
                     .foregroundStyle(liveAccent)
                     .tracking(1.6)
@@ -396,7 +396,7 @@ struct OnboardingView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     if page == 0 {
-                        Text("DROME")
+                        Text("BOOP")
                             .font(DromeTheme.brandFont)
                             .foregroundStyle(liveAccent)
                             .tracking(1.6)

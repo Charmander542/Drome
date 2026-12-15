@@ -29,7 +29,7 @@ func TestSharePageHTMLUsesCoverAndDeepLink(t *testing.T) {
 		`<h1>Song</h1>`,
 		`class="artist">Artist</p>`,
 		`href="drome://track/1"`,
-		`Play in Drome`,
+		`Play in Boop`,
 		`<a class="card" href="drome://track/1">`,
 		`location.replace("drome://track/1")`,
 		`aspect-ratio: 1`,

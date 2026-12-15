@@ -122,7 +122,7 @@ struct NowPlayingWatchWidgetView: View {
         } else {
             HStack(spacing: 6) {
                 WatchDromeBarMark(size: 12, color: .white)
-                Text("Open Drome")
+                Text("Open Boop")
                     .font(.caption2.weight(.semibold))
             }
         }
@@ -159,7 +159,7 @@ struct NowPlayingWatchWidgetView: View {
             Text("\(np.title) — \(np.artist)")
                 .lineLimit(1)
         } else {
-            Text("Drome")
+            Text("Boop")
         }
     }
 

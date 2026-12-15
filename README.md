@@ -1,11 +1,14 @@
-# Drome
+# Boop
 
 A native iOS streaming client for a self-hosted Navidrome server, plus a Go
 companion backend for the wishlist.
 
+Boop was originally called Drome. Internal identifiers (Xcode targets, bundle
+IDs, the `drome://` URL scheme, `DROME_*` server settings) keep the old name.
+
 ## License
 
-Drome is licensed under the [GNU General Public License v3.0](LICENSE).
+Boop is licensed under the [GNU General Public License v3.0](LICENSE).
 
 Some Made for you UI (templated mix covers) is adapted from
 [Aura](https://github.com/adrbn/aura) (GPL-3.0). See [NOTICE](NOTICE).

@@ -24,11 +24,11 @@ struct TVLoginView: View {
 
             HStack(alignment: .center, spacing: 90) {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Drome")
+                    Text("Boop")
                         .font(.system(size: 76, weight: .bold, design: .rounded))
                     Text("Sign in with iPhone")
                         .font(.system(size: 32, weight: .semibold))
-                    Text("Open Drome on your iPhone, then Settings → Send to Apple TV. Enter the PIN on the right.")
+                    Text("Open Boop on your iPhone, then Settings → Send to Apple TV. Enter the PIN on the right.")
                         .font(.title3)
                         .foregroundStyle(TVTheme.dim)
                         .frame(maxWidth: 520, alignment: .leading)
