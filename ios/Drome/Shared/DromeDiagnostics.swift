@@ -133,6 +133,10 @@ enum DromeDiagnostics {
             sections.append("")
         }
 
+        sections.append("--- Images ---")
+        sections.append(contentsOf: ImageLoader.shared.statsSnapshot().reportLines)
+        sections.append("")
+
         let incidents = queue.sync { recentIncidents }
         if !incidents.isEmpty {
             sections.append("--- Recent incidents ---")

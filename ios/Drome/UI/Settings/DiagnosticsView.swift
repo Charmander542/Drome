@@ -51,6 +51,19 @@ struct DiagnosticsView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
+                NavigationLink {
+                    ImageDiagnosticsView()
+                        .settingsNavChrome()
+                } label: {
+                    Label("Image loading", systemImage: "photo.on.rectangle.angled")
+                }
+                .accessibilityIdentifier("drome.diagnostics.images")
+            } footer: {
+                Text("Live cover-art timings, a server speed test, and a copyable report for slow artwork.")
+            }
+            .listRowBackground(DromeTheme.elevated)
+
+            Section {
                 ScrollView {
                     Text(logText.isEmpty ? "No events yet." : logText)
                         .font(.system(dynamicTypeSize.isAccessibilitySize ? .body : .caption2, design: .monospaced))

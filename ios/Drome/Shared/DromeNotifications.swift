@@ -16,6 +16,10 @@ extension Notification.Name {
     static let dromeLibraryIndexUpdated = Notification.Name("drome.libraryIndexUpdated")
     /// The set of meditation packs / books kept out of music changed.
     static let dromeListenCatalogChanged = Notification.Name("drome.listenCatalogChanged")
+    /// Posted on the main queue when artwork that failed or stalled may load
+    /// now (e.g. the app switched between the home and away address).
+    /// `RemoteImage` views without a picture try again.
+    static let dromeImagesShouldRetry = Notification.Name("drome.imagesShouldRetry")
 }
 
 #if !os(tvOS)

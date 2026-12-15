@@ -156,14 +156,22 @@ enum PlaybackPreferences {
         return cellularMaxBitRate
     }
 
-    /// Clamp requested cover pixel size when the server host is remote, and
-    /// enforce a floor so we never pull muddy thumbs.
+    /// The only cover sizes the app asks the server for. Navidrome resizes and
+    /// caches each (cover, size) pair separately, so a cover seen at 200, 300
+    /// and 500 cost three cold resizes; rounding up to a few shared sizes
+    /// turns most of those into server cache hits, and lets ImageLoader scale
+    /// a small thumb from a bigger copy it already has.
+    nonisolated static let coverSizeBuckets = [160, 300, 400, 600, 800, 1200]
+
+    /// Round a requested cover size up to a shared bucket, enforce a floor so
+    /// we never pull muddy thumbs, and cap it when the server host is remote.
     /// `nonisolated`: pure (host + constant); safe off the main actor.
     nonisolated static func clampedCoverSize(_ requested: Int, serverHost: String?) -> Int {
         guard requested > 0 else { return requested }
         let floored = max(requested, minimumCoverSize)
-        if isLocalNetworkHost(serverHost) { return floored }
-        return min(floored, remoteCoverMaxSize)
+        let bucketed = coverSizeBuckets.first { $0 >= floored } ?? coverSizeBuckets[coverSizeBuckets.count - 1]
+        if isLocalNetworkHost(serverHost) { return bucketed }
+        return min(bucketed, remoteCoverMaxSize)
     }
 
     /// True when `host` looks like a LAN address (not Tailscale CGNAT / public).

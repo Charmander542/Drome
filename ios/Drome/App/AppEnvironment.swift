@@ -735,7 +735,14 @@ final class AppSession: ObservableObject, Identifiable {
         connectivity = ConnectivityMonitor()
         observeNetworkReachabilityReprobe()
 
-        ImageLoader.shared.session = client.imageSession
+        // Covers are cached per server (not per address), and a cover URL built
+        // for the home address is fetched from whichever address answers.
+        let imageClient = client
+        ImageLoader.shared.configure(
+            session: client.imageSession,
+            namespace: account.serverKey,
+            addresses: [account.homeURL, account.serverURL].compactMap { $0 },
+            currentBase: { [weak imageClient] in imageClient?.baseURL })
         let coverClient = client
         Task {
             await CoverFinder.shared.configure(

@@ -547,8 +547,10 @@ final class DownloadManager: ObservableObject {
                 ImageLoader.downsample(data, maxPixel: 240)
             }.value
             if let seeded {
-                // Cache under the common list size tag so SongRow hits immediately.
-                let listURL = ImageLoader.sizedFileURL(dest, size: 96)
+                // Cache under the list size tag SongRow asks for (96 rounds up
+                // to the smallest cover size) so it hits immediately.
+                let listURL = ImageLoader.sizedFileURL(
+                    dest, size: PlaybackPreferences.clampedCoverSize(96, serverHost: nil))
                 ImageLoader.shared.cacheImage(seeded, for: listURL)
                 ImageLoader.shared.cacheImage(seeded, for: dest)
             }

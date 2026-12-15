@@ -15,7 +15,15 @@ final class SubsonicClient {
     let imageSession: URLSession
     private let password: String
     /// Active base URL (home LAN vs away). Defaults to home when set, else server.
-    private(set) var baseURL: URL
+    /// Locked: artwork loads and streams read it off the main thread while a
+    /// reachability probe can switch it.
+    var baseURL: URL {
+        baseLock.lock()
+        defer { baseLock.unlock() }
+        return _baseURL
+    }
+    private var _baseURL: URL
+    private let baseLock = NSLock()
     /// Stable salt/token for media URLs (cover art, stream, download) so SwiftUI
     /// image views and AVPlayer items keep a constant URL across redraws.
     private let mediaSalt: String
@@ -53,7 +61,7 @@ final class SubsonicClient {
     init(account: Account, password: String) {
         self.account = account
         self.password = password
-        self.baseURL = account.homeURL ?? account.serverURL
+        self._baseURL = account.homeURL ?? account.serverURL
         let salt = Self.randomSalt()
         self.mediaSalt = salt
         self.mediaToken = Insecure.MD5.hash(data: Data((password + salt).utf8))
@@ -78,16 +86,27 @@ final class SubsonicClient {
         images.timeoutIntervalForResource = 40
         // Navidrome is often HTTP/1.1, which otherwise allows only a handful
         // of cover requests at once. A fast network can fill a rail in one burst.
-        images.httpMaximumConnectionsPerHost = 16
-        images.requestCachePolicy = .returnCacheDataElseLoad
-        images.urlCache = URLCache(memoryCapacity: 48 * 1024 * 1024,
-                                   diskCapacity: 256 * 1024 * 1024)
+        // (ImageLoader caps how many it starts; Diagnostics can raise it to 24.)
+        images.httpMaximumConnectionsPerHost = 24
+        // No URLCache: cover URLs carry a per-launch auth salt, so its copies
+        // were never read again after a relaunch. ImageLoader keeps its own
+        // memory and disk caches keyed by cover id.
+        images.urlCache = nil
+        images.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Proxies in front of Navidrome (Cloudflare Access and the like) need
+        // these on cover requests too, not only on API calls.
+        let headers = account.customHeaders.filter { !$0.key.isEmpty }
+        if !headers.isEmpty {
+            images.httpAdditionalHeaders = headers
+        }
         self.imageSession = URLSession(configuration: images, delegate: delegate, delegateQueue: nil)
     }
 
     /// Switch between home and away base URLs (Nautiline-style).
     func setBaseURL(_ url: URL) {
-        baseURL = url
+        baseLock.lock()
+        _baseURL = url
+        baseLock.unlock()
     }
 
     private func applyCustomHeaders(to request: inout URLRequest) {
