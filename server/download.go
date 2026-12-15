@@ -354,6 +354,11 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 			}
 			logf("place recording ok id=%d action=%s dest=%s remote=%s",
 				e.ID, res.Action, res.Dest, res.Remote)
+			// The copy keeps the source's mtime, so tag it by path.
+			w.setPhase("analyze", "measuring tempo, loudness and mood")
+			if err := w.tagAudioPaths(parent, res.Dest); err != nil {
+				logf("audio tags id=%d: %v", e.ID, err)
+			}
 			w.setPhase("scan", "triggering Navidrome scan")
 			if err := w.triggerScan(parent); err != nil {
 				logf("navidrome scan trigger: %v (library will pick up on next scheduled scan)", err)

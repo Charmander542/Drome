@@ -73,3 +73,28 @@ func TestAudioTagCanBeTurnedOff(t *testing.T) {
 		t.Fatalf("disabled tagger should be a no-op, got %v", err)
 	}
 }
+
+func TestTagAudioPathsTagsPlacedCopies(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := writeFakeAudioTag(t, "printf '%s\\n' \"$@\" > "+argsFile+"\necho 'Done: 2 of 2 songs · written 2'\n")
+	w := &downloadWorker{cfg: downloadConfig{AudioTagBin: bin, MusicDir: "/music", AudioTagTimeout: time.Minute}}
+	if err := w.tagAudioPaths(context.Background(), "/music/A/New Album/01 - Song.flac", "B/C/02.flac", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--music-dir\n/music\n--path\n/music/A/New Album/01 - Song.flac\n--path\n/music/B/C/02.flac\n"
+	if string(got) != want {
+		t.Fatalf("args = %q, want %q", got, want)
+	}
+	// Nothing to tag → the tagger isn't run at all.
+	_ = os.Remove(argsFile)
+	if err := w.tagAudioPaths(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(argsFile); err == nil {
+		t.Fatal("tagger ran with no paths")
+	}
+}

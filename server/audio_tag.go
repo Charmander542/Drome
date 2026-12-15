@@ -19,6 +19,33 @@ import (
 // or failed analysis never fails the download, and the library pass
 // (drome-audio-tag --all) picks up anything it missed.
 func (w *downloadWorker) tagAudioRecent(parent context.Context, started time.Time) error {
+	return w.runAudioTagger(parent, []string{
+		"--music-dir", w.cfg.MusicDir,
+		"--since-epoch", fmt.Sprintf("%d", started.Unix()),
+	})
+}
+
+// tagAudioPaths tags specific files — used when a download is satisfied by
+// copying a recording the library already has (place-copy keeps the source's
+// modified time, so --since-epoch would not see it).
+func (w *downloadWorker) tagAudioPaths(parent context.Context, paths ...string) error {
+	args := []string{"--music-dir", w.cfg.MusicDir}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(w.cfg.MusicDir, p)
+		}
+		args = append(args, "--path", p)
+	}
+	if len(args) == 2 {
+		return nil
+	}
+	return w.runAudioTagger(parent, args)
+}
+
+func (w *downloadWorker) runAudioTagger(parent context.Context, args []string) error {
 	if w.cfg.AudioTagBin == "" {
 		return nil
 	}
@@ -35,10 +62,6 @@ func (w *downloadWorker) tagAudioRecent(parent context.Context, started time.Tim
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	args := []string{
-		"--music-dir", w.cfg.MusicDir,
-		"--since-epoch", fmt.Sprintf("%d", started.Unix()),
-	}
 	var cmd *exec.Cmd
 	if strings.HasSuffix(bin, ".py") {
 		cmd = exec.CommandContext(ctx, "python3", append([]string{bin}, args...)...)
