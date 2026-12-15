@@ -361,7 +361,7 @@ struct OnboardingHomeMock: View {
     }
 
     private var vibeCard: some View {
-        // Match real Vibe Tuner: orange Hype wash + full 7-station dial.
+        // Match real Vibe Tuner: orange Hype wash, dice + Play, 5-station dial.
         let vibe = MoodVibe.hype
         return VStack(alignment: .leading, spacing: 8) {
             Text("VIBE TUNER")
@@ -379,6 +379,11 @@ struct OnboardingHomeMock: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 6)
+                Image(systemName: "dice.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Color.white.opacity(0.12), in: Circle())
                 Text("Play")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.black)
@@ -387,7 +392,7 @@ struct OnboardingHomeMock: View {
                     .background(vibe.ink, in: Capsule())
             }
             HStack(spacing: 0) {
-                ForEach(MoodVibe.spectrum, id: \.id) { item in
+                ForEach(MoodVibe.tunerStations, id: \.id) { item in
                     VStack(spacing: 3) {
                         Circle()
                             .fill(item == vibe ? vibe.ink : Color.white.opacity(0.22))

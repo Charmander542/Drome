@@ -867,7 +867,15 @@ final class AppSession: ObservableObject, Identifiable {
         }
 
         player.onEarlySkip = { [weak self] song in
-            self?.ratings.noteEarlySkip(song)
+            guard let self else { return }
+            self.ratings.noteEarlySkip(song)
+            // Inside a vibe mix the skip also says "not this vibe" — so the
+            // song sits out of that vibe without leaving the others.
+            if TastePreferences.learnsFromSkips,
+               let context = self.player.context, context.kind == .mix,
+               let vibe = VibeFeedbackStore.vibe(forMixLabel: context.label) {
+                VibeFeedbackStore.noteSkip(song, vibe: vibe, userKey: self.account.userKey)
+            }
         }
 
         #if os(iOS)

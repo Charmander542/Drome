@@ -14,6 +14,22 @@ enum MoodVibe: String, CaseIterable, Identifiable {
 
     static var spectrum: [MoodVibe] { allCases }
 
+    /// The in-app dial, loud → quiet: one station per corner of the mood map
+    /// (wired, bright, easy, low) plus heads-down Focus. Lucky is its own
+    /// button there, and Made for you's time-of-day cards cover late night.
+    /// The widget, CarPlay and Siri keep the full `spectrum`.
+    static var tunerStations: [MoodVibe] { [.hype, .feelGood, .chill, .heartbreak, .focus] }
+
+    /// Where the in-app dial lands for a pick made somewhere that still has
+    /// every station (the widget).
+    var tunerStation: MoodVibe {
+        switch self {
+        case .lateNight: return .chill
+        case .lucky: return .hype
+        default: return self
+        }
+    }
+
     var title: String {
         switch self {
         case .chill: return "Chill"
@@ -28,9 +44,9 @@ enum MoodVibe: String, CaseIterable, Identifiable {
 
     var blurb: String {
         switch self {
-        case .focus: return "Slow instrumentals - jazz & clasical"
+        case .focus: return "Slow instrumentals — jazz & classical"
         case .lateNight: return "Quiet songs with words, for winding down"
-        case .chill: return "Story-first and unhurried — country & folk"
+        case .chill: return "Laid-back songs with words, nothing heavy"
         case .heartbreak: return "The sad ones, on purpose"
         case .feelGood: return "Sun coming through the windows"
         case .hype: return "High-energy hip-hop, dance, and loud"
@@ -51,7 +67,7 @@ enum MoodVibe: String, CaseIterable, Identifiable {
         switch self {
         case .focus: return "Slow · instrumental"
         case .lateNight: return "Slow · lyrics"
-        case .chill: return "Country slow"
+        case .chill: return "Laid back"
         case .heartbreak: return "Sad songs"
         case .feelGood: return "Upbeat"
         case .hype: return "High energy"

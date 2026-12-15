@@ -9,27 +9,16 @@ enum MoodPlayer {
     @discardableResult
     static func play(_ vibe: MoodVibe, session: AppSession) async -> Bool {
         let player = session.player
-        var excluded = session.rotation.excludedIDs
-        excluded.formUnion(recentVibeSongIDs)
+        let rotation = session.rotation.excludedIDs
         // Prefer not to open on the track already under the playhead.
-        if let currentID = player.current?.song.id {
-            excluded.insert(currentID)
-        }
-
-        var songs = await gatherPool(vibe: vibe, session: session)
-        var picked = VibeEngine.pick(
-            vibe: vibe, from: songs, excluded: excluded, memory: session.ratings.memory)
-
-        // Tiny libraries: if recent exclusions emptied the pool, refill without them.
-        if picked.count < 8 {
-            songs = await gatherPool(vibe: vibe, session: session)
-            picked = VibeEngine.pick(
-                vibe: vibe,
-                from: songs,
-                excluded: session.rotation.excludedIDs.union(
-                    player.current.map { [$0.song.id] } ?? []),
-                memory: session.ratings.memory)
-        }
+        let current: Set<String> = player.current.map { [$0.song.id] } ?? []
+        // Tiny libraries: if recent exclusions empty the mix, the builder
+        // retries without them.
+        let picked = await VibeMixBuilder.build(
+            vibe,
+            session: session,
+            excluded: rotation.union(recentVibeSongIDs).union(current),
+            relaxedExcluded: rotation.union(current))
         guard !picked.isEmpty else { return false }
 
         remember(picked)
@@ -51,7 +40,9 @@ enum MoodPlayer {
         }
     }
 
-    /// Genre-scoped candidate pool for a vibe — shared by Vibe Tuner and Made for you.
+    /// Genre-scoped candidate pool for a vibe from the whole library: Lucky,
+    /// a fresh account with nothing to seed from, and topping up a thin mix
+    /// (see `VibeMixBuilder`).
     static func gatherPool(vibe: MoodVibe, session: AppSession) async -> [Song] {
         let client = session.client
         if vibe == .lucky {

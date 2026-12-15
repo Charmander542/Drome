@@ -74,6 +74,9 @@ ios/scripts/run-taste-steering-tests.sh
 # Meditation / audiobook albums kept out of music (NonMusicCatalog)
 ios/scripts/run-non-music-catalog-tests.sh
 
+# Vibe Tuner engine (listener seeds, genre lanes, energy, per-vibe skips)
+ios/scripts/run-vibe-engine-tests.sh
+
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```

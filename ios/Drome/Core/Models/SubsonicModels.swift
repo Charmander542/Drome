@@ -72,6 +72,11 @@ struct Song: Codable, Identifiable, Hashable {
     var replayGain: ReplayGainInfo?
     /// Deezer (or other) 30s preview stream URL — not from Subsonic.
     var preview: String?
+    /// OpenSubsonic: tempo when the file is tagged with one (Navidrome sends 0
+    /// for untagged files). Feeds the vibe energy estimate.
+    @LenientDecoded var bpm: Int? = nil
+    /// OpenSubsonic: mood tags ("happy", "melancholic", …) when the file has them.
+    @LenientDecoded var moods: [String]? = nil
 
     /// Thirty-second catalogue preview (not in the library yet).
     var isPreview: Bool {
@@ -91,6 +96,34 @@ struct Song: Codable, Identifiable, Hashable {
 
     var displayArtist: String {
         ArtistCredits.display(for: self)
+    }
+}
+
+/// An optional field that decodes to nil instead of failing the whole song
+/// when it's missing or a server sends it in an unexpected shape. For
+/// extension fields that only some servers send.
+@propertyWrapper
+struct LenientDecoded<Value: Codable & Hashable>: Codable, Hashable {
+    var wrappedValue: Value?
+
+    init(wrappedValue: Value?) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        wrappedValue = try? decoder.singleValueContainer().decode(Value.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Missing key → nil (synthesized decoding would otherwise demand it).
+    func decode<Value>(_ type: LenientDecoded<Value>.Type, forKey key: Key) throws -> LenientDecoded<Value> {
+        (try? decodeIfPresent(type, forKey: key)) ?? LenientDecoded(wrappedValue: nil)
     }
 }
 

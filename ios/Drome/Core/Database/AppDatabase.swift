@@ -943,6 +943,68 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Unique songs from play history, newest first, with how often each was
+    /// started and how many of those starts the listener picked themselves
+    /// (anything but a mix: an album, playlist, artist or search). Vibe Tuner
+    /// seeds from these.
+    func playHistoryTaste(userKey: String, limit: Int = 400) throws -> [PlayHistoryTasteRow] {
+        try pool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT song_id, song_json, MAX(played_at) AS last_played, COUNT(*) AS plays,
+                       SUM(CASE WHEN context_kind = 'mix' THEN 0 ELSE 1 END) AS chosen
+                FROM play_history
+                WHERE user_key = ?
+                GROUP BY song_id
+                ORDER BY last_played DESC
+                LIMIT ?
+                """, arguments: [userKey, limit])
+            return rows.compactMap { row -> PlayHistoryTasteRow? in
+                let json: String = row["song_json"]
+                guard let data = json.data(using: .utf8),
+                      let song = try? JSONDecoder().decode(Song.self, from: data) else { return nil }
+                return PlayHistoryTasteRow(
+                    song: song,
+                    lastPlayed: row["last_played"],
+                    plays: row["plays"],
+                    chosen: row["chosen"])
+            }
+        }
+    }
+
+    /// Unique songs started from mixes with one of these queue labels since
+    /// `since` (seconds since 1970), newest first. Vibe Tuner's "played here
+    /// before" pool.
+    func mixPlayHistorySongs(
+        userKey: String,
+        labels: [String],
+        since: TimeInterval,
+        limit: Int = 300
+    ) throws -> [Song] {
+        guard !labels.isEmpty else { return [] }
+        var values: [(any DatabaseValueConvertible)?] = [userKey]
+        values += labels.map { $0 }
+        values.append(since)
+        values.append(limit)
+        return try pool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT song_id, song_json, MAX(played_at) AS last_played
+                FROM play_history
+                WHERE user_key = ?
+                  AND context_kind = 'mix'
+                  AND context_label IN (\(databaseQuestionMarks(count: labels.count)))
+                  AND played_at >= ?
+                GROUP BY song_id
+                ORDER BY last_played DESC
+                LIMIT ?
+                """, arguments: StatementArguments(values))
+            return rows.compactMap { row -> Song? in
+                let json: String = row["song_json"]
+                guard let data = json.data(using: .utf8) else { return nil }
+                return try? JSONDecoder().decode(Song.self, from: data)
+            }
+        }
+    }
+
     // MARK: - Song ratings (local index for Rated collections)
 
     func upsertSongRating(userKey: String, song: Song, rating: Int) throws {
@@ -1246,6 +1308,15 @@ final class AppDatabase: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM rotation_overrides WHERE user_key = ?", arguments: [from])
         }
     }
+}
+
+struct PlayHistoryTasteRow: Sendable {
+    var song: Song
+    var lastPlayed: TimeInterval
+    /// Times this song was started.
+    var plays: Int
+    /// Starts the listener picked (not from a mix).
+    var chosen: Int
 }
 
 struct TasteSkipRow: Sendable {

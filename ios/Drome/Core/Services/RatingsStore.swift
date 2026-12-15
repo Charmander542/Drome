@@ -142,6 +142,7 @@ final class RatingsStore: ObservableObject {
     func clearSkips() async {
         let key = userKey
         let db = database
+        VibeFeedbackStore.clear(userKey: key)
         await Task.detached(priority: .utility) {
             try? db.clearTasteSkips(userKey: key)
         }.value

@@ -611,28 +611,18 @@ enum MadeForYouStore {
         used: Set<String>,
         served: Set<String>
     ) async -> [Song] {
-        let pool = await MoodPlayer.gatherPool(vibe: vibe, session: session)
-        let filtered = applyGenreExclusions(pool)
-        var excluded = session.rotation.excludedIDs
-        excluded.formUnion(used)
-        excluded.formUnion(served)
-
-        var picked = VibeEngine.pick(
-            vibe: vibe,
-            from: filtered,
-            excluded: excluded,
-            memory: session.ratings.memory,
-            count: length)
-        if picked.count < minSongs {
-            excluded = session.rotation.excludedIDs.union(used)
-            picked = VibeEngine.pick(
-                vibe: vibe,
-                from: filtered,
-                excluded: excluded,
-                memory: session.ratings.memory,
-                count: length)
-        }
-        return picked
+        // Same builder as the Vibe Tuner: seeded from this listener's artists,
+        // held to the vibe's energy. Songs the last shelves served sit out
+        // unless that leaves the card short.
+        let rotation = session.rotation.excludedIDs
+        return await VibeMixBuilder.build(
+            vibe,
+            session: session,
+            length: length,
+            excluded: rotation.union(used).union(served),
+            relaxedExcluded: rotation.union(used),
+            minimum: minSongs,
+            allows: { allowsGenre($0) })
     }
 
     /// Companion discover inbox → Deezer preview songs for the New Picks card.

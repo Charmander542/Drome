@@ -1,13 +1,16 @@
 import SwiftUI
 import WidgetKit
 
-/// Radio dial for moods. Stations sit on a slow→loud spectrum; play builds
-/// a queue on-device from tempo and genre (not Daily Mix collages / ratings).
+/// Radio dial for moods: five stations, loud → quiet. Play builds a queue
+/// on-device from the artists this listener plays, held to the station's
+/// energy and mood (`VibeMixBuilder`). The dice plays a random slice of the
+/// library. The widget keeps every station; its pick lands on the nearest
+/// one here.
 struct VibeTuner: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var selected: MoodVibe = WidgetVibeStore.selectedVibe
+    @State private var selected: MoodVibe = WidgetVibeStore.selectedVibe.tunerStation
     @State private var spinning: MoodVibe?
     @State private var error: String?
     /// AX horizontal pan offset (custom scroller — nested ScrollView ate taps / slow drags).
@@ -20,7 +23,7 @@ struct VibeTuner: View {
     @ScaledMetric(relativeTo: .body) private var stationDotSizeScaled: CGFloat = 22
     @ScaledMetric(relativeTo: .title3) private var stationDotSelectedSizeScaled: CGFloat = 36
 
-    private let vibes = MoodVibe.spectrum
+    private let vibes = MoodVibe.tunerStations
     private var ax: Bool { dynamicTypeSize.isAccessibilitySize }
 
     private var chipCaptionSize: CGFloat { chipCaptionSizeScaled }
@@ -54,6 +57,10 @@ struct VibeTuner: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             tuner
+            if ax {
+                // No room beside Play at accessibility sizes: a labeled row.
+                surpriseRow
+            }
             if let error {
                 Text(error)
                     .font(.caption)
@@ -122,35 +129,94 @@ struct VibeTuner: View {
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 8)
-            VStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 if !ax {
-                    VibeMeter(heights: selected.meterHeights, color: selected.ink)
+                    surpriseButton
                 }
-                Button {
-                    guard spinning == nil else { return }
-                    Task { await play(selected) }
-                } label: {
-                    playButtonLabel
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, ax ? 14 : 16)
-                        .padding(.vertical, ax ? 10 : 9)
-                        .frame(minWidth: ax ? 72 : 108)
-                        .background(selected.ink, in: Capsule())
+                VStack(spacing: 8) {
+                    if !ax {
+                        VibeMeter(heights: selected.meterHeights, color: selected.ink)
+                    }
+                    Button {
+                        guard spinning == nil else { return }
+                        Task { await play(selected) }
+                    } label: {
+                        playButtonLabel
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, ax ? 14 : 16)
+                            .padding(.vertical, ax ? 10 : 9)
+                            .frame(minWidth: ax ? 72 : 108)
+                            .background(selected.ink, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .allowsHitTesting(spinning == nil)
+                    .animation(nil, value: spinning)
+                    .accessibilityLabel(
+                        spinning == nil ? "Play \(selected.title) mix" : "Building \(selected.title) mix")
+                    .accessibilityAddTraits(spinning == nil ? [] : .updatesFrequently)
+                    .accessibilityIdentifier("drome.home.vibe-play")
                 }
-                .buttonStyle(.plain)
-                .allowsHitTesting(spinning == nil)
-                .animation(nil, value: spinning)
-                .accessibilityLabel(
-                    spinning == nil ? "Play \(selected.title) mix" : "Building \(selected.title) mix")
-                .accessibilityAddTraits(spinning == nil ? [] : .updatesFrequently)
-                .accessibilityIdentifier("drome.home.vibe-play")
             }
         }
     }
 
+    /// Lucky, off the dial: a random slice of the whole library.
+    private var surpriseButton: some View {
+        let busy = spinning == .lucky
+        return Button {
+            guard spinning == nil else { return }
+            Task { await play(.lucky) }
+        } label: {
+            ZStack {
+                Image(systemName: "dice.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .opacity(busy ? 0 : 1)
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                    .opacity(busy ? 1 : 0)
+            }
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .background(Color.white.opacity(0.1), in: Circle())
+            .overlay {
+                Circle().stroke(Color.white.opacity(0.14), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(spinning == nil)
+        .animation(nil, value: spinning)
+        .accessibilityLabel(busy ? "Building a surprise mix" : "Surprise me")
+        .accessibilityHint("Plays a random mix from your whole library.")
+        .accessibilityAddTraits(busy ? .updatesFrequently : [])
+        .accessibilityIdentifier("drome.home.vibe-surprise")
+    }
+
+    private var surpriseRow: some View {
+        Button {
+            guard spinning == nil else { return }
+            Task { await play(.lucky) }
+        } label: {
+            Label(spinning == .lucky ? "Mixing…" : "Surprise me", systemImage: "dice.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.1), in: Capsule())
+                .overlay {
+                    Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(spinning == nil)
+        .accessibilityHint("Plays a random mix from your whole library.")
+        .accessibilityIdentifier("drome.home.vibe-surprise")
+    }
+
     @ViewBuilder
     private var playButtonLabel: some View {
-        let busy = spinning != nil
+        // The dice shows its own progress; Play only spins for a station.
+        let busy = spinning != nil && spinning != .lucky
         // Fixed min width so Play ↔ Mixing… doesn't jump the capsule.
         let icon = ZStack {
             Image(systemName: "play.fill")
@@ -418,7 +484,9 @@ struct VibeTuner: View {
         defer { spinning = nil }
         let ok = await MoodPlayer.play(vibe, session: session)
         if !ok {
-            error = "Couldn't find tracks for that vibe — try another, or add more music."
+            error = vibe == .lucky
+                ? "Couldn't reach your library — try again in a moment."
+                : "Couldn't find tracks for that vibe — try another, or add more music."
         }
     }
 }

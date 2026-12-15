@@ -36,7 +36,7 @@ struct SettingsMadeForYouView: View {
             } header: {
                 Text("Your taste")
             } footer: {
-                Text("Pick genres and artists you want more or less of. Skipping a song in its first 30 seconds during shuffle, autoplay or a mix plays that artist a little less; it wears off over a few weeks. Only this account is affected.")
+                Text("Pick genres and artists you want more or less of. Skipping a song in its first 30 seconds during shuffle, autoplay or a mix plays that artist a little less, and a skip inside a Vibe Tuner station keeps that song out of that station; it wears off over a few weeks. Only this account is affected.")
             }
             .listRowBackground(DromeTheme.elevated)
 
