@@ -16,6 +16,8 @@ struct SearchBrowseLanding: View {
     @State private var waitedTooLong = false
 
     private var serverKey: String { session.account.serverKey }
+    /// Rows of tiles on screen before scrolling (a tall phone shows ~6).
+    private static let firstScreenRows = 6
 
     var body: some View {
         ScrollView {
@@ -43,7 +45,7 @@ struct SearchBrowseLanding: View {
                         Array(genres[start..<min(start + 2, genres.count)])
                     }
                     VStack(spacing: DromeTheme.Space.rail) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                             HStack(spacing: DromeTheme.Space.md) {
                                 ForEach(row) { genre in
                                     Button {
@@ -53,7 +55,13 @@ struct SearchBrowseLanding: View {
                                             title: genre.displayName,
                                             artworkURL: genreArt[genre.id],
                                             color: genreColors[genre.id]
-                                                ?? SearchBrowsePalette.washes[0]
+                                                ?? SearchBrowsePalette.washes[0],
+                                            // Every tile mounts at once (eager grid):
+                                            // the first screenful loads first, the
+                                            // rest right behind it — and any tile
+                                            // scrolled to moves up on its own.
+                                            artPriority: rowIndex < Self.firstScreenRows
+                                                ? .userInitiated : .utility
                                         )
                                     }
                                     // Browse ScrollView + `.plain` dropped taps on cold tiles.
@@ -125,6 +133,10 @@ struct SearchGenreTile: View {
     var height: CGFloat = 112
     var cornerRadius: CGFloat = 12
     var titleSize: CGFloat = 20
+    /// Lower for tiles below the first screen of an eager grid. Once the tile
+    /// scrolls into view its art loads at on-screen priority regardless.
+    var artPriority: TaskPriority = .userInitiated
+    @State private var inView = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -136,7 +148,9 @@ struct SearchGenreTile: View {
 
             if let artworkURL {
                 GeometryReader { geo in
-                    RemoteImage(url: artworkURL, holdImageWhileLoading: true)
+                    RemoteImage(
+                        url: artworkURL, holdImageWhileLoading: true,
+                        priority: inView ? .userInitiated : artPriority)
                         .scaledToFill()
                         .frame(width: geo.size.width * 0.72, height: geo.size.height * 0.92)
                         .rotationEffect(.degrees(18))
@@ -176,6 +190,9 @@ struct SearchGenreTile: View {
         .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+        .onScrollVisibilityChange(threshold: 0.2) { visible in
+            if inView != visible { inView = visible }
+        }
     }
 }
 

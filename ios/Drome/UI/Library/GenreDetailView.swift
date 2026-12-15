@@ -255,8 +255,9 @@ struct GenreDetailView: View {
                     // Match Search browse when we weren't handed a tile URL.
                     if artworkURL == nil, resolvedArtURL == nil,
                        let coverId = nextAlbums.first.flatMap({ $0.coverArt ?? $0.id }) {
-                        resolvedArtURL = session.artworkURL(id: coverId, size: 600)
+                        resolvedArtURL = session.artworkURL(id: coverId, size: GenreCatalog.tileArtSize)
                     }
+                    prefetchRowArt()
                 }
             }
 
@@ -301,8 +302,30 @@ struct GenreDetailView: View {
         visibleSongCount = ProgressiveSongReveal.clampInitial(total: sortedSongs.count)
         if artworkURL == nil, resolvedArtURL == nil,
            let coverId = sortedAlbums.first.flatMap({ $0.coverArt ?? $0.id }) {
-            resolvedArtURL = session.artworkURL(id: coverId, size: 600)
+            resolvedArtURL = session.artworkURL(id: coverId, size: GenreCatalog.tileArtSize)
         }
+        prefetchRowArt()
         ratings.ingest(sortedSongs)
+    }
+
+    /// Warm the first screenfuls of row covers in the background lane. A
+    /// genre's songs come from dozens of albums, so otherwise every row waits
+    /// on its own cold cover as it scrolls in. Song and album rows ask for
+    /// the same size, so a shared album cover loads once.
+    private func prefetchRowArt() {
+        var seen = Set<URL>()
+        var urls: [URL] = []
+        for song in songs.prefix(40) {
+            if let url = session.artworkURL(for: song, size: 96), seen.insert(url).inserted {
+                urls.append(url)
+            }
+        }
+        for album in albums.prefix(16) {
+            if let url = session.artworkURL(id: album.coverArt ?? album.id, size: 120),
+               seen.insert(url).inserted {
+                urls.append(url)
+            }
+        }
+        ImageLoader.shared.prefetch(urls, limit: urls.count, priority: .utility)
     }
 }

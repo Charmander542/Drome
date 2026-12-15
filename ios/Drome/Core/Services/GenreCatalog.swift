@@ -38,7 +38,11 @@ final class GenreCatalog: ObservableObject {
     private var observer: NSObjectProtocol?
 
     private static let coversPerGenre = 12
+    /// Genres the first-launch server fallback looks up covers for.
     private static let prefetchCount = 12
+    /// Tiles warmed ahead of opening Search. Background lane only, so they
+    /// never hold up covers on screen.
+    private static let tilePrefetchCount = 24
 
     /// Reads the saved catalog (a few KB) synchronously.
     func snapshot(for serverKey: String) -> GenreCatalogSnapshot? {
@@ -108,6 +112,12 @@ final class GenreCatalog: ObservableObject {
         return sorted.map(\.entry)
     }
 
+    /// Tile art size. The cover is drawn rotated at 55% opacity in a ~130pt
+    /// box, so 300 is plenty — and it's the size album grids already load, so
+    /// the server and disk usually have it. (600 meant a cold server resize
+    /// per tile.) The genre page header reuses the same URL.
+    static let tileArtSize = 300
+
     /// One distinct cover per tile, in ranked order.
     func tileArt(_ ranked: [GenreCatalogEntry], session: AppSession) -> [String: URL] {
         var used = Set<String>()
@@ -116,7 +126,7 @@ final class GenreCatalog: ObservableObject {
             guard let id = entry.coverIds.first(where: { !used.contains($0) })
                     ?? entry.coverIds.first else { continue }
             used.insert(id)
-            urls[entry.displayName] = session.artworkURL(id: id, size: 600)
+            urls[entry.displayName] = session.artworkURL(id: id, size: Self.tileArtSize)
         }
         return urls
     }
@@ -158,8 +168,8 @@ final class GenreCatalog: ObservableObject {
     private func prefetchArt(_ snapshot: GenreCatalogSnapshot, session: AppSession) {
         let ordered = ranked(snapshot, session: session)
         let art = tileArt(ordered, session: session)
-        let urls = ordered.prefix(Self.prefetchCount).compactMap { art[$0.displayName] }
-        ImageLoader.shared.prefetch(urls, limit: Self.prefetchCount, priority: .utility)
+        let urls = ordered.prefix(Self.tilePrefetchCount).compactMap { art[$0.displayName] }
+        ImageLoader.shared.prefetch(urls, limit: Self.tilePrefetchCount, priority: .utility)
     }
 
     // MARK: Building
