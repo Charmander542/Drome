@@ -14,6 +14,6 @@ struct IdentifySongControl: ControlWidget {
             }
         }
         .displayName("Identify Song")
-        .description("Find the song that's playing in your Drome library.")
+        .description("Find the song that's playing in your Boop library.")
     }
 }

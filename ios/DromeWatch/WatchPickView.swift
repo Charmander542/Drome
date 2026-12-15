@@ -56,7 +56,7 @@ struct WatchPickView: View {
             }
 
             if store.payload.recents.isEmpty && store.payload.playlists.isEmpty {
-                Text("Open Drome on iPhone to load playlists. Standalone Watch streaming is coming — controls work when the phone is nearby.")
+                Text("Open Boop on iPhone to load playlists. Standalone Watch streaming is coming — controls work when the phone is nearby.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

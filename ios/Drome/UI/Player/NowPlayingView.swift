@@ -413,7 +413,7 @@ struct NowPlayingView: View {
         if player.sharePlayActive {
             return player.sharePlayParticipantCount > 1
                 ? "Jam on each phone · \(player.sharePlayParticipantCount)"
-                : "Waiting — they tap Join in Drome"
+                : "Waiting — they tap Join in Boop"
         }
         if player.isEligibleForSharePlay {
             return "On FaceTime · tap Join"

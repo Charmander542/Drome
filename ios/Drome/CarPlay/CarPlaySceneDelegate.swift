@@ -170,10 +170,10 @@ final class CarPlaySceneDelegate: UIResponder,
 
         guard let session = AppEnvironment.shared?.session else {
             CarPlayHomeCache.invalidate(clearingAccount: true)
-            let list = CPListTemplate(title: "Drome", sections: clampSections([
+            let list = CPListTemplate(title: "Boop", sections: clampSections([
                 CPListSection(items: [
                     CPListItem(text: "Sign in on your iPhone",
-                               detailText: "Open Drome and connect to Navidrome")
+                               detailText: "Open Boop and connect to Navidrome")
                 ])
             ]))
             interfaceController.setRootTemplate(list, animated: true, completion: nil)
@@ -1657,7 +1657,7 @@ final class CarPlaySceneDelegate: UIResponder,
     private func podcastSections() -> [CPListSection] {
         guard let env = AppEnvironment.shared else {
             return [CPListSection(items: [
-                CPListItem(text: "Open Drome on iPhone", detailText: "Podcasts sync from your phone")
+                CPListItem(text: "Open Boop on iPhone", detailText: "Podcasts sync from your phone")
             ])]
         }
         let manager = env.podcastManager

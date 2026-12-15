@@ -46,7 +46,7 @@ enum SongRecognizerError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .microphoneDenied: return "Drome needs the microphone to hear the song."
+        case .microphoneDenied: return "Boop needs the microphone to hear the song."
         case .failed(let reason): return reason
         }
     }

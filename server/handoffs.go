@@ -236,7 +236,7 @@ func (s *server) handleSendHandoff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, map[string]int64{"id": id})
 	case errors.Is(err, errHandoffNoRecipient):
 		writeError(w, http.StatusNotFound,
-			fmt.Sprintf("%s hasn't used Drome on this server yet.", strings.TrimSpace(body.To)))
+			fmt.Sprintf("%s hasn't used Boop on this server yet.", strings.TrimSpace(body.To)))
 	case errors.Is(err, errHandoffToSelf), errors.Is(err, errHandoffNoteTooLong), errors.Is(err, errHandoffBadSong):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, errHandoffRateLimited):

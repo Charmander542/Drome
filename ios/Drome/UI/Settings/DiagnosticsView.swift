@@ -77,7 +77,7 @@ struct DiagnosticsView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
-                Text("iOS also saves crash reports under Settings → Privacy & Security → Analytics & Improvements → Analytics Data (look for Drome). Xcode → Window → Devices and Simulators → View Device Logs shows the same .ips files.")
+                Text("iOS also saves crash reports under Settings → Privacy & Security → Analytics & Improvements → Analytics Data (look for “Drome”, the app’s internal name). Xcode → Window → Devices and Simulators → View Device Logs shows the same .ips files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

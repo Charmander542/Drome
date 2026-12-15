@@ -6,7 +6,7 @@ import CryptoKit
 /// `token = md5(password + salt)`, so the password itself is never sent.
 final class SubsonicClient {
     static let apiVersion = "1.16.1"
-    static let clientName = "Drome"
+    static let clientName = "Boop"
 
     let account: Account
     let session: URLSession

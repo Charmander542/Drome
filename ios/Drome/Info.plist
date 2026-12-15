@@ -16,14 +16,14 @@
 		</dict>
 	</array>
 	<key>CFBundleSpokenName</key>
-	<string>Drome</string>
+	<string>Boop</string>
 	<key>INAlternativeAppNames</key>
 	<array>
 		<dict>
 			<key>INAlternativeAppName</key>
-			<string>Drome Music</string>
+			<string>Boop Music</string>
 			<key>INAlternativeAppNamePronunciationHint</key>
-			<string>drome music</string>
+			<string>boop music</string>
 		</dict>
 	</array>
 	<key>INIntentsSupported</key>

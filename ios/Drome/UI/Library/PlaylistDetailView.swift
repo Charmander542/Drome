@@ -1374,7 +1374,7 @@ struct PlaylistMoreSheet: View {
                             .listRowBackground(DromeTheme.elevated)
                         }
                     } footer: {
-                        Text("Share sends a Drome link. Make Public lets other accounts on your Navidrome server open and edit the playlist.")
+                        Text("Share sends a Boop link. Make Public lets other accounts on your Navidrome server open and edit the playlist.")
                     }
 
                     Section {

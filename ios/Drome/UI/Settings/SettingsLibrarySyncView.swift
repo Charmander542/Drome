@@ -51,7 +51,7 @@ struct SettingsLibrarySyncView: View {
             } header: {
                 Text("Navidrome scan")
             } footer: {
-                Text("Asks your server to rescan the music folder, then pull fresh lists into Drome.")
+                Text("Asks your server to rescan the music folder, then pull fresh lists into Boop.")
             }
             .listRowBackground(DromeTheme.elevated)
         }

@@ -242,7 +242,7 @@ func (s *server) planOutsidePicks(
 		}
 	}
 	if len(names) == 0 {
-		return nil, "Play a few songs and Drome can look for more you don't have yet."
+		return nil, "Play a few songs and Boop can look for more you don't have yet."
 	}
 
 	var candidates []outsideCandidate

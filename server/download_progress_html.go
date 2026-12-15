@@ -15,7 +15,7 @@ func downloadProgressHTML(rep downloadStatusReport) string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="3">
-<title>Drome · Download progress</title>
+<title>Boop · Download progress</title>
 <style>
   :root {
     color-scheme: dark;

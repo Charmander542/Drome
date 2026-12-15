@@ -10,7 +10,7 @@ struct SettingsAppearanceView: View {
             } header: {
                 Text("Accent")
             } footer: {
-                Text("Accent colours buttons, tabs, and highlights. Amber is Drome’s default.")
+                Text("Accent colours buttons, tabs, and highlights. Amber is Boop’s default.")
             }
             .listRowBackground(DromeTheme.elevated)
 
@@ -26,7 +26,7 @@ struct SettingsAppearanceView: View {
                     LabeledContent("Appearance", value: "Dark")
                 }
             } footer: {
-                Text("Drome is designed for dark Listening Club chrome.")
+                Text("Boop is designed for dark Listening Club chrome.")
             }
             .listRowBackground(DromeTheme.elevated)
         }

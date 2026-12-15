@@ -61,9 +61,9 @@ struct DromePlayRequestQuery: EntityStringQuery {
 }
 
 struct PlayInDromeIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "Play in Drome"
+    static var title: LocalizedStringResource = "Play in Boop"
     static var description = IntentDescription(
-        "Play a song, album, or artist from your Drome library. If it isn’t there, Drome adds it to your wishlist.")
+        "Play a song, album, or artist from your Boop library. If it isn’t there, Boop adds it to your wishlist.")
     /// Keep the shell warm so audio starts like Spotify without a cold launch flash when possible.
     static var openAppWhenRun = true
 
@@ -71,7 +71,7 @@ struct PlayInDromeIntent: AudioPlaybackIntent {
     var song: DromePlayRequest
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Play \(\.$song) on Drome")
+        Summary("Play \(\.$song) on Boop")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -132,14 +132,14 @@ extension DromeVibeEntityQuery: EntityStringQuery {
 struct PlayVibeIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Play a Vibe"
     static var description = IntentDescription(
-        "Start a Drome vibe station — Hype, Chill, Feel-Good, Late Night, Focus, Heartbreak, or Lucky.")
+        "Start a Boop vibe station — Hype, Chill, Feel-Good, Late Night, Focus, Heartbreak, or Lucky.")
     static var openAppWhenRun = true
 
     @Parameter(title: "Vibe", requestValueDialog: "Which vibe?")
     var vibe: DromeVibeEntity
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Play \(\.$vibe) on Drome")
+        Summary("Play \(\.$vibe) on Boop")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -215,14 +215,14 @@ extension DromePlaylistEntityQuery: EntityStringQuery {
 
 struct PlayPlaylistIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Play a Playlist"
-    static var description = IntentDescription("Play one of your Drome playlists.")
+    static var description = IntentDescription("Play one of your Boop playlists.")
     static var openAppWhenRun = true
 
     @Parameter(title: "Playlist", requestValueDialog: "Which playlist?")
     var playlist: DromePlaylistEntity
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Play \(\.$playlist) on Drome")
+        Summary("Play \(\.$playlist) on Boop")
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog {

@@ -91,7 +91,7 @@ struct ConnectDevicePicker: View {
             } header: {
                 Text("Devices")
             } footer: {
-                Text("Open Drome on another phone or Apple TV with the same login and companion server.")
+                Text("Open Boop on another phone or Apple TV with the same login and companion server.")
             }
 
             #if os(iOS)

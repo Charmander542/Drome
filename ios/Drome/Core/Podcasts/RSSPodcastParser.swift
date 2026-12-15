@@ -37,7 +37,7 @@ enum RSSPodcastParser {
         request.timeoutInterval = 30
         // Browser-like UA — some hosts 404 bare "Drome/1.0" feed scrapers.
         request.setValue(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Drome/1.0",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Boop/1.0",
             forHTTPHeaderField: "User-Agent")
         request.setValue("application/rss+xml, application/xml, text/xml, */*", forHTTPHeaderField: "Accept")
 

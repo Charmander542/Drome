@@ -87,7 +87,7 @@ enum DromeTVPairingIO {
             switch self {
             case .badMessage: return "Couldn’t read the pairing message."
             case .wrongPIN: return "That PIN doesn’t match the Apple TV."
-            case .noPassword: return "Sign in on iPhone first so Drome can send the password."
+            case .noPassword: return "Sign in on iPhone first so Boop can send the password."
             case .failed(let message): return message
             }
         }
@@ -115,7 +115,7 @@ final class DromeTVPairingHost: ObservableObject {
         status = "Waiting for iPhone…"
         do {
             let listener = try NWListener(using: DromeTVPairing.tcpParameters())
-            listener.service = NWListener.Service(name: "Drome", type: DromeTVPairing.serviceType)
+            listener.service = NWListener.Service(name: "Boop", type: DromeTVPairing.serviceType)
             listener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
                     switch state {

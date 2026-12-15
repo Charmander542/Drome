@@ -5,7 +5,7 @@ struct SettingsWatchInfoView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Control Drome from your wrist")
+                    Text("Control Boop from your wrist")
                         .font(.headline)
                         .foregroundStyle(.white)
                     Text("When the iPhone is playing, the Watch app mirrors Now Playing, transport, volume, rating, and Song Radio. Open Play on the Watch to start a recent or playlist.")

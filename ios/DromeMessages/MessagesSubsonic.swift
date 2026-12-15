@@ -154,7 +154,7 @@ final class MessagesSubsonic {
             URLQueryItem(name: "t", value: token),
             URLQueryItem(name: "s", value: salt),
             URLQueryItem(name: "v", value: "1.16.1"),
-            URLQueryItem(name: "c", value: "Drome"),
+            URLQueryItem(name: "c", value: "Boop"),
             URLQueryItem(name: "f", value: "json"),
         ] + extra
         return components.url

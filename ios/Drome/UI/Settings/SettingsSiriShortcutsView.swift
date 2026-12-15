@@ -16,44 +16,44 @@ struct SettingsSiriShortcutsView: View {
         [
             ShortcutExample(
                 title: "Play anything",
-                phrase: "“Hey Siri, play Bohemian Rhapsody on Drome”",
+                phrase: "“Hey Siri, play Bohemian Rhapsody on Boop”",
                 systemImage: "play.fill",
                 tint: Color(red: 0.95, green: 0.65, blue: 0.22)),
             ShortcutExample(
                 title: "Vibes",
-                phrase: "“Hey Siri, play Chill on Drome”",
+                phrase: "“Hey Siri, play Chill on Boop”",
                 systemImage: "leaf.fill",
                 tint: Color(red: 0.55, green: 0.78, blue: 0.52)),
             ShortcutExample(
                 title: "Playlists",
-                phrase: "“Hey Siri, play Road Trip on Drome”",
+                phrase: "“Hey Siri, play Road Trip on Boop”",
                 systemImage: "music.note.list",
                 tint: Color(red: 0.45, green: 0.62, blue: 0.98)),
             ShortcutExample(
                 title: "Liked songs",
-                phrase: "“Hey Siri, play my liked songs on Drome”",
+                phrase: "“Hey Siri, play my liked songs on Boop”",
                 systemImage: "heart.fill",
                 tint: Color(red: 0.92, green: 0.42, blue: 0.48)),
             ShortcutExample(
                 title: "Shuffle",
-                phrase: "“Hey Siri, shuffle on Drome”",
+                phrase: "“Hey Siri, shuffle on Boop”",
                 systemImage: "shuffle",
                 tint: Color(red: 0.62, green: 0.88, blue: 0.95)),
             ShortcutExample(
                 title: "Continue",
-                phrase: "“Hey Siri, continue on Drome”",
+                phrase: "“Hey Siri, continue on Boop”",
                 systemImage: "clock.arrow.circlepath",
                 tint: Color(red: 0.78, green: 0.74, blue: 0.62)),
             ShortcutExample(
                 title: "Lucky",
-                phrase: "“Hey Siri, play Lucky on Drome”",
+                phrase: "“Hey Siri, play Lucky on Boop”",
                 systemImage: "dice.fill",
                 tint: Color(red: 1.0, green: 0.42, blue: 0.22)),
         ]
     }
 
     private let vibeTiles: [(MoodVibe, String)] = MoodVibe.allCases.map {
-        ($0, "Play \($0.title) on Drome")
+        ($0, "Play \($0.title) on Boop")
     }
 
     var body: some View {
@@ -76,10 +76,10 @@ struct SettingsSiriShortcutsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Talk to Drome like Spotify")
+            Text("Talk to Boop like Spotify")
                 .font(.title2.bold())
                 .foregroundStyle(.white)
-            Text("Shortcuts are ready the moment the app is installed. Use “on Drome” or “in Drome” — Siri matches either.")
+            Text("Shortcuts are ready the moment the app is installed. Use “on Boop” or “in Boop” — Siri matches either.")
                 .font(.subheadline)
                 .foregroundStyle(DromeTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -208,6 +208,6 @@ struct SettingsSiriShortcutsView: View {
         }
         .buttonStyle(.plain)
         .padding(.top, 8)
-        .accessibilityHint("Opens Apple’s Shortcuts app to pin or customize Drome actions.")
+        .accessibilityHint("Opens Apple’s Shortcuts app to pin or customize Boop actions.")
     }
 }

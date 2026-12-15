@@ -35,9 +35,9 @@ func sharePageHTML(headline, title, artist, album, desc, pageURL, coverURL, deep
 <meta property="og:title" content="` + title + `">
 <meta property="og:description" content="` + desc + `">
 <meta property="og:url" content="` + pageURL + `">
-<meta property="og:site_name" content="Drome">
+<meta property="og:site_name" content="Boop">
 <meta property="al:ios:url" content="` + deep + `">
-<meta property="al:ios:app_name" content="Drome">
+<meta property="al:ios:app_name" content="Boop">
 <meta name="apple-itunes-app" content="app-argument=` + deep + `">
 ` + ogImage + `
 <meta name="twitter:card" content="summary_large_image">
@@ -134,8 +134,8 @@ func sharePageHTML(headline, title, artist, album, desc, pageURL, coverURL, deep
         ` + artistHTML + `
         ` + albumLine(album) + `
         <div class="actions">
-          <span class="play">Play in Drome</span>
-          <p class="hint">Opens the Drome app if it’s installed.</p>
+          <span class="play">Play in Boop</span>
+          <p class="hint">Opens the Boop app if it’s installed.</p>
         </div>
       </div>
     </a>

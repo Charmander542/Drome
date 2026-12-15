@@ -110,7 +110,7 @@ struct SettingsView: View {
     private var brandCard: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Drome")
+                Text("Boop")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
                 Text("Offline · Discover · CarPlay · Watch")

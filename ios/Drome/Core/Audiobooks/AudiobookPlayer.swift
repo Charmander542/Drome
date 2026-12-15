@@ -560,7 +560,7 @@ final class AudiobookPlayer: ObservableObject {
         let ms = Int64(offset * 1000)
         Task { [client] in
             do {
-                try await client.createBookmark(songID: songID, positionMs: ms, comment: "Drome audiobook")
+                try await client.createBookmark(songID: songID, positionMs: ms, comment: "Boop audiobook")
                 // One resume point per book: drop the previous file's.
                 if let previous, previous != songID {
                     try? await client.deleteBookmark(songID: previous)

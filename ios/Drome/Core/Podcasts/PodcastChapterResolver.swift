@@ -28,7 +28,7 @@ enum PodcastChapterResolver {
         guard url.scheme == "http" || url.scheme == "https" else { return [] }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        request.setValue("Drome/1.0 (Podcast)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Boop/1.0 (Podcast)", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json+chapters, application/json, */*", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await URLSession.shared.data(for: request)

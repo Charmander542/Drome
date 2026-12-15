@@ -62,7 +62,7 @@ final class RotationManager: ObservableObject {
         let created = try await client.createPlaylist(name: Self.playlistName)
         try? await client.updatePlaylist(
             id: created.id,
-            comment: "Managed by Drome — tracks rated 2 stars or lower are excluded from shuffle and autoplay. Manual adds/removes always win.")
+            comment: "Managed by Boop — tracks rated 2 stars or lower are excluded from shuffle and autoplay. Manual adds/removes always win.")
         playlist = created.asPlaylist
         return created.id
     }

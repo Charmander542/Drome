@@ -115,7 +115,7 @@ func TestHandoffRejections(t *testing.T) {
 		msg    string
 	}{
 		{"self", map[string]any{"to": "Charlie", "song": songJSON("s1", "One")}, http.StatusBadRequest, "yourself"},
-		{"unknown", map[string]any{"to": "nobody", "song": songJSON("s1", "One")}, http.StatusNotFound, "nobody hasn't used Drome"},
+		{"unknown", map[string]any{"to": "nobody", "song": songJSON("s1", "One")}, http.StatusNotFound, "nobody hasn't used Boop"},
 		{"long note", map[string]any{"to": "sam", "note": strings.Repeat("é", handoffNoteMax+1), "song": songJSON("s1", "One")}, http.StatusBadRequest, "up to"},
 		{"no song", map[string]any{"to": "sam"}, http.StatusBadRequest, "song"},
 		{"song without id", map[string]any{"to": "sam", "song": map[string]any{"title": "x"}}, http.StatusBadRequest, "song"},
