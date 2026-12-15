@@ -10,8 +10,8 @@ struct DromeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            // System `UILaunchScreen` hands off to a 0.55s `LaunchSplash` overlay
-            // that starts on the identical frame and never blocks touches.
+            // System `UILaunchScreen` hands off to the `LaunchSplash` intro, which
+            // starts on the identical frame and fades out after ~2.9s (tap skips).
             ZStack {
                 RootView()
                     .environmentObject(env)

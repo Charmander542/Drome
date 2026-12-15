@@ -27,6 +27,8 @@ Adapted files include (non-exhaustive):
     (Aura editorial Made for you cover stack + face framing)
   - ios/Drome/Resources/Fonts/Archivo*.ttf
     (Archivo ExtraCondensed / Expanded, SIL Open Font License — see Archivo-OFL.txt)
+  - ios/Drome/Resources/Fonts/Comfortaa-Bold.ttf
+    (Comfortaa by Johan Aakerlund, SIL Open Font License — see Comfortaa-OFL.txt)
   - ios/Drome/UI/Home/HomeFullLists.swift
     (Home “see all” lists from Aura HomeFullLists pattern)
   - ios/Drome/UI/Home/MixCollageView.swift
@@ -72,6 +74,9 @@ Adapted files include (non-exhaustive):
     (preset list + end-of-track stop from Aura / Spotify-style sleep timer)
   - ios/Drome/UI/Auth/LoginView.swift
     (drifting aurora wash + frosted field chrome from Aura OnboardingView)
+  - ios/Drome/App/LaunchSplash.swift
+    (launch intro: drifting glow bloom, film grain, wordmark entrance and
+     timing from Aura SplashScreen)
   - ios/Drome/UI/Onboarding/OnboardingView.swift
     (accent-only aurora wash + spring page dots from Aura OnboardingView;
      phone-mock teaching pages are Drome’s)
