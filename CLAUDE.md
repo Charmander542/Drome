@@ -95,6 +95,9 @@ xcodebuild -scheme Drome -configuration Debug test -testNamePattern "OnboardingW
 
 ```bash
 cd server && go test ./... -v
+
+# Audio tagger (BPM / ReplayGain / MOOD tags); ffmpeg / Essentia parts skip when missing
+python3 server/audio_tag_test.py
 ```
 
 ## Code Architecture

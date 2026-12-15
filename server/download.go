@@ -43,7 +43,11 @@ type downloadConfig struct {
 	SpotiflacBin   string
 	RetagBin       string
 	GenreBin       string
-	Services       []string
+	// AudioTagBin writes BPM / ReplayGain / MOOD tags after each download
+	// (drome-audio-tag). Empty skips it (DROME_AUDIO_TAG=false).
+	AudioTagBin     string
+	AudioTagTimeout time.Duration
+	Services        []string
 	Timeout        time.Duration
 	MaxAttempts    int
 	RetryBase      time.Duration
@@ -72,6 +76,8 @@ func downloadConfigFromEnv() downloadConfig {
 		SpotiflacBin:     envOr("DROME_SPOTIFLAC_BIN", "mornye"),
 		RetagBin:         envOr("DROME_RETAG_BIN", "drome-retag"),
 		GenreBin:         envOr("DROME_GENRE_BIN", "drome-genre-tag"),
+		AudioTagBin:      envOr("DROME_AUDIO_TAG_BIN", "drome-audio-tag"),
+		AudioTagTimeout:  envDuration("DROME_AUDIO_TAG_TIMEOUT", 20*time.Minute),
 		Timeout:             envDuration("DROME_DOWNLOAD_TIMEOUT", 45*time.Minute),
 		MaxAttempts:         envInt("DROME_DOWNLOAD_MAX_ATTEMPTS", 5),
 		RetryBase:           envDuration("DROME_DOWNLOAD_RETRY_BASE", 2*time.Minute),
@@ -94,6 +100,9 @@ func downloadConfigFromEnv() downloadConfig {
 	}
 	if cfg.MaxAttempts < 1 {
 		cfg.MaxAttempts = 1
+	}
+	if !envBool("DROME_AUDIO_TAG", true) {
+		cfg.AudioTagBin = ""
 	}
 	return cfg
 }
@@ -428,6 +437,12 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 	w.setPhase("lyrics", "fetching synced lyrics")
 	if w.lyrics != nil {
 		w.lyrics.syncRecentAfterDownload(ctx, retagEntry.Title, retagEntry.Artist, retagEntry.Album, started)
+	}
+
+	// Tempo / loudness / mood tags for the Vibe Tuner, before Navidrome scans.
+	w.setPhase("analyze", "measuring tempo, loudness and mood")
+	if err := w.tagAudioRecent(parent, started); err != nil {
+		logf("audio tags id=%d: %v", e.ID, err)
 	}
 
 	logf("download done id=%d — removing from wishlist", e.ID)

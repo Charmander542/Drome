@@ -51,8 +51,32 @@ COPY scripts/requirements-lyrics-align.txt /tmp/requirements-lyrics-align.txt
 RUN pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir -r /tmp/requirements-lyrics-align.txt \
  && rm -f /tmp/requirements-lyrics-align.txt
-RUN chmod 755 /usr/local/bin/drome-download /usr/local/bin/drome-entrypoint /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-books-tag /usr/local/bin/drome-meditation-tag /usr/local/bin/drome-genre-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac \
- && sed -i '1s|^#!.*|#!/usr/bin/env python3|' /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-genre-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac
+# Tempo / loudness / mood tags (drome-audio-tag). Essentia only publishes
+# x86_64 Linux wheels; on other CPUs the tagger still writes ReplayGain
+# (ffmpeg) and skips tempo + mood. Models: MTG-UPF, CC BY-NC-SA 4.0 (NOTICE).
+ARG ESSENTIA_VERSION=2.1b6.dev1389
+COPY essentia-models.sha256 /tmp/essentia-models.sha256
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+      pip install --no-cache-dir "essentia-tensorflow==${ESSENTIA_VERSION}" \
+      && mkdir -p /usr/local/share/drome/essentia-models \
+      && cd /usr/local/share/drome/essentia-models \
+      && base=https://essentia.upf.edu/models \
+      && curl -fsSLO "$base/feature-extractors/discogs-effnet/discogs-effnet-bs64-1.pb" \
+      && curl -fsSLO "$base/feature-extractors/discogs-effnet/discogs-effnet-bs64-1.json" \
+      && for head in mood_happy mood_sad mood_relaxed mood_aggressive mood_party danceability voice_instrumental mood_acoustic mood_electronic; do \
+           curl -fsSLO "$base/classification-heads/$head/$head-discogs-effnet-1.pb" \
+           && curl -fsSLO "$base/classification-heads/$head/$head-discogs-effnet-1.json" || exit 1; \
+         done \
+      && grep -v '^#' /tmp/essentia-models.sha256 | sha256sum -c - \
+      && { python3 -c "import essentia.standard" \
+           || echo "warning: essentia failed to import; drome-audio-tag will write loudness only"; }; \
+    else \
+      echo "essentia: no wheel for $(uname -m); drome-audio-tag will write loudness only"; \
+    fi \
+ && rm -f /tmp/essentia-models.sha256
+COPY audio_tag.py /usr/local/bin/drome-audio-tag
+RUN chmod 755 /usr/local/bin/drome-download /usr/local/bin/drome-entrypoint /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-books-tag /usr/local/bin/drome-meditation-tag /usr/local/bin/drome-genre-tag /usr/local/bin/drome-audio-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac \
+ && sed -i '1s|^#!.*|#!/usr/bin/env python3|' /usr/local/bin/drome-retag /usr/local/bin/drome-place-recording /usr/local/bin/drome-genre-tag /usr/local/bin/drome-audio-tag /usr/local/bin/drome-list-playlist /usr/local/bin/drome-cleanup-library /usr/local/bin/drome-bootstrap-spotiflac
 
 USER drome
 ENV DROME_DB_PATH=/data/drome.db \
@@ -63,6 +87,8 @@ ENV DROME_DB_PATH=/data/drome.db \
     DROME_SPOTIFLAC_LIST_BIN=/usr/local/bin/drome-list-playlist \
     DROME_RETAG_BIN=/usr/local/bin/drome-retag \
     DROME_GENRE_BIN=/usr/local/bin/drome-genre-tag \
+    DROME_AUDIO_TAG_BIN=/usr/local/bin/drome-audio-tag \
+    DROME_AUDIO_MODELS_DIR=/usr/local/share/drome/essentia-models \
     DROME_AUTO_DOWNLOAD=true \
     DROME_DOWNLOAD_MAX_ATTEMPTS=5 \
     DROME_CLEANUP_ENABLED=true \

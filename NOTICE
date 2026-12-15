@@ -85,6 +85,18 @@ Aura remains a separate project; Drome is not affiliated with Aura.
 
 ---------------------------------------------------------------------------
 
+The companion server image installs Essentia (https://essentia.upf.edu),
+Copyright (C) Music Technology Group, Universitat Pompeu Fabra, licensed under
+the GNU Affero General Public License v3.0, and downloads its pre-trained
+Discogs-EffNet embedding and mood / danceability / voice-instrumental /
+acoustic / electronic classifier models, also by the Music Technology Group,
+licensed under Creative Commons BY-NC-SA 4.0 (non-commercial use only; MTG
+offers a commercial license on request). server/audio_tag.py uses them to write
+BPM and MOOD tags. The models are fetched at image build and are not part of
+this repository.
+
+---------------------------------------------------------------------------
+
 This product vendors GRDB.swift 7.11.1 (https://github.com/groue/GRDB.swift),
 Copyright (C) Gwendal Roué and contributors, licensed under the MIT License.
 See ios/Vendor/GRDB.swift/LICENSE. The unused SQLiteCustom submodule is omitted

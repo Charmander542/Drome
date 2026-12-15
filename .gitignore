@@ -21,6 +21,9 @@ server/*.db
 server/*.db-*
 server/data/
 
+# Python (server/audio_tag.py tests)
+__pycache__/
+
 # Local env / secrets
 .env
 data/
