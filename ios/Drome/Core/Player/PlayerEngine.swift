@@ -2032,22 +2032,6 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    private func bufferedAheadSeconds(_ item: AVPlayerItem) -> TimeInterval {
-        let now = item.currentTime()
-        guard now.isNumeric else { return 0 }
-        let nowSec = CMTimeGetSeconds(now)
-        return item.loadedTimeRanges
-            .map(\.timeRangeValue)
-            .compactMap { range -> TimeInterval? in
-                guard range.start.isNumeric, range.duration.isNumeric else { return nil }
-                let start = CMTimeGetSeconds(range.start)
-                let end = start + CMTimeGetSeconds(range.duration)
-                guard end > nowSec, start <= nowSec + 0.25 else { return nil }
-                return end - nowSec
-            }
-            .max() ?? 0
-    }
-
     /// Hold play() until the first packets are buffered so remote audio
     /// doesn't start into an empty pipe (clicks / static / grain).
     /// tvOS uses `waitUntilItemReady` + `retryCurrentAfterDecodeFailure` instead.
@@ -2135,6 +2119,24 @@ final class PlayerEngine: ObservableObject {
         }
     }
     #endif
+
+    /// Seconds buffered past the playhead. Outside the iOS-only block: the
+    /// jam buffer gate uses it on tvOS too.
+    private func bufferedAheadSeconds(_ item: AVPlayerItem) -> TimeInterval {
+        let now = item.currentTime()
+        guard now.isNumeric else { return 0 }
+        let nowSec = CMTimeGetSeconds(now)
+        return item.loadedTimeRanges
+            .map(\.timeRangeValue)
+            .compactMap { range -> TimeInterval? in
+                guard range.start.isNumeric, range.duration.isNumeric else { return nil }
+                let start = CMTimeGetSeconds(range.start)
+                let end = start + CMTimeGetSeconds(range.duration)
+                guard end > nowSec, start <= nowSec + 0.25 else { return nil }
+                return end - nowSec
+            }
+            .max() ?? 0
+    }
 
     /// Local files can start immediately; remote streams need a real buffer.
     private func itemIsSafeToStart(_ item: AVPlayerItem) -> Bool {
