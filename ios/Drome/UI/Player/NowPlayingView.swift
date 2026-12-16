@@ -22,6 +22,8 @@ struct NowPlayingView: View {
     @EnvironmentObject private var sleepTimer: SleepTimerController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// One box for every bottom-row glyph so they share a size and center.
+    @ScaledMetric(relativeTo: .title2) private var bottomBarIconSide: CGFloat = 22
     var onClose: (() -> Void)? = nil
 
     @State private var tab: Pane = .song
@@ -57,9 +59,9 @@ struct NowPlayingView: View {
     @State private var showConnect = false
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
-    @State private var equalizerDetent: PresentationDetent = .medium
+    @State private var equalizerDetent: PresentationDetent = NowPlayingView.preferredEqualizerDetent
     @State private var queueDetent: PresentationDetent = .medium
-    @State private var moreDetent: PresentationDetent = .medium
+    @State private var moreDetent: PresentationDetent = .large
     /// Keyed by song id so a skip (or an add that finishes after one) never
     /// carries the spinner or checkmark onto the next song.
     @State private var wishlistAddingID: String?
@@ -182,8 +184,7 @@ struct NowPlayingView: View {
                             .dromeSession(session)
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
-                                    Button("Close") { showAddToPlaylist = false }
-                                        .foregroundStyle(.white)
+                                    DromeSheetCloseButton { showAddToPlaylist = false }
                                 }
                             }
                             .tint(.white)
@@ -219,10 +220,10 @@ struct NowPlayingView: View {
             .sheet(isPresented: $showEqualizer) {
                 EqualizerSheet(detent: $equalizerDetent)
                     .presentationDetents(
-                        Self.expandableSheetDetents(for: equalizerDetent),
+                        Self.equalizerSheetDetents(selected: equalizerDetent),
                         selection: $equalizerDetent)
                     .presentationDragIndicator(.visible)
-                    .onAppear { equalizerDetent = .medium }
+                    .onAppear { equalizerDetent = Self.preferredEqualizerDetent }
             }
             .sheet(isPresented: $showSleepTimer) {
                 SleepTimerSheet(
@@ -232,8 +233,7 @@ struct NowPlayingView: View {
                     onCleared: { flash("Sleep timer off") }
                 )
                 .environmentObject(sleepTimer)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+                .sleepSheetPresentation()
             }
             .overlay(alignment: .top) {
                 if let flashMessage {
@@ -273,9 +273,11 @@ struct NowPlayingView: View {
         return value
     }
 
-    /// Queue and More both open at large when Dynamic Type is an accessibility size.
+    /// More opens at the large detent so every row, including Keep This Vibe,
+    /// is on screen at Large through xxLarge. Accessibility sizes already
+    /// offer only large.
     private func presentMoreSheet() {
-        moreDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+        moreDetent = .large
         showMoreSheet = true
     }
 
@@ -305,6 +307,27 @@ struct NowPlayingView: View {
         for selection: PresentationDetent
     ) -> Set<PresentationDetent> {
         selection == .large ? [.large] : [.medium, .large]
+    }
+
+    /// SE-class phones (667pt) give the system medium detent about 351pt.
+    /// The preset chips then end past the bottom of the screen. A 420pt
+    /// detent keeps the same docked layout and lands the row on screen.
+    private static var prefersTallerEqualizerDetent: Bool {
+        UIScreen.main.bounds.height <= 700
+    }
+
+    private static var preferredEqualizerDetent: PresentationDetent {
+        prefersTallerEqualizerDetent ? .height(420) : .medium
+    }
+
+    private static func equalizerSheetDetents(
+        selected: PresentationDetent
+    ) -> Set<PresentationDetent> {
+        if selected == .large { return [.large] }
+        if prefersTallerEqualizerDetent {
+            return [.height(420), .large]
+        }
+        return [.medium, .large]
     }
 
     /// Safe area from the key window — GeometryReader reports zero after `.ignoresSafeArea()`.
@@ -580,7 +603,7 @@ struct NowPlayingView: View {
         // stars. A short phone, or XL and up, measures the text and shrinks
         // the cover so the badge cannot draw through the rating.
         let preferredArt = min(contentWidth, max(200, paneHeight * 0.38))
-        let legacyFixed = preferredArt + 56 + 28 + 44 + 72 + 44 + bottomPad
+        let legacyFixed = preferredArt + 74 + 28 + 44 + 72 + 64 + bottomPad
         let legacySlack = paneHeight - legacyFixed
         let legacyAfterMeta = max(10, legacySlack * 0.14)
         let tighten = dynamicTypeSize > .large || legacyAfterMeta < 16
@@ -726,8 +749,9 @@ struct NowPlayingView: View {
         artistH = 20
         badgeH = 16
         #endif
-        let meta = titleH + 4 + artistH + (hideBadge ? 0 : 4 + badgeH)
-        return meta + 32 + 44 + 56 + 36 + bottomPad
+        // Title row is at least 44pt so Download / More keep a full hit target.
+        let meta = max(titleH, 44) + 4 + artistH + (hideBadge ? 0 : 4 + badgeH)
+        return meta + 32 + 44 + 56 + 64 + bottomPad
     }
 
     /// Cover size once the text stack is measured. Never taller than the
@@ -1152,10 +1176,10 @@ struct NowPlayingView: View {
                 HStack(spacing: 4) {
                     if song.isPreview {
                         if session.wishlist != nil {
-                            nowPlayingWishlistButton(for: song, height: 44)
+                            nowPlayingWishlistButton(for: song)
                         }
                     } else {
-                        nowPlayingDownloadButton(for: song, height: 44)
+                        nowPlayingDownloadButton(for: song)
                     }
                     Button {
                         presentMoreSheet()
@@ -1164,7 +1188,7 @@ struct NowPlayingView: View {
                             .font(.title3.weight(.bold))
                             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                             .foregroundStyle(.white)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1184,10 +1208,11 @@ struct NowPlayingView: View {
         // artist line doesn't jump when the ellipsis HStack recenters.
         let titleLineHeight = UIFont.preferredFont(forTextStyle: .title3).lineHeight + 2
 
-        return HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 4) {
                 // Tap title → album on the tab stack (mini player stays).
-                HStack(alignment: .center, spacing: 6) {
+                // Download / More are 44pt targets beside the title. The title
+                // gives up width first so the hit areas stay full size.
+                HStack(alignment: .center, spacing: 8) {
                     Group {
                         if let song, let albumId = song.albumId, !albumId.isEmpty {
                             Button {
@@ -1212,9 +1237,31 @@ struct NowPlayingView: View {
                     }
                     .layoutPriority(1)
 
-                    Spacer(minLength: 0)
+                    if let song {
+                        HStack(spacing: 8) {
+                            if song.isPreview {
+                                if session.wishlist != nil {
+                                    nowPlayingWishlistButton(for: song)
+                                }
+                            } else {
+                                nowPlayingDownloadButton(for: song)
+                            }
+                            Button {
+                                presentMoreSheet()
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("More")
+                            .accessibilityIdentifier("drome.nowplaying.more")
+                        }
+                    }
                 }
-                .frame(height: titleLineHeight)
+                .frame(minHeight: max(titleLineHeight, 44))
 
                 // Each credited artist name is independently tappable.
                 if let song {
@@ -1249,35 +1296,10 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: 48, alignment: .topLeading)
-
-            if let song {
-                HStack(spacing: 2) {
-                    if song.isPreview {
-                        if session.wishlist != nil {
-                            nowPlayingWishlistButton(for: song, height: titleLineHeight)
-                        }
-                    } else {
-                        nowPlayingDownloadButton(for: song, height: titleLineHeight)
-                    }
-                    Button {
-                        presentMoreSheet()
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: titleLineHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("More")
-                    .accessibilityIdentifier("drome.nowplaying.more")
-                }
-            }
-        }
     }
 
     @ViewBuilder
-    private func nowPlayingWishlistButton(for song: Song, height: CGFloat) -> some View {
+    private func nowPlayingWishlistButton(for song: Song) -> some View {
         let wishlistAdding = wishlistAddingID == song.id
         let wishlistAdded = wishlistAddedIDs.contains(song.id)
         Button {
@@ -1295,7 +1317,7 @@ struct NowPlayingView: View {
                         .foregroundStyle(wishlistAdded ? DromeTheme.accent : Color.white.opacity(0.7))
                 }
             }
-            .frame(minWidth: 36, minHeight: height)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1318,7 +1340,7 @@ struct NowPlayingView: View {
     }
 
     @ViewBuilder
-    private func nowPlayingDownloadButton(for song: Song, height: CGFloat) -> some View {
+    private func nowPlayingDownloadButton(for song: Song) -> some View {
         let downloaded = downloads.isDownloaded(song.id)
         let busy = downloads.isBusy(song.id)
         Button {
@@ -1345,7 +1367,7 @@ struct NowPlayingView: View {
                         .foregroundStyle(downloaded ? DromeTheme.muted : Color.white.opacity(0.7))
                 }
             }
-            .frame(minWidth: 36, minHeight: height)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1539,7 +1561,10 @@ struct NowPlayingView: View {
     }
 
     private var standardTransport: some View {
-        HStack(spacing: 36) {
+        // Shuffle and repeat sit on the 24pt content inset (the parent frames
+        // this row to that width). Flexible gaps keep prev/next off those
+        // 44pt targets instead of letting a fixed spacing spill past the inset.
+        HStack(spacing: 0) {
             Button {
                 player.cycleShuffleMode()
                 flash(player.shuffleMode.userLabel)
@@ -1547,7 +1572,8 @@ struct NowPlayingView: View {
                 Image(systemName: "shuffle")
                     .font(.title3)
                     .foregroundStyle(shuffleColor)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                     .overlay(alignment: .topTrailing) {
                         if player.shuffleMode == .smart {
                             Image(systemName: "star.fill")
@@ -1557,9 +1583,12 @@ struct NowPlayingView: View {
                         }
                     }
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(player.shuffleMode.userLabel)
             .accessibilityHint(player.shuffleMode.userHint)
             .accessibilityIdentifier("drome.nowplaying.shuffle")
+
+            Spacer(minLength: 12)
 
             Button {
                 if session.connect?.isRemote == true {
@@ -1571,9 +1600,14 @@ struct NowPlayingView: View {
                 Image(systemName: "backward.fill")
                     .font(.title)
                     .foregroundStyle(.white)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .disabled(artSwipeAnimating)
             .accessibilityLabel("Previous track")
+
+            Spacer(minLength: 12)
 
             Button {
                 if session.connect?.isRemote == true {
@@ -1596,6 +1630,8 @@ struct NowPlayingView: View {
             .accessibilityLabel(transportPlaying ? "Pause" : "Play")
             .accessibilityIdentifier("drome.nowplaying.transport.play")
 
+            Spacer(minLength: 12)
+
             Button {
                 if session.connect?.isRemote == true {
                     Task { await session.connect?.sendRemote(ConnectCommandType.next) }
@@ -1606,16 +1642,23 @@ struct NowPlayingView: View {
                 Image(systemName: "forward.fill")
                     .font(.title)
                     .foregroundStyle(.white)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .disabled(artSwipeAnimating)
             .accessibilityLabel("Next track")
+
+            Spacer(minLength: 12)
 
             Button { player.cycleRepeatMode() } label: {
                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                     .font(.title3)
                     .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.7) : DromeTheme.accent)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(
                 player.repeatMode == .off ? "Repeat off"
                 : player.repeatMode == .one ? "Repeat one" : "Repeat all")
@@ -1805,76 +1848,94 @@ struct NowPlayingView: View {
     }
 
     private var standardBottomBar: some View {
-        HStack {
-            Spacer(minLength: 0)
-            Button { showAddToPlaylist = true } label: {
-                Image(systemName: "text.badge.plus")
-                    .font(.title2)
-                    .foregroundStyle(Color.white.opacity(0.6))
-            }
-            .disabled(player.current?.song == nil)
-            .accessibilityLabel("Add to playlist")
-            .accessibilityIdentifier("drome.nowplaying.add-playlist")
+        // Equal slots inside the 24pt content inset. Each glyph shares one
+        // box so the row lines up; the slot is the 44pt hit target.
+        HStack(spacing: 0) {
+            standardBottomButton(
+                systemImage: "text.badge.plus",
+                label: "Add to playlist",
+                identifier: "drome.nowplaying.add-playlist",
+                disabled: player.current?.song == nil
+            ) { showAddToPlaylist = true }
 
-            Spacer(minLength: 0)
-            Button { showQueue = true } label: {
-                Image(systemName: "list.bullet")
-                    .font(.title2)
-                    .foregroundStyle(Color.white.opacity(0.6))
-            }
-            .accessibilityLabel("Queue")
-            .accessibilityIdentifier("drome.nowplaying.queue")
+            standardBottomButton(
+                systemImage: "list.bullet",
+                label: "Queue",
+                identifier: "drome.nowplaying.queue"
+            ) { showQueue = true }
 
-            Spacer(minLength: 0)
-            Button { showSleepTimer = true } label: {
-                Image(systemName: sleepTimer.isActive ? "moon.fill" : "moon.zzz")
-                    .font(.title2)
-                    .foregroundStyle(sleepTimer.isActive ? DromeTheme.accent : Color.white.opacity(0.6))
-            }
-            .accessibilityLabel(sleepTimer.isActive ? "Sleep timer active" : "Sleep timer")
-            .accessibilityIdentifier("drome.nowplaying.sleep")
+            standardBottomButton(
+                systemImage: sleepTimer.isActive ? "moon.fill" : "moon.zzz",
+                tint: sleepTimer.isActive ? DromeTheme.accent : Color.white.opacity(0.6),
+                label: sleepTimer.isActive ? "Sleep timer active" : "Sleep timer",
+                identifier: "drome.nowplaying.sleep"
+            ) { showSleepTimer = true }
 
-            Spacer(minLength: 0)
-            Button { showConnect = true } label: {
-                Image(systemName: session.connect?.isRemote == true
-                      ? "speaker.wave.2.fill"
-                      : "hifispeaker.2.fill")
-                    .font(.title2)
-                    .foregroundStyle(session.connect?.isRemote == true ? DromeTheme.accent : Color.white.opacity(0.6))
-            }
-            .accessibilityLabel(session.connect != nil ? "Connect and AirPlay" : "AirPlay")
-            .accessibilityIdentifier("drome.nowplaying.connect")
+            standardBottomButton(
+                systemImage: session.connect?.isRemote == true
+                    ? "speaker.wave.2.fill"
+                    : "hifispeaker.2.fill",
+                tint: session.connect?.isRemote == true ? DromeTheme.accent : Color.white.opacity(0.6),
+                label: session.connect != nil ? "Connect and AirPlay" : "AirPlay",
+                identifier: "drome.nowplaying.connect"
+            ) { showConnect = true }
 
-            Spacer(minLength: 0)
-            Button { showEqualizer = true } label: {
-                Image(systemName: "slider.vertical.3")
-                    .font(.title2)
-                    .foregroundStyle(
-                        AudioFXPreferences.equalizerEnabled ? DromeTheme.accent : Color.white.opacity(0.6)
-                    )
-            }
-            .accessibilityLabel("Equalizer")
-            .accessibilityIdentifier("drome.nowplaying.eq")
+            standardBottomButton(
+                systemImage: "slider.vertical.3",
+                tint: AudioFXPreferences.equalizerEnabled ? DromeTheme.accent : Color.white.opacity(0.6),
+                label: "Equalizer",
+                identifier: "drome.nowplaying.eq"
+            ) { showEqualizer = true }
 
-            Spacer(minLength: 0)
-            Button {
+            standardBottomButton(
+                systemImage: "square.and.arrow.up",
+                label: "Share",
+                identifier: "drome.nowplaying.share",
+                disabled: player.current?.song == nil
+            ) {
                 if let song = player.current?.song {
                     SongShare.present(song: song)
                 }
-            } label: {
-                // Arrow sits above the square — nudge up so the square’s bottom
-                // lines up with the other glyphs instead of sharing a midpoint.
-                Image(systemName: "square.and.arrow.up")
-                    .font(.title2)
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .offset(y: -2)
             }
-            .disabled(player.current?.song == nil)
-            .accessibilityLabel("Share")
-            .accessibilityIdentifier("drome.nowplaying.share")
-            Spacer(minLength: 0)
         }
-        .frame(height: 44)
+        .padding(.vertical, 10)
+    }
+
+    private func standardBottomButton(
+        systemImage: String,
+        tint: Color = Color.white.opacity(0.6),
+        label: String,
+        identifier: String,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        let side = min(max(bottomBarIconSide, 20), 28)
+        return Button(action: action) {
+            Image(systemName: systemImage)
+                .resizable()
+                .scaledToFit()
+                .frame(width: side, height: side)
+                .scaleEffect(bottomGlyphScale(systemImage))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+
+    /// Symbols fitted in the shared box. Queue's widest side is already ~22pt.
+    /// Share's tallest side is ~20.6; 1.06 brings it to ~21.8, in line with
+    /// the other glyphs (about 21–22 on their largest side).
+    private func bottomGlyphScale(_ systemImage: String) -> CGFloat {
+        switch systemImage {
+        case "square.and.arrow.up":
+            return 1.06
+        default:
+            return 1
+        }
     }
 
     private var lyricsPane: some View {
@@ -2350,8 +2411,7 @@ struct NowPlayingMoreSheet: View {
             .accessibilityIdentifier("drome.nowplaying.more.sheet")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { isPresented = false }
-                        .foregroundStyle(.white)
+                    DromeSheetCloseButton { isPresented = false }
                 }
             }
             .tint(.white)

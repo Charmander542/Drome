@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Sleep timer half-sheet — compact duration chips (fits the same `.medium`
-/// detent as EQ / Connect) instead of a tall radio list.
-/// Chip grid pattern adapted from Blinkist-style pill selectors:
+/// Sleep timer sheet — duration chips plus the fade / shake toggles.
+/// Opens tall enough to show every option without scrolling (see
+/// `sleepSheetPresentation`). Chip grid pattern adapted from Blinkist-style
+/// pill selectors:
 /// https://mobbin.com/screens/e3328e46-be3d-41b2-8731-9fa04b4300bb
 struct SleepTimerSheet: View {
     @EnvironmentObject private var sleepTimer: SleepTimerController
@@ -23,66 +24,18 @@ struct SleepTimerSheet: View {
     @State private var bedtimeEnd = SleepTimerPreferences.bedtimeEndHour
     @State private var bedtimeMinutes = SleepTimerPreferences.bedtimeMinutes
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(), spacing: 10),
-        count: 3
-    )
-
     var body: some View {
         NavigationStack {
             ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if sleepTimer.isActive {
-                    statusBanner
-                }
-
-                Text("Stop audio in")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DromeTheme.muted)
-
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(SleepTimerController.presets, id: \.self) { minutes in
-                        durationChip(minutes: minutes)
-                    }
-                }
-
-                fullWidthChip(
-                    title: endOfTrackTitle,
-                    selected: sleepTimer.isEndOfTrack,
-                    systemImage: "forward.end"
-                ) {
-                    sleepTimer.scheduleEndOfTrack()
-                    onSet?(0)
-                    dismiss()
-                }
-
-                fullWidthChip(
-                    title: "Off",
-                    selected: !sleepTimer.isActive,
-                    systemImage: "moon.zzz",
-                    muted: true
-                ) {
-                    if sleepTimer.isActive {
-                        sleepTimer.cancel()
-                        onCleared?()
-                    }
-                    dismiss()
-                }
-
-                options
+                optionsColumn
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, alignment: .top)
-            }
+            .scrollBounceBehavior(.basedOnSize)
             .background(DromeTheme.background.ignoresSafeArea())
             .navigationTitle("Sleep timer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(.white)
+                    DromeSheetCloseButton { dismiss() }
                 }
             }
             .tint(.white)
@@ -90,6 +43,74 @@ struct SleepTimerSheet: View {
             .accessibilityIdentifier("drome.sleep.screen")
         }
         .presentationBackground(DromeTheme.background)
+    }
+
+    /// Two rows of three. A lazy grid inside the scroll view reports a bad height.
+    private var presetRows: [[Int]] {
+        let presets = SleepTimerController.presets
+        return stride(from: 0, to: presets.count, by: 3).map { start in
+            Array(presets[start..<min(start + 3, presets.count)])
+        }
+    }
+
+    /// Ideal height of the options (not the nav bar). The presentation reads
+    /// this and opens a detent tall enough to show the toggles.
+    private var optionsColumn: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if sleepTimer.isActive {
+                statusBanner
+            }
+
+            Text("Stop audio in")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DromeTheme.muted)
+
+            VStack(spacing: 8) {
+                ForEach(presetRows, id: \.self) { row in
+                    HStack(spacing: 8) {
+                        ForEach(row, id: \.self) { minutes in
+                            durationChip(minutes: minutes)
+                        }
+                    }
+                }
+            }
+
+            fullWidthChip(
+                title: endOfTrackTitle,
+                selected: sleepTimer.isEndOfTrack,
+                systemImage: "forward.end"
+            ) {
+                sleepTimer.scheduleEndOfTrack()
+                onSet?(0)
+                dismiss()
+            }
+
+            fullWidthChip(
+                title: "Off",
+                selected: !sleepTimer.isActive,
+                systemImage: "moon.zzz",
+                muted: true
+            ) {
+                if sleepTimer.isActive {
+                    sleepTimer.cancel()
+                    onCleared?()
+                }
+                dismiss()
+            }
+
+            options
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        // Ideal height only — a stretched column would report the detent and grow forever.
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(key: SleepTimerContentHeightKey.self, value: geo.size.height)
+            }
+        }
     }
 
     // MARK: Options
@@ -142,7 +163,7 @@ struct SleepTimerSheet: View {
             }
         }
         .tint(DromeTheme.accent)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
     }
 
     private func bedtimeRow(
@@ -209,8 +230,9 @@ struct SleepTimerSheet: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(.bold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(selected ? DromeTheme.accent : DromeTheme.elevated2)
@@ -245,8 +267,7 @@ struct SleepTimerSheet: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(selected && !muted
@@ -264,5 +285,87 @@ struct SleepTimerSheet: View {
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct SleepTimerContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+extension View {
+    /// Sizes the sleep sheet to its options, up to the large detent, so the
+    /// fade and shake toggles are on screen at Large through xxLarge.
+    func sleepSheetPresentation() -> some View {
+        modifier(SleepSheetPresentationModifier())
+    }
+}
+
+private struct SleepSheetPresentationModifier: ViewModifier {
+    /// Tall enough for the toggles at xxLarge before the real height arrives.
+    /// Measurement then hugs the content, or switches to large when it doesn't fit.
+    @State private var fittedHeight: CGFloat? = 640
+    @State private var detent: PresentationDetent = .height(640)
+    @State private var appliedContentHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(SleepTimerContentHeightKey.self) { height in
+                guard height > 1, abs(height - appliedContentHeight) > 8 else { return }
+                let resolved = Self.resolve(contentHeight: height)
+                var txn = Transaction()
+                txn.disablesAnimations = true
+                withTransaction(txn) {
+                    appliedContentHeight = height
+                    fittedHeight = resolved.fitted
+                    detent = resolved.detent
+                }
+            }
+            .presentationDetents(detentSet, selection: $detent)
+            .presentationDragIndicator(.visible)
+    }
+
+    private var detentSet: Set<PresentationDetent> {
+        if let fittedHeight {
+            return [.height(fittedHeight), .large]
+        }
+        return [.large]
+    }
+
+    private struct ResolvedDetent: Equatable {
+        var detent: PresentationDetent
+        /// Non-nil when `detent` is a custom height that must also be in the set.
+        var fitted: CGFloat?
+    }
+
+    /// Nav bar + grabber + a little air under the last row, plus the home indicator.
+    private static func resolve(contentHeight height: CGFloat) -> ResolvedDetent {
+        sheetDetent(needed: height + 112 + bottomSafeInset)
+    }
+
+    private static func sheetDetent(needed: CGFloat) -> ResolvedDetent {
+        let screen = screenHeight
+        if needed >= screen - 8 {
+            return ResolvedDetent(detent: .large, fitted: nil)
+        }
+        let value = min(needed, screen - 8)
+        return ResolvedDetent(detent: .height(value), fitted: value)
+    }
+
+    private static var screenHeight: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+        let height = window?.bounds.height ?? 0
+        return height > 1 ? height : 852
+    }
+
+    private static var bottomSafeInset: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+        return window?.safeAreaInsets.bottom ?? 0
     }
 }

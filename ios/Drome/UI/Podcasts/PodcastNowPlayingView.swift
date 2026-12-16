@@ -124,8 +124,7 @@ struct PodcastNowPlayingView: View {
                     onCleared: { flash("Sleep timer off") }
                 )
                 .environmentObject(sleepTimer)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+                .sleepSheetPresentation()
             }
             .sheet(isPresented: $showOutput) {
                 AudioOutputSheet()

@@ -53,8 +53,7 @@ struct QueueView: View {
             .accessibilityIdentifier("drome.queue.screen")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(.white)
+                    QueueSheetCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear", role: .destructive) { player.clearQueue() }
@@ -92,10 +91,16 @@ struct QueueView: View {
                 player.jump(to: item)
             }
 
-            Image(systemName: "line.3.horizontal")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(DromeTheme.muted)
-                .frame(minWidth: 44, minHeight: 48)
+            // The glyph is ~18pt. Medium detents scale the sheet by about 4%,
+            // so a 46pt-wide slot measures at least 44pt on screen.
+            Color.clear
+                .frame(width: 46, height: 48)
+                .overlay {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .accessibilityHidden(true)
+                }
                 .overlay {
                     QueueDragHandle(
                         onBegan: {
@@ -114,7 +119,9 @@ struct QueueView: View {
                     )
                 }
                 .contentShape(Rectangle())
-            .accessibilityLabel("Reorder")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Reorder")
+                .accessibilityAddTraits(.isButton)
         }
         .opacity(drag?.id == item.id ? 0.72 : 1)
         .listRowBackground(DromeTheme.background)
@@ -142,6 +149,32 @@ struct QueueView: View {
     }
 }
 
+/// Close for the queue sheet.
+///
+/// Sleep, EQ, and Connect use `DromeSheetCloseButton`. This path-based
+/// `NavigationStack` turns that control (`Button` + `systemImage` +
+/// `iconOnly`) into a system image item: about 41×42pt and absent from the
+/// accessibility tree. A `Button` whose label is the 46pt frame stays the
+/// hit target and is exposed with the label "Close".
+private struct QueueSheetCloseButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .accessibilityLabel("Close")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityRespondsToUserInteraction(true)
+    }
+}
+
 private struct HandleDrag {
     var id: UUID
     var origin: Int
@@ -164,6 +197,7 @@ private struct QueueDragHandle: UIViewRepresentable {
         let view = AttachView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
+        view.isAccessibilityElement = false
         let pan = UIPanGestureRecognizer(target: context.coordinator,
                                          action: #selector(Coordinator.handlePan(_:)))
         pan.delegate = context.coordinator

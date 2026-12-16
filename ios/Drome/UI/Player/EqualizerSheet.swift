@@ -22,7 +22,10 @@ struct EqualizerSheet: View {
 
     private var isExpanded: Bool { detent == .large }
     /// Medium keeps faders compact so the bottom dock has room; large stretches.
-    private var trackHeight: CGFloat { isExpanded ? 176 : 128 }
+    /// 46pt chips measure at least 44pt after the medium detent's ~4% scale.
+    private var trackHeight: CGFloat { isExpanded ? 176 : 112 }
+    /// Medium-detent sheets render about 4% smaller than layout points.
+    private let chipMinHeight: CGFloat = 46
     private var eqIsOn: Bool { !AudioFXPreferences.bandsAreFlat(bands) }
 
     private var builtInPresets: [(String, [Float])] {
@@ -44,8 +47,7 @@ struct EqualizerSheet: View {
             .accessibilityIdentifier("drome.equalizer.screen")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(.white)
+                    DromeSheetCloseButton { dismiss() }
                 }
             }
             .tint(.white)
@@ -92,16 +94,6 @@ struct EqualizerSheet: View {
             .padding(.top, 14)
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                Rectangle()
-                    .fill(DromeTheme.elevated.opacity(0.72))
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.06))
-                            .frame(height: 1)
-                    }
-                    .ignoresSafeArea(edges: .bottom)
-            }
         }
         .safeAreaPadding(.bottom, 6)
     }
@@ -185,7 +177,7 @@ struct EqualizerSheet: View {
                 .foregroundStyle(DromeTheme.muted)
                 .padding(.horizontal, 16)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 ForEach(0..<AudioFXPreferences.savedSlotCount, id: \.self) { index in
                     savedSlotChip(index: index)
                 }
@@ -210,9 +202,9 @@ struct EqualizerSheet: View {
                     Text(slot.name)
                         .font(.caption.weight(.bold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: chipMinHeight)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(selected ? DromeTheme.accent : DromeTheme.elevated2)
@@ -252,8 +244,7 @@ struct EqualizerSheet: View {
                         .labelStyle(.titleAndIcon)
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: chipMinHeight)
                         .foregroundStyle(.white.opacity(0.75))
                         .background {
                             ZStack {
@@ -275,7 +266,7 @@ struct EqualizerSheet: View {
 
     private var presetCarousel: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 ForEach(builtInPresets, id: \.0) { name, bands in
                     Button {
                         applyBuiltInPreset(name)
@@ -285,10 +276,11 @@ struct EqualizerSheet: View {
                                 .frame(width: 36, height: 22)
                             Text(name)
                                 .font(.caption.weight(.bold))
+                                .lineLimit(1)
                         }
-                        .padding(.leading, 10)
-                        .padding(.trailing, 12)
-                        .padding(.vertical, 8)
+                        .padding(.leading, 12)
+                        .padding(.trailing, 14)
+                        .frame(minHeight: chipMinHeight)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(preset == name ? DromeTheme.accent : DromeTheme.elevated2)
@@ -619,7 +611,9 @@ private struct EQFader: View {
             Text(String(format: "%+.0f", value))
                 .font(.caption2.monospacedDigit().weight(.bold))
                 .foregroundStyle(value == 0 ? DromeTheme.muted : DromeTheme.accent)
-                .frame(height: gainLabelHeight)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(minHeight: gainLabelHeight)
                 .opacity(dragging || value != 0 ? 1 : 0.55)
                 .animation(.easeOut(duration: 0.15), value: value)
 
@@ -679,9 +673,11 @@ private struct EQFader: View {
             .frame(height: trackHeight)
 
             Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.7))
-                .frame(height: hzLabelHeight)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: hzLabelHeight)
         }
         .accessibilityLabel("\(label) Hz")
         .accessibilityValue(String(format: "%+.0f dB", value))

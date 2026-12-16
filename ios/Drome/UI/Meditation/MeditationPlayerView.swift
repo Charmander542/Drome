@@ -142,8 +142,7 @@ struct MeditationPlayerView: View {
                 onCleared: { flash("Sleep timer off") },
                 endOfTrackTitle: "End of session")
                 .environmentObject(sleepTimer)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .sleepSheetPresentation()
         }
     }
 

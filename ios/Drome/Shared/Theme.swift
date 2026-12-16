@@ -533,6 +533,34 @@ struct AccessibilityCappedMetric<Content: View>: View {
     }
 }
 
+#if os(iOS)
+/// Toolbar Close control.
+///
+/// Medium-detent sheets scale their content by about 4%, so a 46pt box
+/// measures at least 44pt on screen. The control is an xmark rather than the
+/// word "Close": the nav-bar pill is a fixed width and truncates that word
+/// to "Clo…" at xLarge and "Cl…" at xxLarge. VoiceOver still says "Close".
+struct DromeSheetCloseButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        // A titled button stays in the accessibility tree. An image-only
+        // plain button was missing there on the Queue sheet. iconOnly keeps
+        // the xmark on screen; the title is what VoiceOver reads.
+        Button("Close", systemImage: "xmark", action: action)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 17, weight: .semibold))
+            .frame(width: 46, height: 46)
+            .contentShape(Rectangle())
+            .buttonStyle(.borderless)
+            .fixedSize()
+            .foregroundStyle(.white)
+            .accessibilityLabel("Close")
+            .accessibilityAddTraits(.isButton)
+    }
+}
+#endif
+
 private struct AccessibilityCappedMetricInner<Content: View>: View {
     var base: CGFloat
     var relativeTo: Font.TextStyle
