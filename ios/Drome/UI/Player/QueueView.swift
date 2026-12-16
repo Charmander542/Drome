@@ -91,10 +91,10 @@ struct QueueView: View {
                 player.jump(to: item)
             }
 
-            // The glyph is ~18pt. The clear slot is the accessibility / hit
-            // frame so the reorder control reports a 44pt-wide target.
+            // The glyph is ~18pt. Medium detents scale the sheet by about 4%,
+            // so a 46pt-wide slot measures at least 44pt on screen.
             Color.clear
-                .frame(width: 44, height: 48)
+                .frame(width: 46, height: 48)
                 .overlay {
                     Image(systemName: "line.3.horizontal")
                         .font(.body.weight(.semibold))

@@ -22,8 +22,10 @@ struct EqualizerSheet: View {
 
     private var isExpanded: Bool { detent == .large }
     /// Medium keeps faders compact so the bottom dock has room; large stretches.
-    /// Medium gives a little track height back so the 44pt preset row still fits.
+    /// 46pt chips measure at least 44pt after the medium detent's ~4% scale.
     private var trackHeight: CGFloat { isExpanded ? 176 : 112 }
+    /// Medium-detent sheets render about 4% smaller than layout points.
+    private let chipMinHeight: CGFloat = 46
     private var eqIsOn: Bool { !AudioFXPreferences.bandsAreFlat(bands) }
 
     private var builtInPresets: [(String, [Float])] {
@@ -212,7 +214,7 @@ struct EqualizerSheet: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: chipMinHeight)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(selected ? DromeTheme.accent : DromeTheme.elevated2)
@@ -252,7 +254,7 @@ struct EqualizerSheet: View {
                         .labelStyle(.titleAndIcon)
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: chipMinHeight)
                         .foregroundStyle(.white.opacity(0.75))
                         .background {
                             ZStack {
@@ -288,7 +290,7 @@ struct EqualizerSheet: View {
                         }
                         .padding(.leading, 12)
                         .padding(.trailing, 14)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: chipMinHeight)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(preset == name ? DromeTheme.accent : DromeTheme.elevated2)

@@ -83,7 +83,7 @@ struct SongRow: View {
                 showActions = true
             } label: {
                 Color.clear
-                    .frame(width: 44, height: 44)
+                    .frame(width: 46, height: 46)
                     .overlay {
                         Image(systemName: "ellipsis")
                             .font(.body.weight(.semibold))
@@ -92,8 +92,9 @@ struct SongRow: View {
                     .contentShape(Rectangle())
             }
             // Borderless so the List doesn't route the whole row's tap here.
+            // 46pt measures at least 44pt in a medium-detent sheet (~4% scale).
             .buttonStyle(.borderless)
-            .frame(width: 44, height: 44)
+            .frame(width: 46, height: 46)
             .contentShape(Rectangle())
             .accessibilityLabel("More actions")
         }

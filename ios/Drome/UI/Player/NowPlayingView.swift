@@ -59,7 +59,7 @@ struct NowPlayingView: View {
     @State private var showConnect = false
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
-    @State private var equalizerDetent: PresentationDetent = .medium
+    @State private var equalizerDetent: PresentationDetent = NowPlayingView.preferredEqualizerDetent
     @State private var queueDetent: PresentationDetent = .medium
     @State private var moreDetent: PresentationDetent = .large
     /// Keyed by song id so a skip (or an add that finishes after one) never
@@ -220,10 +220,10 @@ struct NowPlayingView: View {
             .sheet(isPresented: $showEqualizer) {
                 EqualizerSheet(detent: $equalizerDetent)
                     .presentationDetents(
-                        Self.expandableSheetDetents(for: equalizerDetent),
+                        Self.equalizerSheetDetents(selected: equalizerDetent),
                         selection: $equalizerDetent)
                     .presentationDragIndicator(.visible)
-                    .onAppear { equalizerDetent = .medium }
+                    .onAppear { equalizerDetent = Self.preferredEqualizerDetent }
             }
             .sheet(isPresented: $showSleepTimer) {
                 SleepTimerSheet(
@@ -307,6 +307,27 @@ struct NowPlayingView: View {
         for selection: PresentationDetent
     ) -> Set<PresentationDetent> {
         selection == .large ? [.large] : [.medium, .large]
+    }
+
+    /// SE-class phones (667pt) give the system medium detent about 351pt.
+    /// The preset chips then end past the bottom of the screen. A 420pt
+    /// detent keeps the same docked layout and lands the row on screen.
+    private static var prefersTallerEqualizerDetent: Bool {
+        UIScreen.main.bounds.height <= 700
+    }
+
+    private static var preferredEqualizerDetent: PresentationDetent {
+        prefersTallerEqualizerDetent ? .height(420) : .medium
+    }
+
+    private static func equalizerSheetDetents(
+        selected: PresentationDetent
+    ) -> Set<PresentationDetent> {
+        if selected == .large { return [.large] }
+        if prefersTallerEqualizerDetent {
+            return [.height(420), .large]
+        }
+        return [.medium, .large]
     }
 
     /// Safe area from the key window — GeometryReader reports zero after `.ignoresSafeArea()`.
@@ -1894,6 +1915,9 @@ struct NowPlayingView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: side, height: side)
+                // list.bullet is short and square.and.arrow.up is narrow in
+                // the shared box. Scale those two so the ink matches.
+                .scaleEffect(bottomGlyphScale(systemImage))
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
@@ -1902,6 +1926,17 @@ struct NowPlayingView: View {
         .disabled(disabled)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
+    }
+
+    /// SF Symbols fitted in one square still don't share visual weight.
+    /// Queue (`list.bullet`) is short; Share (`square.and.arrow.up`) is narrow.
+    private func bottomGlyphScale(_ systemImage: String) -> CGFloat {
+        switch systemImage {
+        case "list.bullet", "square.and.arrow.up":
+            return 1.25
+        default:
+            return 1
+        }
     }
 
     private var lyricsPane: some View {
