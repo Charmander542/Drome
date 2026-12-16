@@ -19,7 +19,9 @@ import (
 var yearSuffixAlbum = regexp.MustCompile(`\s*[\(\[]?(?:19|20)\d{2}[\)\]]?\s*$`)
 
 // Edition suffixes so "Starboy" and "Starboy (Deluxe)" share one album identity.
-var editionSuffixAlbum = regexp.MustCompile(`(?i)\s*[\(\[]?\s*(?:deluxe(?:\s+edition)?|expanded(?:\s+edition)?|(?:super\s+)?deluxe|bonus\s+track\s+version|digital\s+(?:deluxe|version)|remaster(?:ed)?(?:\s+edition)?|anniversary(?:\s+edition)?|explicit\s+version|clean\s+version|extended\s+edition)\s*[\)\]]?\s*$`)
+// A number may lead ("10th Anniversary Edition", "2011 Remaster"), and an
+// anniversary may come with another edition ("25th Anniversary Super Deluxe").
+var editionSuffixAlbum = regexp.MustCompile(`(?i)\s*[\(\[]?\s*(?:(?:\d{1,3}(?:st|nd|rd|th)|(?:19|20)\d{2})\s+)?(?:anniversary\s+)?(?:deluxe(?:\s+edition)?|expanded(?:\s+edition)?|(?:super\s+)?deluxe(?:\s+edition)?|bonus\s+track\s+version|digital\s+(?:deluxe|version)|remaster(?:ed)?(?:\s+edition)?|anniversary(?:\s+edition)?|explicit\s+version|clean\s+version|extended\s+edition)\s*[\)\]]?\s*$`)
 
 type recordingQuery struct {
 	Title          string

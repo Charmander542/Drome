@@ -10,7 +10,10 @@ func TestNormalizeAlbumNameStripsEditions(t *testing.T) {
 		{"Starboy (Deluxe)", "starboy"},
 		{"Starboy (Deluxe Edition)", "starboy"},
 		{"Random Access Memories (10th Anniversary Edition)", "random access memories"},
+		{"Nevermind (30th Anniversary Super Deluxe)", "nevermind"},
+		{"Abbey Road (2019 Remaster)", "abbey road"},
 		{"After Hours (2020)", "after hours"},
+		{"21st Century Breakdown", "21st century breakdown"},
 	}
 	for _, tc := range cases {
 		if got := normalizeAlbumName(tc.in); got != tc.want {
