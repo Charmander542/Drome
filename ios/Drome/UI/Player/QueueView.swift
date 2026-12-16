@@ -50,9 +50,19 @@ struct QueueView: View {
             .scrollDisabled(drag != nil)
             .navigationTitle("Queue")
             .navigationBarTitleDisplayMode(.inline)
+            // Root of a path stack still installs back-button accessibility.
+            // Hiding it leaves the leading slot for Close. Pushed album and
+            // artist pages keep their own Back button.
+            .navigationBarBackButtonHidden(true)
             .accessibilityIdentifier("drome.queue.screen")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                // `.cancellationAction` on this path-based stack is bridged
+                // as a system image bar item: the glass xmark is drawn, and
+                // the SwiftUI button (frame, label, identifier) is dropped
+                // from the accessibility tree. Leading placement does not
+                // take that path. Sleep, EQ, and Connect stay on
+                // `.cancellationAction` because their stacks are not path-based.
+                ToolbarItem(placement: .topBarLeading) {
                     QueueSheetCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -151,28 +161,191 @@ struct QueueView: View {
 
 /// Close for the queue sheet.
 ///
-/// Sleep, EQ, and Connect use `DromeSheetCloseButton`. This path-based
-/// `NavigationStack` turns that control (`Button` + `systemImage` +
-/// `iconOnly`) into a system image item: about 41×42pt and absent from the
-/// accessibility tree. A `Button` whose label is the 46pt frame stays the
-/// hit target and is exposed with the label "Close".
-private struct QueueSheetCloseButton: View {
+/// Sleep, EQ, and Connect use `DromeSheetCloseButton` on a plain
+/// `NavigationStack`, so that control stays a SwiftUI button labeled
+/// "Close" at 46×46. This sheet is `NavigationStack(path:)`. UIKit then
+/// turns a single symbol `Button` — including one whose label is the
+/// 46pt frame — into a system image bar item. The glass xmark still
+/// draws (about 38pt), but the item is left out of the accessibility
+/// tree, so the frame and the "Close" label never show up.
+///
+/// A `UIButton` is not a symbol button, so the stack hosts it instead of
+/// replacing it. The bar still draws the glass circle. The button is the
+/// accessibility element: label "Close", identifier `drome.queue.close`,
+/// at least 46×46 before the medium detent's scale.
+private struct QueueSheetCloseButton: UIViewRepresentable {
     var action: () -> Void
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .fixedSize()
-        .accessibilityLabel("Close")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityRespondsToUserInteraction(true)
+    func makeCoordinator() -> Coordinator {
+        Coordinator(action: action)
     }
+
+    func makeUIView(context: Context) -> QueueCloseUIButton {
+        let button = QueueCloseUIButton(frame: .zero)
+        button.addTarget(context.coordinator, action: #selector(Coordinator.tap), for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ button: QueueCloseUIButton, context: Context) {
+        context.coordinator.action = action
+        button.exposeInNavigationBar()
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: QueueCloseUIButton,
+        context: Context
+    ) -> CGSize? {
+        _ = proposal
+        return CGSize(width: QueueCloseUIButton.side, height: QueueCloseUIButton.side)
+    }
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+
+        init(action: @escaping () -> Void) {
+            self.action = action
+        }
+
+        @objc func tap() {
+            action()
+        }
+    }
+}
+
+/// 46×46 xmark. The navigation bar supplies the grey glass circle; this
+/// view supplies the glyph and the accessibility element the bar item was
+/// dropping.
+private final class QueueCloseUIButton: UIButton {
+    static let side: CGFloat = 46
+    /// On-screen minimum. Layout is `side` so the medium detent's ~4% scale still clears this.
+    static let minimumHit: CGFloat = 44
+
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.side, height: Self.side))
+        let symbol = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+        setImage(UIImage(systemName: "xmark", withConfiguration: symbol), for: .normal)
+        tintColor = .white
+        backgroundColor = .clear
+        contentHorizontalAlignment = .center
+        contentVerticalAlignment = .center
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        isAccessibilityElement = true
+        accessibilityLabel = "Close"
+        accessibilityIdentifier = "drome.queue.close"
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: Self.side, height: Self.side)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        intrinsicContentSize
+    }
+
+    override var isAccessibilityElement: Bool {
+        get { true }
+        set { super.isAccessibilityElement = true }
+    }
+
+    override var accessibilityElementsHidden: Bool {
+        get { false }
+        set { }
+    }
+
+    override var accessibilityLabel: String? {
+        get { "Close" }
+        set { super.accessibilityLabel = "Close" }
+    }
+
+    override var accessibilityIdentifier: String? {
+        get { "drome.queue.close" }
+        set { super.accessibilityIdentifier = "drome.queue.close" }
+    }
+
+    override var accessibilityTraits: UIAccessibilityTraits {
+        get { .button }
+        set { super.accessibilityTraits = .button }
+    }
+
+    /// Screen frame XCUITest and VoiceOver use. A system image item was
+    /// measuring about 38pt. Keep the circle's center and grow a short
+    /// frame up to 44×44. A 46pt layout already clears that after the
+    /// medium detent's scale, so this does not change that frame.
+    override var accessibilityFrame: CGRect {
+        get {
+            guard window != nil else { return super.accessibilityFrame }
+            let frame = UIAccessibility.convertToScreenCoordinates(bounds, in: self)
+            guard frame.width > 1, frame.height > 1 else { return frame }
+            let width = max(frame.width, Self.minimumHit)
+            let height = max(frame.height, Self.minimumHit)
+            guard width != frame.width || height != frame.height else { return frame }
+            return CGRect(
+                x: frame.midX - width / 2,
+                y: frame.midY - height / 2,
+                width: width,
+                height: height)
+        }
+        set { super.accessibilityFrame = newValue }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        exposeInNavigationBar()
+        guard window != nil, !didScheduleLateExpose else { return }
+        didScheduleLateExpose = true
+        DispatchQueue.main.async { [weak self] in
+            self?.exposeInNavigationBar()
+        }
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        exposeInNavigationBar()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        exposeInNavigationBar()
+    }
+
+    /// The glass platter around a custom bar item hides its contents from
+    /// the accessibility tree. Clear that on the views between this button
+    /// and the navigation bar. A short platter that publishes its own
+    /// element list gets the default subview walk instead, so this button
+    /// is included. The bar and the window are left alone.
+    func exposeInNavigationBar() {
+        guard window != nil, !isExposing else { return }
+        isExposing = true
+        defer { isExposing = false }
+
+        var ancestor = superview
+        var hops = 0
+        while let view = ancestor, hops < 6 {
+            hops += 1
+            if view is UINavigationBar || view is UIWindow { break }
+            if view.accessibilityElementsHidden {
+                view.accessibilityElementsHidden = false
+            }
+            if view.bounds.height > 0, view.bounds.height < 200,
+               let elements = view.accessibilityElements,
+               !elements.contains(where: { ($0 as AnyObject) === self }) {
+                view.accessibilityElements = nil
+            }
+            ancestor = view.superview
+        }
+    }
+
+    private var isExposing = false
+    private var didScheduleLateExpose = false
 }
 
 private struct HandleDrag {
