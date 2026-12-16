@@ -46,12 +46,20 @@ struct JamSessionPill: View {
                 if !player.jamParticipants.isEmpty {
                     JamAvatarStack(participants: player.jamParticipants)
                 }
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                    .minimumScaleFactor(0.8)
-                    .multilineTextAlignment(.leading)
-                    .accessibilityIdentifier(statusIdentifier)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                        .minimumScaleFactor(0.8)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityIdentifier(statusIdentifier)
+                    if player.jamParticipants.contains(where: \.isCatchingUp) {
+                        Text("Catching up")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .accessibilityIdentifier("drome.shareplay.catching-up")
+                    }
+                }
             }
             .foregroundStyle(.white)
             .frame(maxWidth: stackedWidth, minHeight: 44, alignment: .leading)
@@ -260,6 +268,12 @@ struct JamSessionSheet: View {
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(DromeTheme.accent)
                                     }
+                                    if person.isCatchingUp {
+                                        Text("Catching up")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DromeTheme.muted)
+                                            .accessibilityIdentifier("drome.shareplay.catching-up.\(person.id)")
+                                    }
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -290,6 +304,21 @@ struct JamSessionSheet: View {
                              : (player.jamAllowsGuestControl
                                 ? "You can add songs and control playback."
                                 : "You can add songs. The host has playback locked."))
+                    }
+
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Stream quality")
+                                .font(.body.weight(.semibold))
+                            Text("Only this phone. A slower link uses a smaller transcode so the song can start with everyone.")
+                                .font(.caption)
+                                .foregroundStyle(DromeTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            JamStreamQualityPicker()
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .listRowBackground(DromeTheme.elevated)
                     }
 
                     Section("React") {
@@ -407,6 +436,38 @@ struct JamSessionSheet: View {
         case "😂": return "drome.shareplay.reaction.laugh"
         default: return "drome.shareplay.reaction"
         }
+    }
+}
+
+struct JamStreamQualityPicker: View {
+    @State private var quality: JamStreamQuality = .auto
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(JamStreamQuality.allCases) { option in
+                Button {
+                    quality = option
+                    PlaybackPreferences.jamStreamQuality = option
+                } label: {
+                    Text(option.title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            quality == option ? DromeTheme.accent.opacity(0.9) : DromeTheme.elevated2,
+                            in: RoundedRectangle(cornerRadius: 12))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(option.title), \(option.detail)")
+                .accessibilityAddTraits(quality == option ? .isSelected : AccessibilityTraits())
+                .accessibilityIdentifier(option.accessibilityID)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("drome.shareplay.quality")
+        .onAppear { quality = PlaybackPreferences.jamStreamQuality }
     }
 }
 

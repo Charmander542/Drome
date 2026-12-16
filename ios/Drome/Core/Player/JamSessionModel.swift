@@ -20,6 +20,8 @@ struct JamParticipant: Codable, Equatable, Identifiable {
     var id: String
     var displayName: String
     var isHost: Bool
+    /// This phone is still buffering and has not made the shared start.
+    var isCatchingUp: Bool = false
 
     var initial: String {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -102,6 +104,10 @@ struct JamEnvelope: Codable, Equatable {
         case unplayable
         case proposeAdd
         case proposeControl
+        /// Buffered enough for the current gate. Carries revision + content id.
+        case ready
+        /// Host clock instant everyone who is ready should start.
+        case start
     }
 
     var messageID: String
@@ -115,6 +121,14 @@ struct JamEnvelope: Codable, Equatable {
     var contentID: String?
     var tracks: [JamTrackRef]?
     var control: JamControlPatch?
+    /// Gate revision for `.ready` / `.start`.
+    var gateRevision: UInt64? = nil
+    /// Host-clock instant for `.start`.
+    var startAt: Date? = nil
+    /// One-way delay the host measured while collecting ready messages.
+    var latency: TimeInterval? = nil
+    /// Phones the host started without. They catch up with one seek.
+    var catchingUp: [String]? = nil
 
     func trimmedForMessenger() -> JamEnvelope {
         var copy = self
@@ -169,6 +183,63 @@ enum JamRejoinStore {
     }
 }
 
+/// One coordinated start. Ready messages name a revision and a track.
+/// The host picks a future instant; a phone that misses it catches up once.
+struct JamStartGate: Equatable {
+    var revision: UInt64
+    var contentID: String
+    var position: TimeInterval
+    var openedAt: Date
+    var readyIDs: [String]
+    /// Largest plausible one-way sample from ready messages, in seconds.
+    var measuredLatency: TimeInterval
+    /// Host clock. Nil until the host starts the group or the wait times out.
+    var startAt: Date?
+    var catchingUpIDs: [String]
+    /// The late phone already seeked once for this gate.
+    var didLateSeek: Bool
+}
+
+/// Per-device jam stream. Not part of the shared snapshot — each phone
+/// transcodes only its own copy.
+enum JamStreamQuality: String, CaseIterable, Identifiable, Codable {
+    case auto
+    case high
+    case medium
+    case low
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .high: return "High"
+        case .medium: return "Medium"
+        case .low: return "Low"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .auto: return "Lower on a slow or cellular link"
+        case .high: return "Original"
+        case .medium: return "About 192 kbps"
+        case .low: return "About 96 kbps"
+        }
+    }
+
+    var accessibilityID: String { "drome.shareplay.quality.\(rawValue)" }
+}
+
+/// What this phone should ask Navidrome for while a jam is up.
+enum JamBitrateDecision: Equatable {
+    /// Keep the phone's normal streaming prefs.
+    case inherit
+    /// Original file, no maxBitRate.
+    case original
+    case kilobits(Int)
+}
+
 struct JamSessionState: Equatable {
     var phase: JamPhase = .idle
     var localID: String = ""
@@ -189,6 +260,18 @@ struct JamSessionState: Equatable {
     var rejoinRevision: UInt64 = 0
     var rejoinArmed: Bool = false
     var unplayableSkips: Int = 0
+    /// Open while a track change, play, seek, or join is waiting for buffers.
+    var gate: JamStartGate?
+    /// Heartbeat seeks are ignored until this instant so a slow phone doesn't stutter.
+    var driftBackoffUntil: Date?
+    var driftBackoffStep: TimeInterval = 0
+    /// Next shared song we already asked the player to prefetch.
+    var prefetchedContentID: String?
+
+    var localIsCatchingUp: Bool {
+        guard let gate, !localID.isEmpty else { return false }
+        return gate.catchingUpIDs.contains(localID)
+    }
 
     var isLive: Bool {
         switch phase {
@@ -218,7 +301,8 @@ struct JamSessionState: Equatable {
             JamParticipant(
                 id: id,
                 displayName: names[id] ?? (id == localID ? displayName : "Listener"),
-                isHost: snapshot?.hostID == id)
+                isHost: snapshot?.hostID == id,
+                isCatchingUp: gate?.catchingUpIDs.contains(id) ?? false)
         }
     }
 
@@ -261,6 +345,17 @@ enum JamEffect: Equatable {
     case persistBookmark
     case clearBookmark
     case scheduleReactionPrune
+    case sendReady(revision: UInt64, contentID: String)
+    case sendStart(at: Date, revision: UInt64, contentID: String, latency: TimeInterval)
+    case armGateTimeout(TimeInterval)
+    case cancelGateTimeout
+    /// Pause the output without telling the jam we paused.
+    case holdPlayback
+    /// Play at a local instant. `position` is where the shared song should be.
+    case releasePlayback(at: Date, position: TimeInterval)
+    /// One seek for a phone that missed the start. Never emitted twice for a gate.
+    case catchUpOnce(TimeInterval)
+    case prefetch(JamTrackRef)
 }
 
 enum JamEvent: Equatable {
@@ -283,6 +378,11 @@ enum JamEvent: Equatable {
     case armRejoin(JamRejoinBookmark, now: Date)
     case rejoinTimedOut(now: Date)
     case prune(now: Date)
+    /// This phone has about 2.5 seconds buffered for the open gate.
+    case localReady(revision: UInt64, contentID: String, now: Date)
+    case gateTimedOut(now: Date)
+    /// Playhead tick. The reducer decides whether to prefetch the next song.
+    case considerPrefetch(position: TimeInterval, duration: TimeInterval, allowed: Bool, now: Date)
 }
 
 enum JamSessionReducer {
@@ -297,6 +397,16 @@ enum JamSessionReducer {
     static let messengerByteBudget = 200_000
     static let maxUnplayableSkips = 8
     static let controlLockedNotice = "The host has playback locked. You can still add songs."
+    /// How much audio must be buffered before a phone reports ready.
+    static let gateBufferSeconds: TimeInterval = 2.5
+    /// Start without anyone who still hasn't buffered.
+    static let gateTimeout: TimeInterval = 7
+    /// Shared start sits this far ahead, then adds the measured one-way delay.
+    static let gateBaseLead: TimeInterval = 0.4
+    static let gateLatencyCap: TimeInterval = 1.2
+    /// Prefetch once this many seconds remain, or once the song is half over.
+    static let prefetchRemaining: TimeInterval = 25
+    static let prefetchHalf: Double = 0.5
 
     static func reduce(_ state: JamSessionState, _ event: JamEvent) -> (JamSessionState, [JamEffect]) {
         var state = state
@@ -368,6 +478,8 @@ enum JamSessionReducer {
             state.sessionGeneration += 1
             effects.append(.cancelHeartbeat)
             effects.append(.cancelElection)
+            effects.append(.cancelGateTimeout)
+            state.gate = nil
             if state.userLeft || !recoverable {
                 state.phase = .ended
                 state.endedReason = "Jam ended"
@@ -401,6 +513,24 @@ enum JamSessionReducer {
                 }
             } else if state.isHost, ordered.contains(where: { !previous.contains($0) }) {
                 effects.append(.sendSnapshot)
+            }
+            // The phone that was collecting ready messages is gone. Drop the
+            // handshake so the new host can run it. A start already in flight stays.
+            if oldHost != state.snapshot?.hostID, var gate = state.gate, gate.startAt == nil {
+                gate.readyIDs = []
+                gate.measuredLatency = 0
+                gate.catchingUpIDs = []
+                gate.didLateSeek = false
+                if let snap = state.snapshot {
+                    gate.revision = snap.revision
+                    gate.position = snap.position
+                    if let contentID = snap.current?.contentID {
+                        gate.contentID = contentID
+                    }
+                }
+                state.gate = gate
+                effects.append(.armGateTimeout(gateTimeout))
+                effects.append(.holdPlayback)
             }
             state.participantIDs = ordered
 
@@ -476,7 +606,9 @@ enum JamSessionReducer {
             state.rejoinArmed = false
             effects.append(.cancelHeartbeat)
             effects.append(.cancelElection)
+            effects.append(.cancelGateTimeout)
             effects.append(.clearBookmark)
+            state.gate = nil
 
         case .dismissEnded:
             guard state.phase == .ended else { break }
@@ -515,6 +647,29 @@ enum JamSessionReducer {
 
         case .prune:
             break
+
+        case .localReady(let revision, let contentID, let now):
+            noteLocalReady(revision: revision, contentID: contentID, now: now, state: &state, effects: &effects)
+
+        case .gateTimedOut(let now):
+            guard var gate = state.gate, gate.startAt == nil else { break }
+            if state.isHost {
+                fireGateStart(now: now, force: true, state: &state, effects: &effects)
+            } else {
+                if !gate.catchingUpIDs.contains(state.localID) {
+                    gate.catchingUpIDs.append(state.localID)
+                }
+                gate.startAt = now
+                state.gate = gate
+                state.notice = nil
+            }
+
+        case .considerPrefetch(let position, let duration, let allowed, _):
+            guard allowed, state.isLive, let next = state.snapshot?.upcoming.first else { break }
+            guard shouldPrefetch(position: position, duration: duration) else { break }
+            guard state.prefetchedContentID != next.contentID else { break }
+            state.prefetchedContentID = next.contentID
+            effects.append(.prefetch(next))
         }
 
         if let now = event.timestamp {
@@ -598,6 +753,83 @@ enum JamSessionReducer {
         JamRejoinStore.fresh(bookmark, now: now)
     }
 
+    /// 400ms plus the measured one-way delay, capped so a wild sample can't hold the group.
+    static func leadSeconds(measuredLatency: TimeInterval) -> TimeInterval {
+        gateBaseLead + min(max(0, measuredLatency), gateLatencyCap)
+    }
+
+    /// Map a host-clock start onto this phone. `oneWay` is the delay inside
+    /// `receivedAt - hostSentAt`; the rest is clock skew.
+    static func localStartInstant(
+        hostStart: Date,
+        hostSentAt: Date,
+        receivedAt: Date,
+        oneWay: TimeInterval
+    ) -> Date {
+        let observed = receivedAt.timeIntervalSince(hostSentAt)
+        let delay = min(max(0, oneWay), max(0, observed))
+        let skew = observed - delay
+        return hostStart.addingTimeInterval(skew)
+    }
+
+    static func shouldPrefetch(position: TimeInterval, duration: TimeInterval) -> Bool {
+        guard duration > 8, position >= 0, position < duration else { return false }
+        let remaining = duration - position
+        if remaining <= prefetchRemaining { return true }
+        return position >= duration * prefetchHalf
+    }
+
+    /// Cellular with Wi-Fi-only downloads, or a Low Data / constrained path, skips prefetch.
+    static func allowJamPrefetch(cellularOnly: Bool, lowData: Bool, wifiOnlyDownloads: Bool) -> Bool {
+        if lowData { return false }
+        if cellularOnly && wifiOnlyDownloads { return false }
+        return true
+    }
+
+    static func nextDriftBackoff(_ previous: TimeInterval) -> TimeInterval {
+        if previous < 3 { return 3 }
+        return min(previous * 2, 12)
+    }
+
+    /// Auto: 96 kbps when latency or throughput is poor, 192 on a middling
+    /// link or cellular, original otherwise. Nil throughput means "unknown".
+    static func autoBitRate(
+        latency: TimeInterval?,
+        throughputBytesPerSecond: Double?,
+        cellularOnly: Bool
+    ) -> Int? {
+        let latency = latency ?? 0
+        let throughput = throughputBytesPerSecond ?? .greatestFiniteMagnitude
+        if latency >= 0.6 || throughput < 20_000 { return 96 }
+        if latency >= 0.25 || throughput < 48_000 || cellularOnly { return 192 }
+        return nil
+    }
+
+    static func streamDecision(
+        quality: JamStreamQuality,
+        latency: TimeInterval?,
+        throughputBytesPerSecond: Double?,
+        cellularOnly: Bool
+    ) -> JamBitrateDecision {
+        switch quality {
+        case .high:
+            return .original
+        case .medium:
+            return .kilobits(192)
+        case .low:
+            return .kilobits(96)
+        case .auto:
+            if let rate = autoBitRate(
+                latency: latency,
+                throughputBytesPerSecond: throughputBytesPerSecond,
+                cellularOnly: cellularOnly)
+            {
+                return .kilobits(rate)
+            }
+            return .inherit
+        }
+    }
+
     // MARK: - Private
 
     private static func applyMessage(
@@ -647,6 +879,9 @@ enum JamSessionReducer {
             guard state.isHost, let patch = envelope.control, var snap = state.snapshot else { return }
             let senderIsHost = envelope.senderID == snap.hostID
             guard snap.allowGuestControl || senderIsHost else { return }
+            let previousID = snap.current?.contentID
+            let previousPosition = snap.position
+            let wasPlaying = snap.isPlaying
             let attributed = attributing(
                 current: patch.current,
                 upcoming: patch.upcoming,
@@ -661,9 +896,19 @@ enum JamSessionReducer {
             state.snapshot = snap
             state.phase = .synced
             effects.append(.sendSnapshot)
+            effects.append(.persistBookmark)
+            if !snap.isPlaying {
+                clearGate(state: &state, effects: &effects)
+            } else {
+                let songChanged = previousID != snap.current?.contentID
+                let resumed = !wasPlaying && snap.isPlaying
+                let jumped = !songChanged && abs(previousPosition - snap.position) > 2
+                if songChanged || resumed || jumped {
+                    openGateIfNeeded(playback: snap, restart: true, now: now, state: &state, effects: &effects)
+                }
+            }
             effects.append(.applyPlayback(snap, seek: true))
             effects.append(.scheduleHeartbeat)
-            effects.append(.persistBookmark)
 
         case .reaction:
             guard let emoji = envelope.reaction, !emoji.isEmpty else { return }
@@ -678,6 +923,12 @@ enum JamSessionReducer {
             let name = state.names[envelope.senderID] ?? "Someone"
             let title = envelope.trackTitle ?? "a song"
             state.notice = "\(name) can't play “\(title)”"
+
+        case .ready:
+            noteRemoteReady(envelope, now: now, state: &state, effects: &effects)
+
+        case .start:
+            noteStart(envelope, now: now, state: &state, effects: &effects)
         }
     }
 
@@ -692,6 +943,7 @@ enum JamSessionReducer {
     ) {
         let localRevision = state.snapshot?.revision ?? 0
         if playback.revision < localRevision { return }
+        let previousSnap = state.snapshot
 
         if playback.revision == localRevision, let current = state.snapshot {
             let sameSong = current.current?.contentID == playback.current?.contentID
@@ -703,6 +955,7 @@ enum JamSessionReducer {
                 }
                 if sameSong, let track = playback.current,
                    state.unplayable.contains(track.contentID) == false,
+                   !driftSuppressed(state, now: now),
                    let target = correctedPosition(
                     local: localPosition,
                     position: playback.position,
@@ -711,6 +964,7 @@ enum JamSessionReducer {
                     now: now)
                 {
                     effects.append(.seek(target))
+                    noteDriftSeek(now: now, state: &state)
                 }
                 return
             }
@@ -735,6 +989,18 @@ enum JamSessionReducer {
         } else {
             effects.append(.cancelHeartbeat)
         }
+        let songChanged = previousSnap?.current?.contentID != playback.current?.contentID
+        let resumed = previousSnap?.isPlaying != true && playback.isPlaying
+        let hostChanged = previousSnap?.hostID != playback.hostID
+        let jumped = !songChanged
+            && previousSnap?.current?.contentID == playback.current?.contentID
+            && abs((previousSnap?.position ?? 0) - playback.position) > 2
+        openGateIfNeeded(
+            playback: playback,
+            restart: previousSnap == nil || songChanged || resumed || jumped || hostChanged,
+            now: now,
+            state: &state,
+            effects: &effects)
         effects.append(.applyPlayback(playback, seek: kind == .snapshot || kind == .heartbeat))
         effects.append(.persistBookmark)
         let known = Set(playback.queueContentIDs)
@@ -780,6 +1046,9 @@ enum JamSessionReducer {
             effects.append(.sendSnapshot)
             effects.append(.scheduleHeartbeat)
             effects.append(.persistBookmark)
+            if isPlaying {
+                openGateIfNeeded(playback: snap, restart: true, now: now, state: &state, effects: &effects)
+            }
             return
         }
 
@@ -793,7 +1062,8 @@ enum JamSessionReducer {
 
         if state.isHost {
             let attributed = attributing(current: current, upcoming: upcoming, previous: snap, localID: state.localID)
-            let queueChanged = snap.current?.contentID != attributed.current.contentID
+            let songChanged = snap.current?.contentID != attributed.current.contentID
+            let queueChanged = songChanged
                 || snap.upcoming.map(\.contentID) != attributed.upcoming.map(\.contentID)
             let playChanged = snap.isPlaying != isPlaying
             let expected = expectedPosition(
@@ -801,7 +1071,7 @@ enum JamSessionReducer {
                 isPlaying: snap.isPlaying,
                 positionAt: snap.positionAt,
                 now: now)
-            let seeked = !queueChanged && abs(expected - position) > 2
+            let seeked = !songChanged && abs(expected - position) > 2
             guard queueChanged || playChanged || seeked else { return }
             snap.current = attributed.current
             snap.upcoming = attributed.upcoming
@@ -812,6 +1082,12 @@ enum JamSessionReducer {
             state.snapshot = snap
             effects.append(.sendSnapshot)
             effects.append(.persistBookmark)
+            if !isPlaying {
+                clearGate(state: &state, effects: &effects)
+            } else if songChanged || seeked || (playChanged && isPlaying) {
+                // An upcoming-only edit keeps the song that's already playing.
+                openGateIfNeeded(playback: snap, restart: true, now: now, state: &state, effects: &effects)
+            }
             return
         }
 
@@ -876,10 +1152,13 @@ enum JamSessionReducer {
             snap.positionAt = now
             state.snapshot = snap
             effects.append(.sendSnapshot)
-            if snap.current != nil {
-                effects.append(.applyPlayback(snap, seek: false))
-            }
             effects.append(.persistBookmark)
+            if snap.isPlaying, snap.current != nil {
+                openGateIfNeeded(playback: snap, restart: true, now: now, state: &state, effects: &effects)
+                effects.append(.applyPlayback(snap, seek: false))
+            } else {
+                clearGate(state: &state, effects: &effects)
+            }
         } else {
             effects.append(.skipLocalPlayback)
         }
@@ -948,6 +1227,178 @@ enum JamSessionReducer {
         }
     }
 
+    private static func openGateIfNeeded(
+        playback: JamPlaybackSnapshot,
+        restart: Bool,
+        now: Date,
+        state: inout JamSessionState,
+        effects: inout [JamEffect]
+    ) {
+        // Queue edits that keep the current song must not pause the group.
+        guard restart else { return }
+        guard playback.isPlaying, let contentID = playback.current?.contentID else {
+            clearGate(state: &state, effects: &effects)
+            return
+        }
+        if let gate = state.gate,
+           gate.contentID == contentID,
+           gate.revision == playback.revision,
+           gate.startAt == nil {
+            return
+        }
+        state.gate = JamStartGate(
+            revision: playback.revision,
+            contentID: contentID,
+            position: max(0, playback.position),
+            openedAt: now,
+            readyIDs: [],
+            measuredLatency: 0,
+            startAt: nil,
+            catchingUpIDs: [],
+            didLateSeek: false)
+        state.driftBackoffUntil = nil
+        state.driftBackoffStep = 0
+        state.prefetchedContentID = nil
+        effects.append(.holdPlayback)
+        effects.append(.armGateTimeout(gateTimeout))
+    }
+
+    private static func clearGate(state: inout JamSessionState, effects: inout [JamEffect]) {
+        guard state.gate != nil else { return }
+        state.gate = nil
+        effects.append(.cancelGateTimeout)
+    }
+
+    private static func noteLocalReady(
+        revision: UInt64,
+        contentID: String,
+        now: Date,
+        state: inout JamSessionState,
+        effects: inout [JamEffect]
+    ) {
+        guard var gate = state.gate, gate.revision == revision, gate.contentID == contentID else { return }
+        if let start = gate.startAt {
+            let late = gate.catchingUpIDs.contains(state.localID) || !gate.readyIDs.contains(state.localID)
+            guard late, !gate.didLateSeek else { return }
+            gate.didLateSeek = true
+            if !gate.catchingUpIDs.contains(state.localID) {
+                gate.catchingUpIDs.append(state.localID)
+            }
+            state.gate = gate
+            let target = expectedPosition(
+                position: gate.position,
+                isPlaying: true,
+                positionAt: start,
+                now: now)
+            effects.append(.catchUpOnce(target))
+            state.driftBackoffStep = 8
+            state.driftBackoffUntil = now.addingTimeInterval(8)
+            return
+        }
+        guard !state.localID.isEmpty, !gate.readyIDs.contains(state.localID) else { return }
+        gate.readyIDs.append(state.localID)
+        state.gate = gate
+        effects.append(.sendReady(revision: revision, contentID: contentID))
+        if state.isHost { fireGateStart(now: now, force: false, state: &state, effects: &effects) }
+    }
+
+    private static func noteRemoteReady(
+        _ envelope: JamEnvelope,
+        now: Date,
+        state: inout JamSessionState,
+        effects: inout [JamEffect]
+    ) {
+        guard state.isHost, var gate = state.gate, gate.startAt == nil else { return }
+        guard envelope.gateRevision == gate.revision, envelope.contentID == gate.contentID else { return }
+        guard !envelope.senderID.isEmpty else { return }
+        let sample = now.timeIntervalSince(envelope.sentAt)
+        if sample >= 0, sample <= 5 {
+            gate.measuredLatency = max(gate.measuredLatency, sample)
+        }
+        if !gate.readyIDs.contains(envelope.senderID) {
+            gate.readyIDs.append(envelope.senderID)
+        }
+        state.gate = gate
+        fireGateStart(now: now, force: false, state: &state, effects: &effects)
+    }
+
+    private static func noteStart(
+        _ envelope: JamEnvelope,
+        now: Date,
+        state: inout JamSessionState,
+        effects: inout [JamEffect]
+    ) {
+        guard var gate = state.gate, gate.startAt == nil else { return }
+        guard envelope.gateRevision == gate.revision, envelope.contentID == gate.contentID else { return }
+        guard let hostStart = envelope.startAt else { return }
+        gate.startAt = hostStart
+        if let latency = envelope.latency {
+            gate.measuredLatency = max(0, latency)
+        }
+        for id in envelope.catchingUp ?? [] where !gate.catchingUpIDs.contains(id) {
+            gate.catchingUpIDs.append(id)
+        }
+        let ready = gate.readyIDs.contains(state.localID)
+        if ready {
+            gate.catchingUpIDs.removeAll { $0 == state.localID }
+        } else if !state.localID.isEmpty, !gate.catchingUpIDs.contains(state.localID) {
+            gate.catchingUpIDs.append(state.localID)
+        }
+        state.gate = gate
+        effects.append(.cancelGateTimeout)
+        guard ready else { return }
+        let instant = localStartInstant(
+            hostStart: hostStart,
+            hostSentAt: envelope.sentAt,
+            receivedAt: now,
+            oneWay: gate.measuredLatency)
+        effects.append(.releasePlayback(at: instant, position: gate.position))
+    }
+
+    /// Host only. Without `force`, waits until every participant is ready.
+    /// `force` is the timeout: anyone still buffering is marked catching up.
+    private static func fireGateStart(
+        now: Date,
+        force: Bool,
+        state: inout JamSessionState,
+        effects: inout [JamEffect]
+    ) {
+        guard state.isHost, var gate = state.gate, gate.startAt == nil else { return }
+        let waitingOn = state.participantIDs.filter { !gate.readyIDs.contains($0) }
+        if !force, !waitingOn.isEmpty { return }
+        for id in waitingOn where !gate.catchingUpIDs.contains(id) {
+            gate.catchingUpIDs.append(id)
+        }
+        let lead = leadSeconds(measuredLatency: gate.measuredLatency)
+        let start = now.addingTimeInterval(lead)
+        gate.startAt = start
+        state.gate = gate
+        effects.append(.cancelGateTimeout)
+        effects.append(.sendStart(
+            at: start,
+            revision: gate.revision,
+            contentID: gate.contentID,
+            latency: gate.measuredLatency))
+        if gate.readyIDs.contains(state.localID) {
+            effects.append(.releasePlayback(at: start, position: gate.position))
+        }
+    }
+
+    private static func driftSuppressed(_ state: JamSessionState, now: Date) -> Bool {
+        if let gate = state.gate, gate.startAt == nil { return true }
+        if let until = state.driftBackoffUntil, now < until { return true }
+        if let gate = state.gate, gate.catchingUpIDs.contains(state.localID), !gate.didLateSeek {
+            return true
+        }
+        return false
+    }
+
+    private static func noteDriftSeek(now: Date, state: inout JamSessionState) {
+        let step = nextDriftBackoff(state.driftBackoffStep)
+        state.driftBackoffStep = step
+        state.driftBackoffUntil = now.addingTimeInterval(step)
+    }
+
     private static func encodedBytes(_ snapshot: JamPlaybackSnapshot) -> Int {
         (try? JSONEncoder().encode(snapshot).count) ?? 0
     }
@@ -972,7 +1423,10 @@ extension JamEvent {
              .rename(_, let now),
              .armRejoin(_, let now),
              .rejoinTimedOut(let now),
-             .prune(let now):
+             .prune(let now),
+             .localReady(_, _, let now),
+             .gateTimedOut(let now),
+             .considerPrefetch(_, _, _, let now):
             return now
         case .waiting, .dismissEnded:
             return nil

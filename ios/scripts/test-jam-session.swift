@@ -58,7 +58,11 @@ enum JamSessionTests {
         name: String? = nil,
         reaction: String? = nil,
         title: String? = nil,
-        contentID: String? = nil
+        contentID: String? = nil,
+        gateRevision: UInt64? = nil,
+        startAt: Date? = nil,
+        latency: TimeInterval? = nil,
+        catchingUp: [String]? = nil
     ) -> JamEnvelope {
         JamEnvelope(
             messageID: id,
@@ -71,7 +75,11 @@ enum JamSessionTests {
             trackTitle: title,
             contentID: contentID,
             tracks: tracks,
-            control: control)
+            control: control,
+            gateRevision: gateRevision,
+            startAt: startAt,
+            latency: latency,
+            catchingUp: catchingUp)
     }
 
     static func step(_ state: JamSessionState, _ event: JamEvent) -> (JamSessionState, [JamEffect]) {
@@ -381,8 +389,165 @@ enum JamSessionTests {
         expect(guestToggle.0.notice?.contains("Only the host") == true, "guest cannot change the lock")
     }
 
+    static func runLatency() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var host = hostState(now: now)
+        host.participantIDs = ["host", "guest"]
+        let gate = host.gate
+        expect(gate != nil, "starting playback opens a coordinated start")
+        expect(gate?.startAt == nil, "the start waits until phones are buffered")
+        guard let gate else { return }
+
+        let guestReady = step(host, .message(
+            envelope(.ready, id: "ready-guest", sender: "guest", at: now.addingTimeInterval(-0.2),
+                     contentID: gate.contentID, gateRevision: gate.revision),
+            localPosition: 4,
+            now: now))
+        expect(guestReady.0.gate?.startAt == nil, "one ready phone does not start the group")
+        expect(abs((guestReady.0.gate?.measuredLatency ?? 0) - 0.2) < 0.001, "ready messages sample one-way latency")
+
+        let started = step(guestReady.0, .localReady(revision: gate.revision, contentID: gate.contentID, now: now))
+        let lead = started.0.gate?.startAt?.timeIntervalSince(now) ?? -1
+        expect(abs(lead - 0.6) < 0.001, "start is 400ms plus the measured latency")
+        expect(started.1.contains { if case .sendStart = $0 { return true }; return false }, "host broadcasts the start instant")
+        expect(started.1.contains { if case .releasePlayback = $0 { return true }; return false }, "a ready host plays at that instant")
+        expect(started.0.gate?.catchingUpIDs.isEmpty == true, "everyone ready means nobody is catching up")
+
+        var slow = host
+        slow.gate?.readyIDs = ["host"]
+        slow.gate?.measuredLatency = 0.2
+        let timed = step(slow, .gateTimedOut(now: now))
+        expect(timed.0.gate?.catchingUpIDs == ["guest"], "a phone that is not ready is catching up")
+        expect(timed.0.gate?.startAt != nil, "the group starts without the slow phone")
+        expect(timed.1.contains { if case .sendStart = $0 { return true }; return false }, "timeout still broadcasts a start")
+
+        var late = JamSessionState()
+        late.phase = .synced
+        late.localID = "guest"
+        late.participantIDs = ["host", "guest"]
+        late.snapshot = host.snapshot
+        late.gate = JamStartGate(
+            revision: gate.revision,
+            contentID: gate.contentID,
+            position: 10,
+            openedAt: now,
+            readyIDs: [],
+            measuredLatency: 0.2,
+            startAt: now,
+            catchingUpIDs: ["guest"],
+            didLateSeek: false)
+        let once = step(late, .localReady(revision: gate.revision, contentID: gate.contentID, now: now.addingTimeInterval(2)))
+        expect(once.1.contains { if case .catchUpOnce = $0 { return true }; return false }, "a late phone seeks once to the shared playhead")
+        expect(once.0.gate?.didLateSeek == true, "the late seek is recorded")
+        let twice = step(once.0, .localReady(revision: gate.revision, contentID: gate.contentID, now: now.addingTimeInterval(3)))
+        expect(!twice.1.contains { if case .catchUpOnce = $0 { return true }; return false }, "a late phone does not seek again")
+
+        var backed = once.0
+        backed.driftBackoffUntil = now.addingTimeInterval(30)
+        backed.driftBackoffStep = 8
+        var heart = backed.snapshot!
+        heart.position = 40
+        heart.positionAt = now
+        heart.isPlaying = true
+        let held = step(backed, .message(
+            envelope(.heartbeat, id: "hb-hold", sender: "host", at: now, playback: heart),
+            localPosition: 1,
+            now: now))
+        expect(!held.1.contains { if case .seek = $0 { return true }; return false }, "drift seeks wait out the backoff")
+
+        backed.driftBackoffUntil = now.addingTimeInterval(-1)
+        let later = step(backed, .message(
+            envelope(.heartbeat, id: "hb-later", sender: "host", at: now, playback: heart),
+            localPosition: 1,
+            now: now))
+        expect(later.1.contains { if case .seek = $0 { return true }; return false }, "one drift correction is allowed after the backoff")
+        expect(later.0.driftBackoffStep == 12, "the next drift correction waits longer")
+
+        var handing = host
+        handing.localID = "guest"
+        handing.snapshot?.hostID = "host"
+        handing.gate?.readyIDs = ["guest"]
+        handing.gate?.startAt = nil
+        handing.participantIDs = ["host", "guest"]
+        let handed = step(handing, .participants(["guest"], now: now))
+        expect(handed.0.isHost, "the remaining phone becomes host")
+        expect(handed.0.gate?.readyIDs.isEmpty == true, "a host change clears the handshake")
+        expect(handed.0.gate?.startAt == nil, "a host change does not invent a start time")
+        expect(!handed.1.contains { if case .sendStart = $0 { return true }; return false }, "a host change does not broadcast a start")
+        expect(handed.1.contains { if case .armGateTimeout = $0 { return true }; return false }, "the new host waits for ready messages again")
+
+        expect(JamSessionReducer.leadSeconds(measuredLatency: 0) == 0.4, "with no delay the lead is 400ms")
+        expect(JamSessionReducer.leadSeconds(measuredLatency: 2) == 1.6, "latency added to the lead is capped")
+        let hostStart = now.addingTimeInterval(0.6)
+        let aligned = JamSessionReducer.localStartInstant(
+            hostStart: hostStart,
+            hostSentAt: now,
+            receivedAt: now.addingTimeInterval(0.2),
+            oneWay: 0.2)
+        expect(aligned == hostStart, "a phone with the same clock starts at the host instant")
+
+        expect(JamSessionReducer.shouldPrefetch(position: 100, duration: 180), "half a song prefetches the next track")
+        expect(!JamSessionReducer.shouldPrefetch(position: 10, duration: 180), "the beginning of a long song does not prefetch yet")
+        expect(JamSessionReducer.shouldPrefetch(position: 160, duration: 180), "the last 25 seconds prefetch the next track")
+        expect(!JamSessionReducer.allowJamPrefetch(cellularOnly: true, lowData: false, wifiOnlyDownloads: true), "cellular with Wi-Fi-only downloads does not prefetch")
+        expect(!JamSessionReducer.allowJamPrefetch(cellularOnly: false, lowData: true, wifiOnlyDownloads: false), "low data does not prefetch")
+        expect(JamSessionReducer.allowJamPrefetch(cellularOnly: false, lowData: false, wifiOnlyDownloads: true), "wifi still prefetches")
+
+        var prefetchHost = host
+        prefetchHost.prefetchedContentID = nil
+        let warmed = step(prefetchHost, .considerPrefetch(position: 100, duration: 180, allowed: true, now: now))
+        expect(warmed.1.contains { if case .prefetch = $0 { return true }; return false }, "half done asks the player to prefetch")
+        let again = step(warmed.0, .considerPrefetch(position: 101, duration: 180, allowed: true, now: now))
+        expect(!again.1.contains { if case .prefetch = $0 { return true }; return false }, "prefetch is not repeated for the same song")
+        let blocked = step(host, .considerPrefetch(position: 100, duration: 180, allowed: false, now: now))
+        expect(!blocked.1.contains { if case .prefetch = $0 { return true }; return false }, "a disallowed network does not prefetch")
+
+        expect(JamSessionReducer.autoBitRate(latency: 0.7, throughputBytesPerSecond: 200_000, cellularOnly: false) == 96,
+               "high latency picks 96 kbps")
+        expect(JamSessionReducer.autoBitRate(latency: 0.05, throughputBytesPerSecond: 10_000, cellularOnly: false) == 96,
+               "very low throughput picks 96 kbps")
+        expect(JamSessionReducer.autoBitRate(latency: 0.3, throughputBytesPerSecond: 200_000, cellularOnly: false) == 192,
+               "middling latency picks 192 kbps")
+        expect(JamSessionReducer.autoBitRate(latency: 0.05, throughputBytesPerSecond: 30_000, cellularOnly: false) == 192,
+               "middling throughput picks 192 kbps")
+        expect(JamSessionReducer.autoBitRate(latency: 0.05, throughputBytesPerSecond: 200_000, cellularOnly: true) == 192,
+               "cellular picks 192 kbps")
+        expect(JamSessionReducer.autoBitRate(latency: 0.05, throughputBytesPerSecond: 200_000, cellularOnly: false) == nil,
+               "a fast link keeps the original")
+        expect(JamSessionReducer.streamDecision(quality: .high, latency: 1, throughputBytesPerSecond: 1, cellularOnly: true) == .original,
+               "high always plays the original")
+        expect(JamSessionReducer.streamDecision(quality: .medium, latency: nil, throughputBytesPerSecond: nil, cellularOnly: false) == .kilobits(192),
+               "medium is 192 kbps")
+        expect(JamSessionReducer.streamDecision(quality: .low, latency: nil, throughputBytesPerSecond: nil, cellularOnly: false) == .kilobits(96),
+               "low is 96 kbps")
+        expect(JamSessionReducer.streamDecision(quality: .auto, latency: 0.05, throughputBytesPerSecond: 200_000, cellularOnly: false) == .inherit,
+               "auto on a fast link keeps the normal stream")
+
+        let next = track("Next", by: "host")
+        let changed = step(host, .localPublish(
+            current: next,
+            upcoming: [],
+            position: 0,
+            isPlaying: true,
+            now: now.addingTimeInterval(30)))
+        expect(changed.0.snapshot?.revision == 2, "a track change bumps revision")
+        expect(changed.0.gate?.contentID == next.contentID, "a track change opens a new start")
+        expect(changed.0.gate?.startAt == nil, "a track change waits for buffers")
+        expect(changed.1.contains { if case .holdPlayback = $0 { return true }; return false }, "a track change holds playback")
+
+        let added = step(host, .localPublish(
+            current: track("Now", by: "host"),
+            upcoming: [track("Next", by: "host"), track("Later", by: "host")],
+            position: 4,
+            isPlaying: true,
+            now: now))
+        expect(added.0.gate?.contentID == host.gate?.contentID, "adding a song does not restart the handshake")
+        expect(!added.1.contains { if case .holdPlayback = $0 { return true }; return false }, "adding a song does not pause the group")
+    }
+
     static func main() {
         runModel()
+        runLatency()
         if failures == 0 {
             print("ALL PASSED")
         } else {

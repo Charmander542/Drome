@@ -165,6 +165,12 @@ struct NowPlayingView: View {
             // and leaves this element full-size for the dismiss drag.
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("drome.nowplaying.screen")
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("-UITestSharePlayMock"),
+                   player.jamParticipants.contains(where: \.isCatchingUp) {
+                    showJamSheet = true
+                }
+            }
             .sheet(isPresented: $showJamSheet) {
                 JamSessionSheet()
                     .presentationDetents(
