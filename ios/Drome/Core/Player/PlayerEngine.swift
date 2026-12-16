@@ -2086,7 +2086,7 @@ final class PlayerEngine: ObservableObject {
                     DromeDiagnostics.logPlayer("ready-timeout without buffer → stall recover")
                     self.scheduleStallRecovery(reason: "ready-timeout", force: true)
                 }
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
             }
         }
         itemReadyCancellable = Publishers.Merge3(
@@ -2105,10 +2105,10 @@ final class PlayerEngine: ObservableObject {
                 self.itemReadyTimeout?.cancel()
                 self.itemReadyCancellable = nil
                 if self.recoverFailedItemOrSkip(reason: "item-failed-waiting") {
-                    self.flushPendingSharePlayQueueIfNeeded()
+                    self.flushPendingJamIfNeeded()
                     return
                 }
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
                 return
             }
             // First bytes arrived — clear slow-connection / first-byte watch.
@@ -2123,7 +2123,7 @@ final class PlayerEngine: ObservableObject {
                     && (item.isPlaybackLikelyToKeepUp
                         || self.bufferedAheadSeconds(item) >= 8)
                 self.startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
             }
         }
     }
@@ -3733,7 +3733,7 @@ final class PlayerEngine: ObservableObject {
                     if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
                         self.kickPlaybackIfNeeded()
                     }
-                    self.flushPendingSharePlayQueueIfNeeded()
+                    self.flushPendingJamIfNeeded()
                 }
             }
             guard self.rebuildWindowGeneration == windowGeneration,
@@ -6845,12 +6845,12 @@ final class PlayerEngine: ObservableObject {
                     senderID: jam.localID,
                     sentAt: Date(),
                     control: patch))
-            case .applyPlayback(let snapshot, let seek):
-                applyJamPlayback(snapshot, seek: seek)
+            case .applyPlayback(let snapshot, let shouldSeek):
+                applyJamPlayback(snapshot, shouldSeek: shouldSeek)
             case .seek(let time):
                 guard !applyingSharePlay else { continue }
                 applyingSharePlay = true
-                seek(to: time, clampToPartialSeekable: false)
+                self.seek(to: time, clampToPartialSeekable: false)
                 applyingSharePlay = false
             case .setPlaying(let playing):
                 applyingSharePlay = true
@@ -6961,16 +6961,35 @@ final class PlayerEngine: ObservableObject {
         DromeDiagnostics.logPlayer("sharePlay joined generation=\(jam.sessionGeneration) \(diagnosticStateLine())")
     }
 
-    private func jamInvalidationIsRecoverable(_ reason: GroupSession.InvalidationReason) -> Bool {
+    /// `State.invalidated` carries `any Error`. This SDK has no
+    /// `GroupSession.InvalidationReason`. Cast and inspect the error.
+    /// A system drop (the old `.systemInvalidated`, or a GroupSessionError
+    /// whose description says the session failed) is the only reason to
+    /// keep reconnecting. A finished call, a user leave, and any error we
+    /// don't recognize end the jam.
+    private func jamInvalidationIsRecoverable(_ reason: any Error) -> Bool {
         if jam.userLeft { return false }
-        switch reason {
-        case .systemInvalidated:
-            return true
-        case .sessionInvalidated:
-            return false
-        @unknown default:
+        let nsError = reason as NSError
+        let described = [
+            String(describing: type(of: reason)),
+            String(reflecting: reason),
+            String(describing: reason),
+            reason.localizedDescription,
+            nsError.domain,
+            "\(nsError.code)",
+            nsError.localizedDescription,
+        ].joined(separator: " ").lowercased()
+        if described.contains("sessioninvalidated")
+            || described.contains("sessionended")
+            || described.contains("userinitiated") {
             return false
         }
+        if described.contains("systeminvalidat")
+            || described.contains("invalidated by the system")
+            || described.contains("sessionfailed") {
+            return true
+        }
+        return false
     }
 
     private func broadcastSharePlayIfNeeded() {
@@ -7082,16 +7101,16 @@ final class PlayerEngine: ObservableObject {
     private func flushPendingJamIfNeeded() {
         guard jam.isLive, let pending = pendingJamSnapshot,
               !applyingSharePlay, !isPlayerTransitioning else { return }
-        let seek = pendingJamSnapshotSeek
+        let shouldSeek = pendingJamSnapshotSeek
         pendingJamSnapshot = nil
-        applyJamPlayback(pending, seek: seek)
+        applyJamPlayback(pending, shouldSeek: shouldSeek)
     }
 
-    private func applyJamPlayback(_ snapshot: JamPlaybackSnapshot, seek: Bool) {
+    private func applyJamPlayback(_ snapshot: JamPlaybackSnapshot, shouldSeek: Bool) {
         guard jam.isLive else { return }
         if isPlayerTransitioning || applyingSharePlay {
             pendingJamSnapshot = snapshot
-            pendingJamSnapshotSeek = seek
+            pendingJamSnapshotSeek = shouldSeek
             return
         }
         guard let track = snapshot.current else {
@@ -7104,14 +7123,14 @@ final class PlayerEngine: ObservableObject {
         let sameSong = current.map { jamContentID(for: $0.song) == track.contentID } ?? false
         if sameSong {
             applyingSharePlay = true
-            if seek, let target = JamSessionReducer.correctedPosition(
+            if shouldSeek, let target = JamSessionReducer.correctedPosition(
                 local: accurateElapsed(),
                 position: snapshot.position,
                 isPlaying: snapshot.isPlaying,
                 positionAt: snapshot.positionAt,
                 now: Date())
             {
-                seek(to: target, clampToPartialSeekable: false)
+                self.seek(to: target, clampToPartialSeekable: false)
             }
             if snapshot.isPlaying != wantsToPlay {
                 if snapshot.isPlaying { resume(bypassConnectGate: true) } else { pause() }
@@ -7152,7 +7171,7 @@ final class PlayerEngine: ObservableObject {
                 self.jamOpenedNowPlaying = true
                 NowPlayingPresenter.open()
             }
-            if seek {
+            if shouldSeek {
                 self.seekIntoSharedSong(snapshot, songID: song.id)
             }
             let upcoming = await self.resolveJamTracks(snapshot.upcoming)
