@@ -51,6 +51,7 @@ enum PlaybackPreferences {
     private static let treatAsRemoteVPNKey = "drome.treatServerAsRemoteVPN"
     private static let downloadQualityKey = "drome.downloadQuality"
     private static let wifiOnlyDownloadsKey = "drome.wifiOnlyDownloads"
+    private static let jamStreamQualityKey = "drome.jam.streamQuality"
     /// Posted when stream-format prefs change so the player can rebuild.
     static let streamPreferenceDidChange = Notification.Name("drome.streamPreferenceDidChange")
     /// Posted when offline download quality / Wi‑Fi-only prefs change.
@@ -147,6 +148,19 @@ enum PlaybackPreferences {
         set {
             UserDefaults.standard.set(newValue, forKey: wifiOnlyDownloadsKey)
             NotificationCenter.default.post(name: downloadPreferenceDidChange, object: nil)
+        }
+    }
+
+    /// Jam-only stream quality for this phone. Other listeners keep their own.
+    static var jamStreamQuality: JamStreamQuality {
+        get {
+            let raw = UserDefaults.standard.string(forKey: jamStreamQualityKey) ?? ""
+            return JamStreamQuality(rawValue: raw) ?? .auto
+        }
+        set {
+            guard newValue != jamStreamQuality else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: jamStreamQualityKey)
+            NotificationCenter.default.post(name: streamPreferenceDidChange, object: nil)
         }
     }
 

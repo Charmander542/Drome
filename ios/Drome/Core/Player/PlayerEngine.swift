@@ -71,6 +71,14 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var sharePlayParticipantCount = 0
     @Published private(set) var isEligibleForSharePlay = false
     @Published var sharePlayNotice: String?
+    /// Jam connection: idle, connecting, synced, reconnecting, ended.
+    @Published private(set) var jamPhase: JamPhase = .idle
+    @Published private(set) var jamParticipants: [JamParticipant] = []
+    @Published private(set) var jamIsHost = false
+    @Published private(set) var jamStartedHere = false
+    @Published private(set) var jamAllowsGuestControl = true
+    @Published private(set) var jamReactions: [JamReaction] = []
+    @Published private(set) var jamUnplayableContentIDs: [String] = []
     /// Fraction of the track loaded ahead of the playhead (0…1) for the scrubber buffer.
     @Published private(set) var bufferProgress: Double = 0
     /// Waiting on the network / decoder — drives a quiet scrubber pulse.
@@ -327,19 +335,30 @@ final class PlayerEngine: ObservableObject {
     private var sharePlaySessionTasks: [Task<Void, Never>] = []
     /// True while this phone is adopting someone else's state (don't echo).
     private var applyingSharePlay = false
-    /// True once this phone has the jam's state (received it, or seeded it).
-    private var sharePlayDidSync = false
-    /// This phone started the jam, so its queue seeds everyone.
-    private var sharePlayStartedHere = false
-    /// Last state from another phone, and when it arrived (echo check).
-    private var lastSharePlayReceived: (state: SharePlayState, at: Date)?
-    /// Up Next as adopted from the last received state (songs our library
-    /// lacks are missing) — not a local change worth sending back.
-    private var sharePlayAdoptedUpcoming: [String]?
-    /// A state that arrived mid-rebuild; applied once the player settles.
-    private var pendingSharePlayState: SharePlayState?
+    /// This phone started the jam, so its queue seeds everyone once the session arrives.
+    private var jamWantsSeed = false
+    private var jam = JamSessionState()
+    private var jamDisplayName = "Listener"
+    private var lastFlashedJamNotice: String?
+    private var pendingJamSnapshot: JamPlaybackSnapshot?
+    private var pendingJamSnapshotSeek = false
     private var sharePlaySendTask: Task<Void, Never>?
     private var sharePlaySeekTask: Task<Void, Never>?
+    private var jamHeartbeatTask: Task<Void, Never>?
+    private var jamElectionTask: Task<Void, Never>?
+    private var jamReactionPruneTask: Task<Void, Never>?
+    private var jamRejoinTimeoutTask: Task<Void, Never>?
+    /// Open Now Playing once per join, not on every shared track change.
+    private var jamOpenedNowPlaying = false
+    /// Output is paused until the shared start instant. `wantsToPlay` stays true.
+    private var jamGateHolding = false
+    private var jamGateTask: Task<Void, Never>?
+    private var jamGatePollTask: Task<Void, Never>?
+    private var jamStartTask: Task<Void, Never>?
+    /// Gate revision we already catch-up-seeked, so a buffer tick can't seek again.
+    private var jamCatchUpRevision: UInt64?
+
+    private var sharePlayDidSync: Bool { jam.phase == .synced }
     /// True while AVPlayer is mid tear-down / buffer-wait — Connect/SharePlay must wait.
     private var isPlayerTransitioning: Bool {
         isRebuilding || isHandlingTrackEnd || rebuildDepth > 0 || itemReadyCancellable != nil
@@ -408,6 +427,7 @@ final class PlayerEngine: ObservableObject {
             }
             .store(in: &cancellables)
         #endif
+        jamArmRejoinIfBookmarked()
     }
 
     /// Apply Drome defaults to a (possibly freshly swapped) AVQueuePlayer.
@@ -1495,6 +1515,7 @@ final class PlayerEngine: ObservableObject {
     // MARK: - Public API: transport
 
     func playPause() {
+        if jamBlocksUserTransport() { return }
         if wantsToPlay, !isSilentlyStuck { pause() } else { resume() }
     }
 
@@ -1699,6 +1720,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func next() {
+        if jamBlocksUserTransport() { return }
         let keepPlaying = wantsToPlay
         endOverlapCrossfade()
         // Rapid Next while tearing down AVPlayer crashed — coalesce into one jump.
@@ -1830,6 +1852,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func previous(preferPreviousTrack: Bool = false) {
+        if jamBlocksUserTransport() { return }
         let keepPlaying = wantsToPlay
         endOverlapCrossfade()
         // Hardware / lock-screen previous: restart if we're >3s into the track.
@@ -1853,6 +1876,7 @@ final class PlayerEngine: ObservableObject {
     /// Art-swipe advance: exactly one step to the peeked neighbor, no low-rated
     /// drain / auto-skip (those would land on a different song than the cover).
     func advanceFromArtSwipe(goingNext: Bool) {
+        if jamBlocksUserTransport() { return }
         let keepPlaying = wantsToPlay
         endOverlapCrossfade()
         // Same coalesce as `next()` — never nest removeAllItems / replace while
@@ -2069,7 +2093,7 @@ final class PlayerEngine: ObservableObject {
                     DromeDiagnostics.logPlayer("ready-timeout without buffer → stall recover")
                     self.scheduleStallRecovery(reason: "ready-timeout", force: true)
                 }
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
             }
         }
         itemReadyCancellable = Publishers.Merge3(
@@ -2088,10 +2112,10 @@ final class PlayerEngine: ObservableObject {
                 self.itemReadyTimeout?.cancel()
                 self.itemReadyCancellable = nil
                 if self.recoverFailedItemOrSkip(reason: "item-failed-waiting") {
-                    self.flushPendingSharePlayQueueIfNeeded()
+                    self.flushPendingJamIfNeeded()
                     return
                 }
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
                 return
             }
             // First bytes arrived — clear slow-connection / first-byte watch.
@@ -2106,7 +2130,7 @@ final class PlayerEngine: ObservableObject {
                     && (item.isPlaybackLikelyToKeepUp
                         || self.bufferedAheadSeconds(item) >= 8)
                 self.startPlaybackTransport(item: item, preferImmediate: fullyBuffered)
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
             }
         }
     }
@@ -2322,6 +2346,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
+        if jamBlocksUserTransport() { return }
         // Don't clamp scrubs into a partial buffered window — that made
         // "7s left" jumps snap back to ~30s left on streaming. Let AVPlayer
         // seek; it will buffer ahead. Stall-recovery also uses exact seeks.
@@ -2330,6 +2355,7 @@ final class PlayerEngine: ObservableObject {
 
     /// Jump to an exact timestamp (lyric tap, chapter marker, etc.).
     func seekExact(to time: TimeInterval) {
+        if jamBlocksUserTransport() { return }
         seek(to: time, clampToPartialSeekable: false)
     }
 
@@ -2345,7 +2371,7 @@ final class PlayerEngine: ObservableObject {
             setPlayhead(elapsed: seconds, duration: tvAudio.duration > 0 ? tvAudio.duration : duration)
             seekEpoch += 1
             markSeekApplied(epoch: seekEpoch)
-            if wantsToPlay { tvAudio.play() }
+            if wantsToPlay, !jamGateHolding { tvAudio.play() }
             pushNowPlayingInfo()
             return
         }
@@ -2749,6 +2775,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func jump(to item: QueueItem) {
+        if jamBlocksUserTransport() { return }
         guard item.id != current?.id else { return }
         runLocalPlayback { [self] in
             if let current {
@@ -2769,17 +2796,20 @@ final class PlayerEngine: ObservableObject {
     }
 
     func moveUserQueueItems(from source: IndexSet, to destination: Int) {
+        if jamBlocksUserTransport() { return }
         userQueue.move(fromOffsets: source, toOffset: destination)
         resyncUpcomingWindow()
     }
 
     func moveContextQueueItems(from source: IndexSet, to destination: Int) {
+        if jamBlocksUserTransport() { return }
         contextQueue.move(fromOffsets: source, toOffset: destination)
         resyncUpcomingWindow()
     }
 
     /// Drag-handle reorder: place `id` immediately before `destID`.
     func moveQueueItem(id: UUID, before destID: UUID) {
+        if jamBlocksUserTransport() { return }
         guard id != destID else { return }
         let dragged: QueueItem
         if let i = userQueue.firstIndex(where: { $0.id == id }) {
@@ -2801,6 +2831,7 @@ final class PlayerEngine: ObservableObject {
 
     /// Live handle drag within one queue section.
     func moveQueueItem(id: UUID, toIndex dest: Int, inUserQueue: Bool) {
+        if jamBlocksUserTransport() { return }
         if inUserQueue {
             Self.reposition(&userQueue, id: id, toIndex: dest)
         } else {
@@ -2818,16 +2849,19 @@ final class PlayerEngine: ObservableObject {
     }
 
     func removeUserQueueItems(at offsets: IndexSet) {
+        if jamBlocksUserTransport() { return }
         userQueue.remove(atOffsets: offsets)
         resyncUpcomingWindow()
     }
 
     func removeContextQueueItems(at offsets: IndexSet) {
+        if jamBlocksUserTransport() { return }
         contextQueue.remove(atOffsets: offsets)
         resyncUpcomingWindow()
     }
 
     func removeFromQueue(_ item: QueueItem) {
+        if jamBlocksUserTransport() { return }
         if let idx = userQueue.firstIndex(where: { $0.id == item.id }) {
             userQueue.remove(at: idx)
             resyncUpcomingWindow()
@@ -2840,6 +2874,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func clearQueue() {
+        if jamBlocksUserTransport() { return }
         userQueue.removeAll()
         contextQueue.removeAll()
         resyncUpcomingWindow()
@@ -3090,6 +3125,32 @@ final class PlayerEngine: ObservableObject {
             return .loader(track)
         }
         // Loader unavailable (disk trouble): stream directly like before.
+        switch jamBitrateDecision() {
+        case .kilobits(let kbps):
+            return client.streamURL(
+                songId: song.id,
+                format: "mp3",
+                maxBitRate: forcedStreamBitRate ?? kbps,
+                estimateContentLength: true)
+                .map(PlaybackSource.url)
+        case .original:
+            if forcedStreamBitRate == nil {
+                return client.streamURL(
+                    songId: song.id,
+                    format: "raw",
+                    maxBitRate: nil,
+                    estimateContentLength: true)
+                    .map(PlaybackSource.url)
+            }
+            return client.streamURL(
+                songId: song.id,
+                format: "mp3",
+                maxBitRate: forcedStreamBitRate,
+                estimateContentLength: true)
+                .map(PlaybackSource.url)
+        case .inherit:
+            break
+        }
         if shouldUseResilientStream {
             return client.streamURL(
                 songId: song.id,
@@ -3110,6 +3171,18 @@ final class PlayerEngine: ObservableObject {
     /// small files or iOS can't decode the original (Ogg, Opus, WMA…).
     private func loaderSource(for song: Song) -> TrackSource? {
         guard trackLoader.isUsable, !song.isPreview else { return nil }
+        switch jamBitrateDecision() {
+        case .kilobits(let kbps):
+            let rate = forcedStreamBitRate ?? kbps
+            return loaderSource(for: song, variant: "mp3-\(rate)")
+        case .original:
+            if let forced = forcedStreamBitRate {
+                return loaderSource(for: song, variant: "mp3-\(forced)")
+            }
+            return loaderSource(for: song, variant: TrackStreamLoader.rawVariant)
+        case .inherit:
+            break
+        }
         let forceTranscode = loaderForceTranscode.contains(song.id)
         if let bound = currentLoaderBinding, let current,
            current.id == bound.itemID, current.song.id == song.id,
@@ -3343,6 +3416,17 @@ final class PlayerEngine: ObservableObject {
 
     #if os(tvOS)
     private func tvHTTPStreamURL(for song: Song) -> URL? {
+        switch jamBitrateDecision() {
+        case .kilobits(let kbps):
+            return client.streamURL(songId: song.id, format: "mp3", maxBitRate: kbps,
+                                    estimateContentLength: true)
+        case .original:
+            return client.streamURL(songId: song.id, format: "raw", maxBitRate: nil,
+                                    estimateContentLength: true)
+                ?? client.downloadURL(songId: song.id)
+        case .inherit:
+            break
+        }
         let suffix = (song.suffix ?? "").lowercased()
         let type = (song.contentType ?? "").lowercased()
         if suffix == "mp3" || type.contains("mpeg") {
@@ -3705,7 +3789,7 @@ final class PlayerEngine: ObservableObject {
                     if self.wantsToPlay, !dispatched, !self.deferRebuildPlayback {
                         self.kickPlaybackIfNeeded()
                     }
-                    self.flushPendingSharePlayQueueIfNeeded()
+                    self.flushPendingJamIfNeeded()
                 }
             }
             guard self.rebuildWindowGeneration == windowGeneration,
@@ -4081,6 +4165,8 @@ final class PlayerEngine: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
+                // Stay in the jam across background. GroupSession may go
+                // `.waiting`; we reconnect instead of leaving.
                 DromeDiagnostics.snapshotPlayer(self, note: "player-background")
                 self.persistSessionNow()
             }
@@ -4093,6 +4179,7 @@ final class PlayerEngine: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
+                self?.jamNoteForeground()
                 self?.reseatPlaybackAfterForeground(reason: "foreground")
             }
             .store(in: &cancellables)
@@ -4100,7 +4187,15 @@ final class PlayerEngine: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
+                self?.jamNoteForeground()
                 self?.reseatPlaybackAfterForeground(reason: "become-active")
+            }
+            .store(in: &cancellables)
+        #else
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.jamNoteForeground()
             }
             .store(in: &cancellables)
         #endif
@@ -4494,6 +4589,7 @@ final class PlayerEngine: ObservableObject {
                 #endif
                 // Mix fade / overlap handoff must track playhead even when UI is throttled.
                 self.applyMixTransitionFadeIfNeeded(elapsed: seconds)
+                self.noteJamTransportIfNeeded()
                 // Skip tiny updates to cut SwiftUI churn while audio stays smooth.
                 if abs(seconds - self.lastPublishedElapsed) < 0.2,
                    abs(seconds - self.elapsed) < 0.2 {
@@ -5433,28 +5529,40 @@ final class PlayerEngine: ObservableObject {
         // Play / toggle also work with focus vacant (cold launch with a
         // restored queue, after the podcast player stops) — resume() claims it.
         nowPlaying.onPlay = { [weak self] in
+            guard let self else { return }
+            if self.jamBlocksUserTransport() { return }
             guard AudioFocus.shared.allowsRemotePlayback(for: .music) else { return }
-            self?.resume()
+            self.resume()
         }
         nowPlaying.onPause = { [weak self] in
+            guard let self else { return }
+            if self.jamBlocksUserTransport() { return }
             guard AudioFocus.shared.isOwner(.music) else { return }
-            self?.pause()
+            self.pause()
         }
         nowPlaying.onToggle = { [weak self] in
+            guard let self else { return }
+            if self.jamBlocksUserTransport() { return }
             guard AudioFocus.shared.allowsRemotePlayback(for: .music) else { return }
-            self?.playPause()
+            self.playPause()
         }
         nowPlaying.onNext = { [weak self] in
+            guard let self else { return }
+            if self.jamBlocksUserTransport() { return }
             guard AudioFocus.shared.isOwner(.music) else { return }
-            self?.next()
+            self.next()
         }
         nowPlaying.onPrevious = { [weak self] in
+            guard let self else { return }
+            if self.jamBlocksUserTransport() { return }
             guard AudioFocus.shared.isOwner(.music) else { return }
-            self?.previous()
+            self.previous()
         }
         nowPlaying.onSeek = { [weak self] time in
+            guard let self else { return }
+            if self.jamBlocksUserTransport() { return }
             guard AudioFocus.shared.isOwner(.music) else { return }
-            self?.seek(to: time)
+            self.seek(to: time)
         }
     }
 
@@ -5770,6 +5878,9 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func scheduleStallRecovery(reason: String, force: Bool = false) {
+        // The jam is waiting for everyone to buffer. A "paused but wanting"
+        // kick would start this phone early and then seek to catch the group.
+        if jamGateHolding { return }
         guard wantsToPlay, current != nil, !isRebuilding else { return }
         // Don't fight a real phone-call interruption; route/foreground clears
         // audioSessionInterrupted when AirPods omit interruption.ended.
@@ -6550,19 +6661,125 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - SharePlay
 
-    // Done the way Aura does it (GPL-3.0 — see NOTICE): every phone plays the
-    // music itself and the phones keep in step with small state messages —
-    // song + Up Next, position, play/pause. On receipt: load the song if it
-    // differs, seek if more than 2 s off, match play/pause. No AVPlayer
-    // coordinator, so each phone keeps its normal playback and recovery.
+    // Every phone plays from its own server. `JamSessionReducer` decides what
+    // to send and what to apply: host snapshots, guest adds, drift, handoff.
+    // No AVPlaybackCoordinator — stall recovery stays local.
 
     func startSharePlay() {
+        SharePlayRuntime.shared.startListening()
         SharePlayLauncher.start(from: self)
     }
 
-    /// The launcher calls this before activating: our queue seeds the jam.
+    /// The launcher calls this before activating a new jam: our queue seeds it.
+    /// Joining an existing FaceTime activity does not call this.
     func markSharePlayStartedHere() {
-        sharePlayStartedHere = true
+        jamWantsSeed = true
+    }
+
+    func setJamDisplayName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        jamDisplayName = trimmed
+        if jam.isLive {
+            reduceJam(.rename(trimmed, now: Date()))
+        }
+    }
+
+    func setJamAllowsGuestControl(_ allow: Bool) {
+        reduceJam(.setGuestControl(allow, now: Date()))
+    }
+
+    func sendJamReaction(_ emoji: String) {
+        reduceJam(.reaction(emoji, now: Date()))
+    }
+
+    func dismissJamEnded() {
+        reduceJam(.dismissEnded)
+    }
+
+    func jamAddedByInitial(for song: Song) -> String? {
+        guard jam.isLive || jam.phase == .ended else { return nil }
+        guard let id = jam.addedByID(forContentID: jamContentID(for: song)) else { return nil }
+        return jam.participants.first { $0.id == id }?.initial
+            ?? jamParticipant(id: id)?.initial
+    }
+
+    func jamAddedByName(for song: Song) -> String? {
+        guard jam.isLive || jam.phase == .ended else { return nil }
+        guard let id = jam.addedByID(forContentID: jamContentID(for: song)) else { return nil }
+        return jam.participants.first { $0.id == id }?.displayName
+            ?? jam.names[id]
+    }
+
+    func jamCannotPlay(_ song: Song) -> Bool {
+        jam.unplayable.contains(jamContentID(for: song))
+    }
+
+    /// Simulator / XCUITest chrome. No FaceTime session — the pill, participants,
+    /// and added-by queue are enough to screenshot.
+    func installSharePlayUITestMock() {
+        jamRejoinTimeoutTask?.cancel()
+        jamRejoinTimeoutTask = nil
+        var state = JamSessionState()
+        state.phase = .synced
+        state.localID = "local"
+        state.displayName = "You"
+        state.startedHere = true
+        state.participantIDs = ["local", "alex", "sam"]
+        state.names = ["local": "You", "alex": "Alex", "sam": "Sam"]
+        let current = JamTrackRef(
+            serverID: "uitest-song",
+            title: "UITest Track — Now Playing",
+            artist: "UITest Artist",
+            album: "UITest Album",
+            addedByID: "local",
+            contentID: JamTrackRef.contentID(title: "UITest Track — Now Playing", artist: "UITest Artist"))
+        let alex = JamTrackRef(
+            serverID: "uitest-jam-alex",
+            title: "UITest Added By Alex",
+            artist: "Alex Rivera",
+            album: "UITest Album",
+            addedByID: "alex",
+            contentID: JamTrackRef.contentID(title: "UITest Added By Alex", artist: "Alex Rivera"))
+        let sam = JamTrackRef(
+            serverID: "uitest-jam-sam",
+            title: "UITest Added By Sam",
+            artist: "Sam Lee",
+            album: "UITest Album",
+            addedByID: "sam",
+            contentID: JamTrackRef.contentID(title: "UITest Added By Sam", artist: "Sam Lee"))
+        state.snapshot = JamPlaybackSnapshot(
+            revision: 3,
+            hostID: "local",
+            current: current,
+            upcoming: [alex, sam],
+            position: 42,
+            isPlaying: true,
+            allowGuestControl: true,
+            positionAt: Date())
+        state.reactions = [JamReaction(id: "mock-fire", emoji: "🔥", senderID: "alex", at: Date())]
+        state.gate = JamStartGate(
+            revision: 3,
+            contentID: current.contentID,
+            position: 42,
+            openedAt: Date(),
+            readyIDs: ["local", "alex"],
+            measuredLatency: 0.2,
+            startAt: Date(),
+            catchingUpIDs: ["sam"],
+            didLateSeek: true)
+        jamCatchUpRevision = 3
+        jam = state
+        userQueue = [alex, sam].map { ref in
+            var song = Song(id: ref.serverID, title: ref.title)
+            song.artist = ref.artist
+            song.album = ref.album
+            song.duration = 180
+            return QueueItem(song: song)
+        }
+        contextQueue = []
+        context = PlaybackContext(label: "Jam", kind: .mix)
+        publishJamChrome()
     }
 
     func attachSharePlaySession(_ session: GroupSession<DromeListenTogether>) {
@@ -6570,123 +6787,335 @@ final class PlayerEngine: ObservableObject {
     }
 
     func leaveSharePlay() {
+        reduceJam(.leave(now: Date()))
         let session = sharePlaySession
-        resetSharePlayState()
+        detachSharePlayTransport()
         session?.leave()
+        jamWantsSeed = false
     }
 
-    private func resetSharePlayState() {
+    private func jamParticipant(id: String) -> JamParticipant? {
+        jam.participants.first { $0.id == id }
+    }
+
+    private func jamContentID(for song: Song) -> String {
+        JamTrackRef.contentID(title: song.title, artist: song.displayArtist)
+    }
+
+    private func jamTrack(for song: Song, addedBy: String) -> JamTrackRef {
+        JamTrackRef(
+            serverID: song.id,
+            title: song.title,
+            artist: song.displayArtist,
+            album: song.album,
+            addedByID: addedBy,
+            contentID: jamContentID(for: song))
+    }
+
+    private func jamBlocksUserTransport() -> Bool {
+        guard jam.isLive, !applyingSharePlay, !jam.canControlPlayback else { return false }
+        if jam.notice != JamSessionReducer.controlLockedNotice {
+            jam.notice = JamSessionReducer.controlLockedNotice
+            lastFlashedJamNotice = jam.notice
+            sharePlayNotice = jam.notice
+        }
+        return true
+    }
+
+    private func jamArmRejoinIfBookmarked() {
+        guard let bookmark = JamRejoinStore.load(now: Date()) else { return }
+        reduceJam(.armRejoin(bookmark, now: Date()))
+        jamRejoinTimeoutTask?.cancel()
+        jamRejoinTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.sharePlaySession == nil, self.jam.rejoinArmed else { return }
+            self.reduceJam(.rejoinTimedOut(now: Date()))
+        }
+    }
+
+    private func jamNoteForeground() {
+        SharePlayRuntime.shared.startListening()
+        guard jam.isLive else { return }
+        reduceJam(.foreground(now: Date()))
+    }
+
+    private func reduceJam(_ event: JamEvent) {
+        let previousNotice = jam.notice
+        let (next, effects) = JamSessionReducer.reduce(jam, event)
+        jam = next
+        publishJamChrome()
+        if let notice = jam.notice, notice != previousNotice, notice != lastFlashedJamNotice {
+            lastFlashedJamNotice = notice
+            sharePlayNotice = notice
+        }
+        performJamEffects(effects)
+    }
+
+    private func publishJamChrome() {
+        let live = jam.isLive
+        if sharePlayActive != live { sharePlayActive = live }
+        let count = max(jam.participantIDs.count, jam.participants.count)
+        if sharePlayParticipantCount != count { sharePlayParticipantCount = count }
+        if jamPhase != jam.phase { jamPhase = jam.phase }
+        let people = jam.participants
+        if jamParticipants != people { jamParticipants = people }
+        if jamIsHost != jam.isHost { jamIsHost = jam.isHost }
+        if jamStartedHere != jam.startedHere { jamStartedHere = jam.startedHere }
+        if jamAllowsGuestControl != jam.allowsGuestControl { jamAllowsGuestControl = jam.allowsGuestControl }
+        if jamReactions != jam.reactions { jamReactions = jam.reactions }
+        if jamUnplayableContentIDs != jam.unplayable { jamUnplayableContentIDs = jam.unplayable }
+    }
+
+    private func performJamEffects(_ effects: [JamEffect]) {
+        for effect in effects {
+            switch effect {
+            case .sendHello:
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .hello,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    displayName: jam.displayName))
+            case .sendSnapshot:
+                sendPlayback(kind: .snapshot)
+            case .sendRequestSnapshot:
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .requestSnapshot,
+                    senderID: jam.localID,
+                    sentAt: Date()))
+            case .sendHeartbeat:
+                sendPlayback(kind: .heartbeat)
+            case .sendReaction(let emoji):
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .reaction,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    reaction: emoji))
+            case .sendUnplayable(let contentID, let title):
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .unplayable,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    trackTitle: title,
+                    contentID: contentID))
+            case .sendProposeAdd(let tracks):
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .proposeAdd,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    tracks: tracks))
+            case .sendProposeControl(let patch):
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .proposeControl,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    control: patch))
+            case .applyPlayback(let snapshot, let shouldSeek):
+                applyJamPlayback(snapshot, shouldSeek: shouldSeek)
+            case .seek(let time):
+                guard !applyingSharePlay else { continue }
+                applyingSharePlay = true
+                self.seek(to: time, clampToPartialSeekable: false)
+                applyingSharePlay = false
+            case .setPlaying(let playing):
+                if jamGateHolding, playing { continue }
+                applyingSharePlay = true
+                if playing { resume(bypassConnectGate: true) } else { pause() }
+                applyingSharePlay = false
+            case .scheduleElection(let delay):
+                armJamElection(after: delay)
+            case .cancelElection:
+                jamElectionTask?.cancel()
+                jamElectionTask = nil
+            case .scheduleHeartbeat:
+                armJamHeartbeat()
+            case .cancelHeartbeat:
+                jamHeartbeatTask?.cancel()
+                jamHeartbeatTask = nil
+            case .needsLocalSeed:
+                publishLocalJamState()
+            case .skipLocalPlayback:
+                skipUnplayableLocally()
+            case .persistBookmark:
+                if let bookmark = JamRejoinStore.bookmark(from: jam, now: Date()) {
+                    JamRejoinStore.save(bookmark)
+                }
+            case .clearBookmark:
+                JamRejoinStore.clear()
+            case .scheduleReactionPrune:
+                armJamReactionPrune()
+            case .sendReady(let revision, let contentID):
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .ready,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    contentID: contentID,
+                    gateRevision: revision))
+            case .sendStart(let at, let revision, let contentID, let latency):
+                sendJam(JamEnvelope(
+                    messageID: UUID().uuidString,
+                    kind: .start,
+                    senderID: jam.localID,
+                    sentAt: Date(),
+                    contentID: contentID,
+                    gateRevision: revision,
+                    startAt: at,
+                    latency: latency,
+                    catchingUp: self.jam.gate?.catchingUpIDs))
+            case .armGateTimeout(let delay):
+                armJamGateTimeout(delay)
+            case .cancelGateTimeout:
+                jamGateTask?.cancel()
+                jamGateTask = nil
+            case .holdPlayback:
+                beginJamGateHold()
+            case .releasePlayback(let when, let position):
+                scheduleJamStart(at: when, position: position)
+            case .catchUpOnce(let position):
+                performJamCatchUp(to: position)
+            case .prefetch(let track):
+                prefetchJamTrack(track)
+            }
+        }
+    }
+
+    private func detachSharePlayTransport() {
         sharePlaySessionTasks.forEach { $0.cancel() }
         sharePlaySessionTasks.removeAll()
         sharePlaySendTask?.cancel()
         sharePlaySendTask = nil
         sharePlaySeekTask?.cancel()
         sharePlaySeekTask = nil
+        jamHeartbeatTask?.cancel()
+        jamHeartbeatTask = nil
+        jamElectionTask?.cancel()
+        jamElectionTask = nil
+        jamGateTask?.cancel()
+        jamGateTask = nil
+        jamGatePollTask?.cancel()
+        jamGatePollTask = nil
+        jamStartTask?.cancel()
+        jamStartTask = nil
+        jamGateHolding = false
         sharePlaySession = nil
         sharePlayMessenger = nil
-        sharePlayActive = false
-        sharePlayParticipantCount = 0
-        sharePlayDidSync = false
-        sharePlayStartedHere = false
-        lastSharePlayReceived = nil
-        sharePlayAdoptedUpcoming = nil
-        pendingSharePlayState = nil
+        pendingJamSnapshot = nil
     }
 
     private func joinSharePlay(_ session: GroupSession<DromeListenTogether>) {
-        let startedHere = sharePlayStartedHere
         if let old = sharePlaySession, old !== session {
             old.leave()
         }
-        resetSharePlayState()
-        sharePlayStartedHere = startedHere
+        detachSharePlayTransport()
+        jamRejoinTimeoutTask?.cancel()
+        jamRejoinTimeoutTask = nil
+        // Messenger has to exist before the join reducer sends hello / snapshot.
         sharePlaySession = session
         let messenger = GroupSessionMessenger(session: session)
         sharePlayMessenger = messenger
+        jamOpenedNowPlaying = false
 
-        // Listen before join() so the first state isn't dropped.
         sharePlaySessionTasks.append(Task { @MainActor [weak self] in
-            for await (state, _) in messenger.messages(of: SharePlayState.self) {
+            for await (envelope, _) in messenger.messages(of: JamEnvelope.self) {
                 guard let self, self.sharePlaySession === session else { return }
-                self.receiveSharePlayState(state)
+                self.reduceJam(.message(envelope, localPosition: max(0, self.accurateElapsed()), now: Date()))
             }
         })
         sharePlaySessionTasks.append(Task { @MainActor [weak self] in
             for await state in session.$state.values {
                 guard let self, self.sharePlaySession === session else { return }
-                if case .invalidated(let reason) = state {
-                    DromeDiagnostics.logPlayer("sharePlay ended (\(reason.localizedDescription))")
-                    self.resetSharePlayState()
+                switch state {
+                case .waiting:
+                    self.reduceJam(.waiting)
+                case .joined:
+                    self.reduceJam(.joinedTransport(now: Date()))
+                case .invalidated(let reason):
+                    let recoverable = self.jamInvalidationIsRecoverable(reason)
+                    DromeDiagnostics.logPlayer("sharePlay ended recoverable=\(recoverable) \(reason)")
+                    self.reduceJam(.invalidated(recoverable: recoverable, now: Date()))
+                    self.detachSharePlayTransport()
                     return
+                @unknown default:
+                    break
                 }
             }
         })
         sharePlaySessionTasks.append(Task { @MainActor [weak self] in
             for await participants in session.$activeParticipants.values {
                 guard let self, self.sharePlaySession === session else { return }
-                let grew = participants.count > self.sharePlayParticipantCount
-                self.sharePlayParticipantCount = participants.count
-                DromeDiagnostics.logPlayer("sharePlay participants=\(participants.count)")
-                // A newcomer gets the state straight away instead of waiting
-                // for the next change. Only a phone that has the state sends.
-                if grew, self.sharePlayDidSync {
-                    self.sendSharePlayState(force: true)
-                }
+                let ids = participants.map { $0.id.uuidString }
+                self.reduceJam(.participants(ids, now: Date()))
             }
         })
 
         session.join()
-        sharePlayActive = true
+        let localID = session.localParticipant.id.uuidString
+        // A new FaceTime participant id is minted after relaunch. The bookmark
+        // still says this phone was the host, so it should seed again.
+        let resumeAsHost = jamWantsSeed || (jam.rejoinArmed && jam.rejoinHostID == jam.localID && !jam.localID.isEmpty)
+        reduceJam(.join(
+            localID: localID,
+            displayName: jamDisplayName,
+            startedHere: resumeAsHost,
+            now: Date()))
+        jamWantsSeed = false
         #if !os(tvOS)
-        // Everyone moves song to song together: no private gapless hand-off.
         dropQueuedSuccessor(reason: "SharePlay")
         #endif
-        if startedHere {
-            // Our queue is the jam's; if nothing is playing yet, the first
-            // song we start goes out to everyone.
-            sharePlayDidSync = true
-            if current != nil { sendSharePlayState(force: true) }
-        }
-        // A joiner waits for someone's state. If nobody answers (they're on
-        // an older Drome, or nobody is playing), seed it from this phone.
-        sharePlaySessionTasks.append(Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let self, !Task.isCancelled, self.sharePlaySession === session,
-                  !self.sharePlayDidSync else { return }
-            DromeDiagnostics.logPlayer("sharePlay: no state from anyone → this phone leads")
-            self.sharePlayDidSync = true
-            if self.current != nil { self.sendSharePlayState(force: true) }
-        })
-        DromeDiagnostics.logPlayer("sharePlay joined startedHere=\(startedHere) \(diagnosticStateLine())")
+        DromeDiagnostics.logPlayer("sharePlay joined generation=\(jam.sessionGeneration) \(diagnosticStateLine())")
     }
 
-    /// Something changed here (song, play/pause, seek, queue). Send once it
-    /// settles — a song change flips the song and the play state in a row.
+    /// `State.invalidated` carries `any Error`. This SDK has no
+    /// `GroupSession.InvalidationReason`. Cast and inspect the error.
+    /// A system drop (the old `.systemInvalidated`, or a GroupSessionError
+    /// whose description says the session failed) is the only reason to
+    /// keep reconnecting. A finished call, a user leave, and any error we
+    /// don't recognize end the jam.
+    private func jamInvalidationIsRecoverable(_ reason: any Error) -> Bool {
+        if jam.userLeft { return false }
+        let nsError = reason as NSError
+        let described = [
+            String(describing: type(of: reason)),
+            String(reflecting: reason),
+            String(describing: reason),
+            reason.localizedDescription,
+            nsError.domain,
+            "\(nsError.code)",
+            nsError.localizedDescription,
+        ].joined(separator: " ").lowercased()
+        if described.contains("sessioninvalidated")
+            || described.contains("sessionended")
+            || described.contains("userinitiated") {
+            return false
+        }
+        if described.contains("systeminvalidat")
+            || described.contains("invalidated by the system")
+            || described.contains("sessionfailed") {
+            return true
+        }
+        return false
+    }
+
     private func broadcastSharePlayIfNeeded() {
-        guard sharePlayActive, sharePlayDidSync, !applyingSharePlay else { return }
+        guard jam.isLive, !applyingSharePlay else { return }
         sharePlaySendTask?.cancel()
         sharePlaySendTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard let self, !Task.isCancelled else { return }
-            self.sendSharePlayState(force: false)
+            self.publishLocalJamState()
         }
     }
 
-    private func makeSharePlayState() -> SharePlayState? {
-        guard let song = current?.song else { return nil }
-        return SharePlayState(
-            current: SharePlayTrack(song: song),
-            upcoming: peekUpcoming(limit: 50).map { SharePlayTrack(song: $0.song) },
-            position: max(0, accurateElapsed()),
-            isPlaying: wantsToPlay,
-            sentAt: Date())
-    }
-
-    private func sendSharePlayState(force: Bool, attempt: Int = 0) {
-        guard sharePlayActive, let messenger = sharePlayMessenger else { return }
-        guard sharePlayDidSync, !applyingSharePlay else { return }
-        // Mid-load the playhead reads 0 — sending it would yank everyone back.
-        // Wait until the new song is actually in the player.
+    private func publishLocalJamState(attempt: Int = 0) {
+        guard jam.isLive, !applyingSharePlay else { return }
+        guard let song = current?.song else { return }
         let loading = isPlayerTransitioning
             || (wantsToPlay && player.currentItem?.status != .readyToPlay)
             || sharePlaySeekTask != nil
@@ -6695,155 +7124,349 @@ final class PlayerEngine: ObservableObject {
             sharePlaySendTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard let self, !Task.isCancelled else { return }
-                self.sendSharePlayState(force: force, attempt: attempt + 1)
+                self.publishLocalJamState(attempt: attempt + 1)
             }
             return
         }
-        guard let state = makeSharePlayState() else { return }
-        if !force, isEchoOfLastReceived(state) { return }
-        DromeDiagnostics.logPlayer(String(
-            format: "sharePlay send «%@» pos=%.1f playing=%@ upcoming=%d",
-            state.current.title, state.position, state.isPlaying ? "yes" : "no", state.upcoming.count))
-        Task {
-            try? await messenger.send(state)
+        let currentTrack = jamTrack(for: song, addedBy: jam.addedByID(forContentID: jamContentID(for: song)) ?? jam.localID)
+        let upcoming = peekUpcoming(limit: JamSessionReducer.maxUpcoming).map { item in
+            self.jamTrack(
+                for: item.song,
+                addedBy: self.jam.addedByID(forContentID: self.jamContentID(for: item.song)) ?? self.jam.localID)
+        }
+        reduceJam(.localPublish(
+            current: currentTrack,
+            upcoming: upcoming,
+            position: max(0, accurateElapsed()),
+            isPlaying: wantsToPlay,
+            now: Date()))
+    }
+
+    private func sendPlayback(kind: JamEnvelope.Kind) {
+        guard let playback = jam.snapshot else { return }
+        sendJam(JamEnvelope(
+            messageID: UUID().uuidString,
+            kind: kind,
+            senderID: jam.localID,
+            sentAt: Date(),
+            playback: JamSessionReducer.trimmed(playback)))
+    }
+
+    private func sendJam(_ envelope: JamEnvelope, attempt: Int = 0) {
+        guard let messenger = sharePlayMessenger, jam.isLive || envelope.kind == .hello else { return }
+        let generation = jam.sessionGeneration
+        let outgoing = envelope.trimmedForMessenger()
+        Task { @MainActor [weak self] in
+            do {
+                try await messenger.send(outgoing)
+            } catch {
+                guard let self, self.jam.sessionGeneration == generation else { return }
+                DromeDiagnostics.logPlayer("sharePlay send failed attempt=\(attempt) \(error.localizedDescription)")
+                guard let delay = JamSessionReducer.retryDelay(afterFailedAttempt: attempt) else {
+                    if self.sharePlayNotice == nil {
+                        self.sharePlayNotice = "Having trouble syncing the jam. Still trying…"
+                    }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard self.jam.sessionGeneration == generation else { return }
+                self.sendJam(outgoing, attempt: attempt + 1)
+            }
         }
     }
 
-    /// Our state is just what someone else told us (we adopted it): don't
-    /// send it back. Matches Aura's "same as they have, so it stops there"
-    /// without the round trip.
-    private func isEchoOfLastReceived(_ state: SharePlayState) -> Bool {
-        guard let (last, at) = lastSharePlayReceived else { return false }
-        guard last.current.contentID == state.current.contentID,
-              last.isPlaying == state.isPlaying else { return false }
-        let expected = last.isPlaying ? last.position + Date().timeIntervalSince(at) : last.position
-        guard abs(expected - state.position) < 2 else { return false }
-        let ours = state.upcoming.map(\.contentID)
-        let theirs = last.upcoming.map(\.contentID)
-        if ours == theirs || ours == sharePlayAdoptedUpcoming { return true }
-        // Still resolving their Up Next (or some songs aren't in our library):
-        // ours is their list with gaps. Sending it back would shrink theirs.
-        return Date().timeIntervalSince(at) < 15 && Self.isSubsequence(ours, of: theirs)
-    }
-
-    private static func isSubsequence(_ small: [String], of big: [String]) -> Bool {
-        var index = big.startIndex
-        for item in small {
-            guard let found = big[index...].firstIndex(of: item) else { return false }
-            index = big.index(after: found)
+    private func armJamHeartbeat() {
+        guard jamHeartbeatTask == nil else { return }
+        let generation = jam.sessionGeneration
+        jamHeartbeatTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(JamSessionReducer.heartbeatInterval * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.jam.sessionGeneration == generation, self.jam.isHost else { return }
+                self.reduceJam(.heartbeatFired(
+                    position: max(0, self.accurateElapsed()),
+                    isPlaying: self.wantsToPlay,
+                    now: Date()))
+            }
         }
-        return true
     }
 
-    private func receiveSharePlayState(_ state: SharePlayState) {
-        if isPlayerTransitioning || applyingSharePlay {
-            pendingSharePlayState = state
-            return
+    private func armJamElection(after delay: TimeInterval) {
+        jamElectionTask?.cancel()
+        let generation = jam.sessionGeneration
+        jamElectionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, delay) * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.jam.sessionGeneration == generation else { return }
+            self.reduceJam(.electionFired(now: Date()))
         }
-        applySharePlayState(state)
     }
 
-    /// Snapshots deferred during rebuild / buffer-wait used to sit forever.
-    private func flushPendingSharePlayQueueIfNeeded() {
-        guard sharePlayActive, let pending = pendingSharePlayState,
+    private func armJamGateTimeout(_ delay: TimeInterval) {
+        jamGateTask?.cancel()
+        let generation = jam.sessionGeneration
+        let revision = jam.gate?.revision
+        jamGateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, delay) * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.jam.sessionGeneration == generation,
+                  self.jam.gate?.revision == revision, self.jam.gate?.startAt == nil else { return }
+            self.reduceJam(.gateTimedOut(now: Date()))
+        }
+    }
+
+    private func beginJamGateHold() {
+        jamGateHolding = true
+        jamStartTask?.cancel()
+        jamStartTask = nil
+        applyingSharePlay = true
+        wantsToPlay = true
+        isPlaying = true
+        player.pause()
+        #if os(tvOS)
+        tvAudio.pause()
+        #endif
+        applyingSharePlay = false
+        // Pausing stops the playhead observer, which is what reports "buffered".
+        // Poll until the start instant, or until a late phone has seeked once.
+        noteJamTransportIfNeeded()
+        armJamGatePoll()
+    }
+
+    private func armJamGatePoll() {
+        jamGatePollTask?.cancel()
+        let generation = jam.sessionGeneration
+        let revision = jam.gate?.revision
+        jamGatePollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled,
+                      self.jam.sessionGeneration == generation,
+                      self.jam.gate?.revision == revision,
+                      let gate = self.jam.gate else { return }
+                let catchingUp = gate.catchingUpIDs.contains(self.jam.localID) && !gate.didLateSeek
+                guard gate.startAt == nil || catchingUp else { return }
+                self.noteJamTransportIfNeeded()
+            }
+        }
+    }
+
+    private func scheduleJamStart(at when: Date, position: TimeInterval) {
+        jamStartTask?.cancel()
+        let generation = jam.sessionGeneration
+        let revision = jam.gate?.revision
+        jamStartTask = Task { @MainActor [weak self] in
+            let wait = when.timeIntervalSinceNow
+            if wait > 0.02 {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled,
+                  self.jam.sessionGeneration == generation,
+                  self.jam.gate?.revision == revision else { return }
+            self.jamGateHolding = false
+            let playhead = max(0, self.accurateElapsed())
+            if position > 0.4, abs(playhead - position) > 0.8 {
+                self.applyingSharePlay = true
+                self.seek(to: position, clampToPartialSeekable: false)
+                self.applyingSharePlay = false
+            }
+            if self.jam.snapshot?.isPlaying == true {
+                self.resume(bypassConnectGate: true)
+            }
+        }
+    }
+
+    private func performJamCatchUp(to position: TimeInterval) {
+        let revision = jam.gate?.revision
+        if jamCatchUpRevision == revision { return }
+        jamCatchUpRevision = revision
+        jamGateHolding = false
+        jamStartTask?.cancel()
+        jamStartTask = nil
+        applyingSharePlay = true
+        seek(to: max(0, position), clampToPartialSeekable: false)
+        applyingSharePlay = false
+        if jam.snapshot?.isPlaying == true {
+            resume(bypassConnectGate: true)
+        }
+    }
+
+    /// Buffer gate + next-track prefetch. Safe to call from the playhead tick.
+    private func noteJamTransportIfNeeded() {
+        guard jam.isLive else { return }
+        if let gate = jam.gate {
+            let item = player.currentItem
+            let buffered = item.map { bufferedAheadSeconds($0) } ?? 0
+            let ready = itemPlaysFromDisk(item) || buffered >= JamSessionReducer.gateBufferSeconds
+            if ready {
+                reduceJam(.localReady(revision: gate.revision, contentID: gate.contentID, now: Date()))
+            }
+        }
+        let songDuration = duration > 1 ? duration : TimeInterval(current?.song.duration ?? 0)
+        let allowed = JamSessionReducer.allowJamPrefetch(
+            cellularOnly: ConnectivityMonitor.lastIsCellularOnly,
+            lowData: ConnectivityMonitor.lastIsExpensive,
+            wifiOnlyDownloads: PlaybackPreferences.wifiOnlyDownloads)
+        reduceJam(.considerPrefetch(
+            position: max(0, accurateElapsed()),
+            duration: songDuration,
+            allowed: allowed,
+            now: Date()))
+    }
+
+    private func prefetchJamTrack(_ track: JamTrackRef) {
+        guard JamSessionReducer.allowJamPrefetch(
+            cellularOnly: ConnectivityMonitor.lastIsCellularOnly,
+            lowData: ConnectivityMonitor.lastIsExpensive,
+            wifiOnlyDownloads: PlaybackPreferences.wifiOnlyDownloads) else { return }
+        #if os(tvOS)
+        if let next = peekUpcoming(limit: 1).first,
+           jamContentID(for: next.song) == track.contentID {
+            tvCache.prefetch(next.song)
+        }
+        #else
+        // The loader already fetches the next target ahead of playback.
+        updateLoaderTargets()
+        #endif
+    }
+
+    private func jamThroughput() -> Double? {
+        #if os(tvOS)
+        return nil
+        #else
+        return trackLoader.recentBytesPerSecond
+        #endif
+    }
+
+    private func jamBitrateDecision() -> JamBitrateDecision {
+        guard jam.isLive else { return .inherit }
+        return JamSessionReducer.streamDecision(
+            quality: PlaybackPreferences.jamStreamQuality,
+            latency: jam.gate?.measuredLatency,
+            throughputBytesPerSecond: jamThroughput(),
+            cellularOnly: ConnectivityMonitor.lastIsCellularOnly)
+    }
+
+    private func armJamReactionPrune() {
+        jamReactionPruneTask?.cancel()
+        jamReactionPruneTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((JamSessionReducer.reactionTTL + 0.4) * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.reduceJam(.prune(now: Date()))
+        }
+    }
+
+    private func flushPendingJamIfNeeded() {
+        guard jam.isLive, let pending = pendingJamSnapshot,
               !applyingSharePlay, !isPlayerTransitioning else { return }
-        pendingSharePlayState = nil
-        applySharePlayState(pending)
+        let shouldSeek = pendingJamSnapshotSeek
+        pendingJamSnapshot = nil
+        applyJamPlayback(pending, shouldSeek: shouldSeek)
     }
 
-    private func applySharePlayState(_ state: SharePlayState) {
-        lastSharePlayReceived = (state, Date())
-        let firstSync = !sharePlayDidSync
-        sharePlayDidSync = true
-        let sameSong = current.map {
-            Self.sharePlayContentID(for: $0.song) == state.current.contentID
-        } ?? false
-
-        guard !sameSong else {
+    private func applyJamPlayback(_ snapshot: JamPlaybackSnapshot, shouldSeek: Bool) {
+        guard jam.isLive else { return }
+        if isPlayerTransitioning || applyingSharePlay {
+            pendingJamSnapshot = snapshot
+            pendingJamSnapshotSeek = shouldSeek
+            return
+        }
+        guard let track = snapshot.current else {
+            return
+        }
+        if jam.unplayable.contains(track.contentID) {
+            reduceJam(.localUnplayable(contentID: track.contentID, title: track.title, now: Date()))
+            return
+        }
+        let sameSong = current.map { jamContentID(for: $0.song) == track.contentID } ?? false
+        if sameSong {
             applyingSharePlay = true
-            let target = state.expectedPosition()
-            if abs(accurateElapsed() - target) > 2 {
-                DromeDiagnostics.logPlayer(String(
-                    format: "sharePlay seek %.1f → %.1f", accurateElapsed(), target))
-                seek(to: target)
+            if shouldSeek, let target = JamSessionReducer.correctedPosition(
+                local: accurateElapsed(),
+                position: snapshot.position,
+                isPlaying: snapshot.isPlaying,
+                positionAt: snapshot.positionAt,
+                now: Date())
+            {
+                self.seek(to: target, clampToPartialSeekable: false)
             }
-            if state.isPlaying != wantsToPlay {
-                DromeDiagnostics.logPlayer("sharePlay \(state.isPlaying ? "play" : "pause") from another phone")
-                if state.isPlaying { resume(bypassConnectGate: true) } else { pause() }
+            if !jamGateHolding, snapshot.isPlaying != wantsToPlay {
+                if snapshot.isPlaying { resume(bypassConnectGate: true) } else { pause() }
             }
             applyingSharePlay = false
-            adoptSharePlayUpcoming(state)
+            adoptJamUpcoming(snapshot)
+            flushPendingJamIfNeeded()
             return
         }
 
-        DromeDiagnostics.logPlayer(String(
-            format: "sharePlay apply «%@» pos=%.1f playing=%@",
-            state.current.title, state.expectedPosition(), state.isPlaying ? "yes" : "no"))
         applyingSharePlay = true
+        let revision = snapshot.revision
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 self.applyingSharePlay = false
-                self.flushPendingSharePlayQueueIfNeeded()
+                self.flushPendingJamIfNeeded()
             }
-            var currentSong = await self.resolveSharePlayTrack(state.current)
-            var rest = state.upcoming
-            if currentSong == nil {
-                while currentSong == nil, !rest.isEmpty {
-                    currentSong = await self.resolveSharePlayTrack(rest.removeFirst())
-                }
-                self.sharePlayNotice = currentSong == nil
-                    ? "“\(state.current.title)” isn’t in your library."
-                    : "“\(state.current.title)” isn’t in your library — playing the next shared song."
-            } else {
-                self.sharePlayNotice = nil
+            guard let song = await self.resolveJamTrack(track) else {
+                self.reduceJam(.localUnplayable(contentID: track.contentID, title: track.title, now: Date()))
+                return
             }
-            guard let currentSong, self.sharePlayActive,
-                  self.lastSharePlayReceived?.state == state else { return }
+            guard self.jam.isLive, self.jam.snapshot?.revision == revision else { return }
             self.cancelAutoplayWork()
             self.context = PlaybackContext(label: "Jam", kind: .mix)
-            self.fullContextSongs = [currentSong]
+            self.fullContextSongs = [song]
             self.originalContextOrder = []
             self.contextQueue = []
             self.userQueue.removeAll()
             self.history.removeAll()
-            if state.isPlaying {
+            if snapshot.isPlaying {
                 AudioFocus.shared.claim(.music)
                 self.onWillStartPlayback?()
             }
-            self.setCurrent(QueueItem(song: currentSong), startPlaying: state.isPlaying, allowLowRated: true)
-            if !state.isPlaying { self.pause() }
-            if firstSync { NowPlayingPresenter.open() }
-            // Join mid-song: seek once the new item can, using the sender's
-            // playhead as of *then* (opening the stream takes a moment).
-            if currentSong.id == state.current.id || Self.sharePlayContentID(for: currentSong) == state.current.contentID {
-                self.seekIntoSharedSong(state, songID: currentSong.id)
+            let holdForGroup = self.jam.gate?.startAt == nil && self.jam.gate != nil && snapshot.isPlaying
+            self.setCurrent(QueueItem(song: song), startPlaying: false, allowLowRated: true)
+            if holdForGroup {
+                self.beginJamGateHold()
+            } else if snapshot.isPlaying {
+                self.resume(bypassConnectGate: true)
+            } else {
+                self.pause()
             }
-            let upcoming = await self.resolveSharePlayTracks(rest)
-            guard self.current?.song.id == currentSong.id else { return }
+            if !self.jamOpenedNowPlaying {
+                self.jamOpenedNowPlaying = true
+                NowPlayingPresenter.open()
+            }
+            if shouldSeek, !holdForGroup {
+                self.seekIntoSharedSong(snapshot, songID: song.id)
+            }
+            let upcoming = await self.resolveJamTracks(snapshot.upcoming)
+            guard self.current?.song.id == song.id else { return }
+            self.applyingSharePlay = true
             self.userQueue = upcoming.map { QueueItem(song: $0) }
-            self.fullContextSongs = [currentSong] + upcoming
+            self.fullContextSongs = [song] + upcoming
             self.resyncUpcomingWindow()
-            self.sharePlayAdoptedUpcoming = self.peekUpcoming(limit: 50).map {
-                Self.sharePlayContentID(for: $0.song)
-            }
+            self.applyingSharePlay = false
         }
     }
 
-    /// Seek the freshly loaded shared song to where the group is, once the
-    /// item is ready (seeking before that is lost).
-    private func seekIntoSharedSong(_ state: SharePlayState, songID: String) {
+    private func seekIntoSharedSong(_ snapshot: JamPlaybackSnapshot, songID: String) {
         sharePlaySeekTask?.cancel()
-        guard state.expectedPosition() > 2 else { return }
         sharePlaySeekTask = Task { @MainActor [weak self] in
             defer { self?.sharePlaySeekTask = nil }
-            for _ in 0..<80 { // ~8 s
+            for _ in 0..<80 {
                 guard let self, !Task.isCancelled, self.current?.song.id == songID else { return }
                 if !self.isRebuilding, self.rebuildDepth == 0,
                    self.player.currentItem?.status == .readyToPlay {
-                    let target = state.expectedPosition()
-                    DromeDiagnostics.logPlayer(String(format: "sharePlay join seek → %.1f", target))
-                    self.seek(to: target)
+                    let target = JamSessionReducer.correctedPosition(
+                        local: self.accurateElapsed(),
+                        position: snapshot.position,
+                        isPlaying: snapshot.isPlaying,
+                        positionAt: snapshot.positionAt,
+                        now: Date(),
+                        ignoreBelow: 0.45,
+                        staleAfter: 20) ?? snapshot.position
+                    if target > 1.5 {
+                        self.applyingSharePlay = true
+                        self.seek(to: target, clampToPartialSeekable: false)
+                        self.applyingSharePlay = false
+                    }
                     return
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -6851,34 +7474,50 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    /// Same song, new Up Next from someone else.
-    private func adoptSharePlayUpcoming(_ state: SharePlayState) {
-        let theirs = state.upcoming.map(\.contentID)
-        let ours = peekUpcoming(limit: 50).map { Self.sharePlayContentID(for: $0.song) }
-        guard theirs != ours, theirs != sharePlayAdoptedUpcoming else { return }
+    private func adoptJamUpcoming(_ snapshot: JamPlaybackSnapshot) {
+        let theirs = snapshot.upcoming.map(\.contentID)
+        let ours = peekUpcoming(limit: JamSessionReducer.maxUpcoming).map { jamContentID(for: $0.song) }
+        guard theirs != ours else { return }
+        let revision = snapshot.revision
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let songs = await self.resolveSharePlayTracks(state.upcoming)
-            guard self.lastSharePlayReceived?.state == state,
-                  self.current.map({ Self.sharePlayContentID(for: $0.song) }) == state.current.contentID
+            let songs = await self.resolveJamTracks(snapshot.upcoming)
+            guard self.jam.snapshot?.revision == revision,
+                  self.current.map({ self.jamContentID(for: $0.song) }) == snapshot.current?.contentID
             else { return }
             self.applyingSharePlay = true
             self.userQueue = songs.map { QueueItem(song: $0) }
             self.contextQueue.removeAll()
             self.resyncUpcomingWindow()
             self.applyingSharePlay = false
-            self.sharePlayAdoptedUpcoming = self.peekUpcoming(limit: 50).map {
-                Self.sharePlayContentID(for: $0.song)
-            }
         }
     }
 
-    private func resolveSharePlayTracks(_ tracks: [SharePlayTrack]) async -> [Song] {
+    private func skipUnplayableLocally() {
+        guard !isHandlingTrackEnd, !isRebuilding else { return }
+        applyingSharePlay = true
+        defer { applyingSharePlay = false }
+        guard let upNext = peekUpcoming(limit: 8).first(where: {
+            !jam.unplayable.contains(jamContentID(for: $0.song))
+        }) else { return }
+        if let current { history.append(current) }
+        consumeFromQueues(upNext)
+        setCurrent(upNext, startPlaying: wantsToPlay, allowLowRated: true)
+    }
+
+    private func resolveJamTracks(_ tracks: [JamTrackRef]) async -> [Song] {
         var songs: [Song] = []
         var seen = Set<String>()
         for track in tracks {
-            guard let song = await resolveSharePlayTrack(track) else { continue }
-            let key = Self.sharePlayContentID(for: song)
+            guard let song = await resolveJamTrack(track) else {
+                if !jam.unplayable.contains(track.contentID) {
+                    jam.unplayable.append(track.contentID)
+                    jamUnplayableContentIDs = jam.unplayable
+                    sharePlayNotice = "“\(track.title)” isn’t in your library — skipped here."
+                }
+                continue
+            }
+            let key = jamContentID(for: song)
             if seen.insert(key).inserted {
                 songs.append(song)
             }
@@ -6886,8 +7525,11 @@ final class PlayerEngine: ObservableObject {
         return songs
     }
 
-    private func resolveSharePlayTrack(_ track: SharePlayTrack) async -> Song? {
-        if let song = try? await client.song(id: track.id) { return song }
+    /// Song ids are per server. Try the id, then title + artist, so a friend
+    /// on another Navidrome account can still land on the same recording.
+    private func resolveJamTrack(_ track: JamTrackRef) async -> Song? {
+        if jam.unplayable.contains(track.contentID) { return nil }
+        if let song = try? await client.song(id: track.serverID) { return song }
         let query = [track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " ")
         guard !query.isEmpty else { return nil }
         let result = try? await client.search(query, artistCount: 0, albumCount: 0, songCount: 12)
@@ -6902,14 +7544,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     static func sharePlayContentID(for song: Song) -> String {
-        sharePlayContentID(title: song.title, artist: song.displayArtist)
-    }
-
-    static func sharePlayContentID(for track: SharePlayTrack) -> String {
-        sharePlayContentID(title: track.title, artist: track.artist)
+        JamTrackRef.contentID(title: song.title, artist: song.displayArtist)
     }
 
     nonisolated static func sharePlayContentID(title: String, artist: String) -> String {
-        "\(LibraryMatcher.normalize(title))|\(LibraryMatcher.normalize(artist))"
+        // Keep the historical entry point. Identity folding lives on JamTrackRef
+        // and matches LibraryMatcher.normalize.
+        JamTrackRef.contentID(title: title, artist: artist)
     }
 }

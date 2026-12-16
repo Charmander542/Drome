@@ -58,6 +58,17 @@ struct SettingsStreamingView: View {
                         .foregroundStyle(DromeTheme.accent)
                 }
 
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Jam stream quality")
+                        .font(.body)
+                    Text("Only this phone. Auto drops the bitrate on a slow Cloudflare or cellular link.")
+                        .font(.caption)
+                        .foregroundStyle(DromeTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    JamStreamQualityPicker()
+                }
+                .accessibilityElement(children: .contain)
+
                 Picker(selection: Binding(
                     get: { AudioFXPreferences.prefetchCount },
                     set: { AudioFXPreferences.prefetchCount = $0 }

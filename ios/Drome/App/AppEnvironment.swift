@@ -141,6 +141,7 @@ final class AppEnvironment: ObservableObject {
         "-UITestPodcastMini",
         "-UITestWalk",
         "-UITestShowOnboarding",
+        "-UITestSharePlayMock",
     ]
 
     static var isUITestLaunch: Bool {
@@ -174,6 +175,7 @@ final class AppEnvironment: ObservableObject {
         session?.teardown()
         session = AppSession(account: account, password: password, database: database)
         SharePlayRuntime.shared.bind(session?.player)
+        session?.player.setJamDisplayName(account.username)
         accounts.setActive(account)
 
         // Starting / resuming music should fully yield the podcast session.

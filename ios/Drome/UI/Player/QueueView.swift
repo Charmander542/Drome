@@ -6,15 +6,59 @@ struct QueueView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var songNavigator = SongNavigator()
     @State private var drag: HandleDrag?
+    @State private var showJamSheet = false
 
     var body: some View {
         NavigationStack(path: $songNavigator.path) {
             List {
+                if player.jamPhase != .idle || player.sharePlayActive || player.isEligibleForSharePlay {
+                    Section {
+                        Button {
+                            if player.jamPhase == .idle && !player.sharePlayActive {
+                                player.startSharePlay()
+                            } else {
+                                showJamSheet = true
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "shareplay")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(player.sharePlayActive ? "Shared queue" : "Start a Jam")
+                                        .font(.body.weight(.semibold))
+                                    Text(JamSessionReducer.bannerTitle(
+                                        phase: player.jamPhase,
+                                        participantCount: max(player.jamParticipants.count, player.sharePlayParticipantCount),
+                                        startedHere: player.jamStartedHere,
+                                        eligible: player.isEligibleForSharePlay,
+                                        endedReason: player.jamPhase == .ended ? "Jam ended" : nil))
+                                        .font(.caption)
+                                        .foregroundStyle(DromeTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                JamAvatarStack(participants: player.jamParticipants)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("drome.shareplay.queue-banner")
+                        .listRowBackground(DromeTheme.elevated)
+                    }
+                }
+
                 if let current = player.current {
                     Section("Now playing") {
-                        SongRow(song: current.song, showAlbum: true, enablesSwipeActions: false, playsOnTap: false)
-                            .listRowBackground(DromeTheme.elevated)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        HStack(spacing: 8) {
+                            SongRow(song: current.song, showAlbum: true, enablesSwipeActions: false, playsOnTap: false)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if player.sharePlayActive || player.jamPhase == .synced || player.jamPhase == .reconnecting,
+                               let initial = player.jamAddedByInitial(for: current.song) {
+                                JamAddedByBadge(initial: initial, name: player.jamAddedByName(for: current.song))
+                                    .accessibilityIdentifier("drome.shareplay.added-by.now")
+                            }
+                        }
+                        .listRowBackground(DromeTheme.elevated)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     }
                 }
 
@@ -66,12 +110,31 @@ struct QueueView: View {
                     QueueSheetCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        if player.jamPhase == .idle && !player.sharePlayActive && !player.isEligibleForSharePlay {
+                            player.startSharePlay()
+                        } else {
+                            showJamSheet = true
+                        }
+                    } label: {
+                        Image(systemName: "shareplay")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel(player.sharePlayActive ? "Jam" : "Start Jam")
+                    .accessibilityIdentifier("drome.shareplay.queue-entry")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear", role: .destructive) { player.clearQueue() }
                         .disabled(player.userQueue.isEmpty && player.contextQueue.isEmpty)
                         .accessibilityIdentifier("drome.queue.clear")
                 }
             }
             .tint(.white)
+            .sheet(isPresented: $showJamSheet) {
+                JamSessionSheet()
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
             .navigationDestination(for: SongNavigation.AlbumRoute.self) { route in
                 AlbumDetailView(albumID: route.albumId, placeholder: route.album)
             }
@@ -99,6 +162,12 @@ struct QueueView: View {
                 enablesSwipeActions: false
             ) {
                 player.jump(to: item)
+            }
+
+            if player.sharePlayActive || player.jamPhase == .synced || player.jamPhase == .reconnecting,
+               let initial = player.jamAddedByInitial(for: item.song) {
+                JamAddedByBadge(initial: initial, name: player.jamAddedByName(for: item.song))
+                    .accessibilityIdentifier("drome.shareplay.added-by.\(index)")
             }
 
             // The glyph is ~18pt. Medium detents scale the sheet by about 4%,
