@@ -1915,8 +1915,6 @@ struct NowPlayingView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: side, height: side)
-                // list.bullet is short and square.and.arrow.up is narrow in
-                // the shared box. Scale those two so the ink matches.
                 .scaleEffect(bottomGlyphScale(systemImage))
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -1928,12 +1926,13 @@ struct NowPlayingView: View {
         .accessibilityIdentifier(identifier)
     }
 
-    /// SF Symbols fitted in one square still don't share visual weight.
-    /// Queue (`list.bullet`) is short; Share (`square.and.arrow.up`) is narrow.
+    /// Symbols fitted in the shared box. Queue's widest side is already ~22pt.
+    /// Share's tallest side is ~20.6; 1.06 brings it to ~21.8, in line with
+    /// the other glyphs (about 21–22 on their largest side).
     private func bottomGlyphScale(_ systemImage: String) -> CGFloat {
         switch systemImage {
-        case "list.bullet", "square.and.arrow.up":
-            return 1.25
+        case "square.and.arrow.up":
+            return 1.06
         default:
             return 1
         }

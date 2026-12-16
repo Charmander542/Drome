@@ -94,16 +94,6 @@ struct EqualizerSheet: View {
             .padding(.top, 14)
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                Rectangle()
-                    .fill(DromeTheme.elevated.opacity(0.72))
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.06))
-                            .frame(height: 1)
-                    }
-                    .ignoresSafeArea(edges: .bottom)
-            }
         }
         .safeAreaPadding(.bottom, 6)
     }

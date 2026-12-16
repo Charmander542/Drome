@@ -53,7 +53,7 @@ struct QueueView: View {
             .accessibilityIdentifier("drome.queue.screen")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    DromeSheetCloseButton { dismiss() }
+                    QueueSheetCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear", role: .destructive) { player.clearQueue() }
@@ -146,6 +146,32 @@ struct QueueView: View {
             return "Next from: \(label)"
         }
         return "Next"
+    }
+}
+
+/// Close for the queue sheet.
+///
+/// Sleep, EQ, and Connect use `DromeSheetCloseButton`. This path-based
+/// `NavigationStack` turns that control (`Button` + `systemImage` +
+/// `iconOnly`) into a system image item: about 41×42pt and absent from the
+/// accessibility tree. A `Button` whose label is the 46pt frame stays the
+/// hit target and is exposed with the label "Close".
+private struct QueueSheetCloseButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .accessibilityLabel("Close")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityRespondsToUserInteraction(true)
     }
 }
 
