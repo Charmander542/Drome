@@ -289,6 +289,9 @@ struct MainTabView: View {
         }
         .onAppear {
             Self.applyUITestHooksIfNeeded(player: player, podcastPlayer: podcastPlayer)
+            if ProcessInfo.processInfo.arguments.contains("-UITestSharePlayMock") {
+                showNowPlaying = true
+            }
         }
         .overlay(alignment: .topLeading) {
             uiTestChromeSwitchers
@@ -310,7 +313,7 @@ struct MainTabView: View {
     @ViewBuilder
     private var uiTestChromeSwitchers: some View {
         let args = ProcessInfo.processInfo.arguments
-        let enabled = args.contains("-UITestWalk") || args.contains("-UITestPodcastMini")
+        let enabled = args.contains("-UITestWalk") || args.contains("-UITestPodcastMini") || args.contains("-UITestSharePlayMock")
         if enabled {
             VStack(alignment: .leading, spacing: 2) {
                 Button("Music chrome") {
@@ -425,6 +428,12 @@ struct MainTabView: View {
     /// Simulator / XCUITest hooks for verifying mini-player chrome.
     private static func applyUITestHooksIfNeeded(player: PlayerEngine, podcastPlayer: PodcastPlayer) {
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("-UITestSharePlayMock") {
+            podcastPlayer.clearChromeEpisode()
+            adoptUITestMusic(player: player)
+            player.installSharePlayUITestMock()
+            return
+        }
         guard args.contains("-UITestPodcastMini") || args.contains("-UITestWalk") else { return }
 
         adoptUITestMusic(player: player)

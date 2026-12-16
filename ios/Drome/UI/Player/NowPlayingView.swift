@@ -30,6 +30,7 @@ struct NowPlayingView: View {
     /// Lyrics has been opened in this sheet — keep it alive (hidden) after.
     @State private var lyricsMounted = false
     @State private var showQueue = false
+    @State private var showJamSheet = false
     @State private var showAddToPlaylist = false
     @State private var isSeeking = false
     @State private var seekElapsed: Double = 0
@@ -111,7 +112,7 @@ struct NowPlayingView: View {
                             .modifier(ConditionalDismissGesture(
                                 enabled: (tab == .lyrics || dynamicTypeSize.isAccessibilitySize)
                                     && !isDismissClosing
-                                    && !showQueue && !showAddToPlaylist
+                                    && !showQueue && !showAddToPlaylist && !showJamSheet
                                     && !showMoreSheet && !showConnect
                                     && !showSleepTimer && !showEqualizer,
                                 gesture: dismissGesture))
@@ -151,7 +152,7 @@ struct NowPlayingView: View {
                 enabled: tab == .song
                     && !dynamicTypeSize.isAccessibilitySize
                     && !isDismissClosing
-                    && !showQueue && !showAddToPlaylist
+                    && !showQueue && !showAddToPlaylist && !showJamSheet
                     && !showMoreSheet && !showConnect
                     && !showSleepTimer && !showEqualizer,
                 gesture: dismissGesture))
@@ -164,6 +165,13 @@ struct NowPlayingView: View {
             // and leaves this element full-size for the dismiss drag.
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("drome.nowplaying.screen")
+            .sheet(isPresented: $showJamSheet) {
+                JamSessionSheet()
+                    .presentationDetents(
+                        dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .dromeSession(session)
+            }
             .sheet(isPresented: $showQueue) {
                 QueueView()
                     // Once expanded to large, drop medium so swipe-down
@@ -236,15 +244,18 @@ struct NowPlayingView: View {
                 .sleepSheetPresentation()
             }
             .overlay(alignment: .top) {
-                if let flashMessage {
-                    Text(flashMessage)
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.top, 56)
-                        .transition(.opacity)
+                VStack(spacing: 8) {
+                    JamReactionBurst()
+                    if let flashMessage {
+                        Text(flashMessage)
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .transition(.opacity)
+                    }
                 }
+                .padding(.top, 56)
             }
             .onChange(of: player.sharePlayNotice) { _, message in
                 guard let message, !message.isEmpty else { return }
@@ -372,7 +383,7 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private var headerSubtitle: some View {
-        if player.sharePlayActive || player.isEligibleForSharePlay {
+        if player.jamPhase != .idle || player.sharePlayActive || player.isEligibleForSharePlay {
             sharePlayBanner
         } else {
             Text(player.context.map { "Playing from \($0.label)" } ?? " ")
@@ -386,62 +397,16 @@ struct NowPlayingView: View {
     }
 
     private var sharePlayBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "shareplay")
-                .font(.caption.weight(.bold))
-            Text(sharePlayBannerTitle)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            if player.sharePlayActive {
-                Button("Leave") {
+        JamSessionPill(showSheet: $showJamSheet)
+            .accessibilityAction(named: player.sharePlayActive ? "Leave Jam" : "Start Jam") {
+                if player.sharePlayActive || player.jamPhase == .connecting || player.jamPhase == .reconnecting {
                     player.leaveSharePlay()
+                } else if player.jamPhase == .ended {
+                    player.dismissJamEnded()
+                } else {
+                    player.startSharePlay()
                 }
-                .font(.caption.weight(.bold))
-            } else {
-                Text(player.isEligibleForSharePlay ? "Join" : "Start")
-                    .font(.caption.weight(.bold))
             }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(
-            (player.sharePlayActive || player.isEligibleForSharePlay
-             ? DromeTheme.accent.opacity(0.85)
-             : Color.white.opacity(0.16)),
-            in: Capsule()
-        )
-        .padding(.horizontal, 20)
-        .opacity(player.current == nil && !player.isEligibleForSharePlay && !player.sharePlayActive ? 0.45 : 1)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard !player.sharePlayActive else { return }
-            player.startSharePlay()
-        }
-        .disabled(player.current == nil && !player.isEligibleForSharePlay && !player.sharePlayActive)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(player.sharePlayActive ? [] : .isButton)
-        .accessibilityLabel(player.sharePlayActive ? "Jam" : (player.isEligibleForSharePlay ? "Join Jam" : "Start Jam"))
-        .accessibilityAction {
-            if player.sharePlayActive {
-                player.leaveSharePlay()
-            } else {
-                player.startSharePlay()
-            }
-        }
-    }
-
-    private var sharePlayBannerTitle: String {
-        if player.sharePlayActive {
-            return player.sharePlayParticipantCount > 1
-                ? "Jam on each phone · \(player.sharePlayParticipantCount)"
-                : "Waiting — they tap Join in Boop"
-        }
-        if player.isEligibleForSharePlay {
-            return "On FaceTime · tap Join"
-        }
-        return "Start a Jam on FaceTime"
     }
 
     private var panePicker: some View {
