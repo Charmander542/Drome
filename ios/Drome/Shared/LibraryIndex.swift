@@ -55,12 +55,89 @@ struct LibraryIndex: Sendable {
             .flatMap { Self.decode(Song.self, $0) }
     }
 
-    /// Every indexed track that belongs to this artist (primary or credit).
-    func songs(matchingArtistId artistId: String, name: String, serverKey: String) throws -> [Song] {
-        let jsons = try database.allLibraryJSON(kind: .songs, serverKey: serverKey)
-        return jsons.compactMap { Self.decode(Song.self, $0) }.filter {
-            ArtistCatalog.belongs($0, artistId: artistId, artistName: name)
+    /// How many songs the index holds (the Arcade's Daily picks positions).
+    func gameSongCount(serverKey: String) throws -> Int {
+        try database.pool.read { db in
+            try Int.fetchOne(
+                db, sql: "SELECT COUNT(*) FROM library_songs WHERE server_key = ?",
+                arguments: [serverKey]) ?? 0
         }
+    }
+
+    /// Songs at stable positions (ordered by id): the same positions give the
+    /// same songs on every phone with a complete index, so everyone on a
+    /// server plays the same Daily. Call off the main thread.
+    func gameSongs(serverKey: String, positions: [Int]) throws -> [Song] {
+        try database.pool.read { db in
+            var songs: [Song] = []
+            for position in positions {
+                guard let json = try String.fetchOne(
+                    db,
+                    sql: "SELECT song_json FROM library_songs WHERE server_key = ? ORDER BY id LIMIT 1 OFFSET ?",
+                    arguments: [serverKey, position]),
+                    let song = Self.decode(Song.self, json)
+                else { continue }
+                songs.append(song)
+            }
+            return songs
+        }
+    }
+
+    /// Every indexed track that belongs to this artist (primary or credit).
+    ///
+    /// SQLite first keeps the rows whose stored JSON mentions the artist's id
+    /// or name, so an artist page decodes a few dozen songs rather than the
+    /// whole library. `ArtistCatalog.belongs` then has the final say.
+    func songs(matchingArtistId artistId: String, name: String, serverKey: String) throws -> [Song] {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return [] }
+        let id = artistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let jsons = try database.librarySongJSON(
+            serverKey: serverKey,
+            mentioning: id.isEmpty ? nil : Self.jsonFragment(id),
+            names: Self.nameNeedles(name))
+        let decoder = JSONDecoder()
+        return jsons.compactMap { raw in
+            raw.data(using: .utf8).flatMap { try? decoder.decode(Song.self, from: $0) }
+        }.filter {
+            ArtistCatalog.belongs($0, artistId: id, artistName: name)
+        }
+    }
+
+    /// Every indexed track on these albums, whoever it credits.
+    func songs(inAlbums albumIDs: [String], serverKey: String) throws -> [Song] {
+        let wanted = Set(albumIDs.filter { !$0.isEmpty })
+        guard !wanted.isEmpty else { return [] }
+        let jsons = try database.librarySongJSON(serverKey: serverKey, albumIDs: Array(wanted))
+        let decoder = JSONDecoder()
+        return jsons.compactMap { raw in
+            raw.data(using: .utf8).flatMap { try? decoder.decode(Song.self, from: $0) }
+        }.filter { $0.albumId.map(wanted.contains) ?? false }
+    }
+
+    /// `text` as the encoder wrote it inside the stored JSON (quotes,
+    /// backslashes and "/" escaped), without the surrounding quotes.
+    static func jsonFragment(_ text: String) -> String {
+        let quoted = encode(text)
+        guard quoted.count >= 2, quoted.hasPrefix("\""), quoted.hasSuffix("\"") else { return text }
+        return String(quoted.dropFirst().dropLast())
+    }
+
+    /// The artist's name as it may sit in a row's JSON, for SQLite's `lower()`
+    /// (which folds only A–Z): the name, plus its all-lower and all-upper
+    /// spellings so "BJÖRK" still finds "Björk".
+    static func nameNeedles(_ name: String) -> [String] {
+        var seen = Set<String>()
+        return [name, name.lowercased(), name.uppercased()]
+            .map { asciiLowercased(jsonFragment($0)) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// Lowercases A–Z only, the way SQLite's `lower()` does.
+    static func asciiLowercased(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+            (65...90).contains(scalar.value) ? Unicode.Scalar(scalar.value + 32)! : scalar
+        }))
     }
 
     // MARK: - Albums
@@ -484,6 +561,50 @@ extension AppDatabase {
         }
     }
 
+    /// Song rows on these albums. `json_extract` costs one parse per row
+    /// however many albums are asked for, unlike a substring test per id.
+    fileprivate func librarySongJSON(serverKey: String, albumIDs: [String]) throws -> [String] {
+        try pool.read { db in
+            var out: [String] = []
+            // Chunks stay well under SQLite's bound-variable cap.
+            for start in stride(from: 0, to: albumIDs.count, by: 400) {
+                let chunk = Array(albumIDs[start..<min(start + 400, albumIDs.count)])
+                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                out += try String.fetchAll(db, sql: """
+                    SELECT song_json FROM library_songs
+                    WHERE server_key = ? AND json_extract(song_json, '$.albumId') IN (\(marks))
+                    """, arguments: StatementArguments([serverKey] + chunk))
+            }
+            return out
+        }
+    }
+
+    /// Song rows whose JSON holds `id` exactly, or any of `names` once A–Z are
+    /// lowercased. A cheap first cut: callers decode and check what comes back.
+    fileprivate func librarySongJSON(
+        serverKey: String,
+        mentioning id: String?,
+        names: [String]
+    ) throws -> [String] {
+        var tests: [String] = []
+        var arguments: [DatabaseValueConvertible] = [serverKey]
+        if let id, !id.isEmpty {
+            tests.append("instr(song_json, ?) > 0")
+            arguments.append(id)
+        }
+        for name in names {
+            tests.append("instr(lower(song_json), ?) > 0")
+            arguments.append(name)
+        }
+        guard !tests.isEmpty else { return [] }
+        return try pool.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT song_json FROM library_songs
+                WHERE server_key = ? AND (\(tests.joined(separator: " OR ")))
+                """, arguments: StatementArguments(arguments))
+        }
+    }
+
     fileprivate func table(for kind: LibraryIndexKind) -> (table: String, json: String) {
         switch kind {
         case .songs: return ("library_songs", "song_json")
@@ -523,11 +644,18 @@ extension AppDatabase {
                 db,
                 sql: "SELECT COUNT(*) FROM \(names.table) WHERE server_key = ?",
                 arguments: [serverKey]) ?? 0
+            // Adding rows never makes a finished copy unfinished. The light
+            // warm-up appends a page marked incomplete, and that used to clear
+            // the flag on a full copy, sending artist pages, Search and genres
+            // to the server until the next full rebuild. Replacing still sets it.
+            let completeness = replace
+                ? "excluded.is_complete"
+                : "MAX(library_sync.is_complete, excluded.is_complete)"
             try db.execute(sql: """
                 INSERT INTO library_sync (server_key, kind, is_complete, item_count, updated_at)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(server_key, kind) DO UPDATE SET
-                    is_complete = excluded.is_complete,
+                    is_complete = \(completeness),
                     item_count = excluded.item_count,
                     updated_at = excluded.updated_at
                 """, arguments: [

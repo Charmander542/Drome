@@ -799,6 +799,37 @@ struct DromeWishlistClient {
         return url
     }
 
+    struct LinkShareResponse: Decodable {
+        var url: String
+        var token: String?
+        var coverUrl: String?
+    }
+
+    /// A share page for anything that isn't a single song (albums, artists,
+    /// playlists, stations, podcasts, Arcade challenges). `deep` is the
+    /// drome:// link the page hands to the app.
+    func createLinkShare(kind: String, ref: String, title: String, subtitle: String, detail: String,
+                         accent: String, deep: URL, coverJPEG: Data?) async throws -> URL {
+        struct Body: Encodable {
+            var kind: String
+            var ref: String
+            var title: String
+            var subtitle: String
+            var detail: String
+            var accent: String
+            var deep: String
+            var coverJpegBase64: String?
+        }
+        let body = Body(
+            kind: kind, ref: ref, title: title, subtitle: subtitle, detail: detail, accent: accent,
+            deep: deep.absoluteString, coverJpegBase64: coverJPEG?.base64EncodedString())
+        let created = try await send(LinkShareResponse.self, path: "/share/link", method: "POST", body: body)
+        guard let url = URL(string: created.url) else {
+            throw WishlistError.server("Companion server returned an invalid share URL.")
+        }
+        return url
+    }
+
 }
 
 // MARK: - Books (search, releases, qBittorrent downloads, EPUB shelf)
@@ -913,5 +944,53 @@ extension DromeWishlistClient {
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         return dest
+    }
+}
+
+// MARK: - Concerts (Ticketmaster through the companion's key)
+
+extension DromeWishlistClient {
+    /// A companion from before concerts (HTTP 404).
+    struct ConcertsUnsupported: Error {}
+
+    /// Upcoming shows for these artists through the companion's Ticketmaster
+    /// key (`DROME_TICKETMASTER_API_KEY`), as raw JSON for the iOS app's
+    /// `CompanionConcerts.parse`. A server without a key answers
+    /// `{"enabled": false}`.
+    func concerts(artists: [String], latitude: Double?, longitude: Double?,
+                  radiusMiles: Int = 150) async throws -> Data {
+        // One `artist` per name: a comma list would split "Tyler, The Creator".
+        var items = artists.map { URLQueryItem(name: "artist", value: $0) }
+        if let latitude, let longitude {
+            items.append(URLQueryItem(name: "lat", value: String(format: "%.2f", latitude)))
+            items.append(URLQueryItem(name: "lon", value: String(format: "%.2f", longitude)))
+            items.append(URLQueryItem(name: "radius", value: String(radiusMiles)))
+        }
+        guard var components = URLComponents(
+            url: try url("/concerts", extraQuery: items), resolvingAgainstBaseURL: false)
+        else { throw WishlistError.notConfigured }
+        // URLComponents leaves "+" and ";" as typed, but the Go server reads
+        // "+" as a space ("Florence + the Machine") and drops pairs with ";".
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
+            .replacingOccurrences(of: ";", with: "%3B")
+        guard let address = components.url else { throw WishlistError.notConfigured }
+        var request = URLRequest(url: address)
+        // The server asks Ticketmaster about each artist it hasn't cached, five
+        // a second, so a first look at 30 artists takes several seconds; a
+        // server that's out of reach shouldn't hold the page longer than this.
+        request.timeoutInterval = 25
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { throw ConcertsUnsupported() }
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
+            if let message, !message.isEmpty { throw WishlistError.server(message) }
+            if status == 401 || status == 403 {
+                throw WishlistError.server("Auth failed (HTTP \(status)).")
+            }
+            throw WishlistError.server("Companion server error (HTTP \(status)).")
+        }
+        return data
     }
 }

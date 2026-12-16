@@ -2,7 +2,8 @@ import Foundation
 
 // Vibe Tuner engine: cue matching, energy signals, lenient song fields,
 // listener seeds / lanes, the connected picker, per-vibe skip memory, the
-// in-app station list, and the companion tagger's mood words. Compiled with
+// in-app station list, stations taking turns with their artists, and the
+// companion tagger's mood words. Compiled with
 // the real VibeEngine, VibeFeedback,
 // MoodVibe, SessionFlow, Energy, GenreNormalizer, ListenerMemory and
 // SubsonicModels (see run-vibe-engine-tests.sh).
@@ -456,6 +457,45 @@ func testStationsAndLabels() {
     check(VibeFeedbackStore.mixLabels(for: .lucky).isEmpty, "Lucky has no labels")
 }
 
+/// Each Play moves a tuner station on to the next of its artists.
+@MainActor
+func testLeadRotation() {
+    func seed(_ key: String) -> VibeEngine.SeedArtist {
+        VibeEngine.SeedArtist(key: key, id: key, name: key.uppercased(), genre: "Pop",
+                              weight: 1, fit: 1, songs: [])
+    }
+    let circle = ["a", "b", "c", "d"].map(seed)
+    func order(_ opened: [String]) -> [String] {
+        VibeEngine.nextLeads(circle, opened: opened).map(\.key)
+    }
+    check(order([]) == ["a", "b", "c", "d"], "nobody has opened yet: strongest first")
+    check(order(["a"]) == ["b", "c", "d"], "after a mix opens with a, it's b's turn, and never a's")
+    check(order(["a", "b"]) == ["c", "d", "a"], "then c's")
+    check(order(["b", "a"]) == ["c", "d", "b"], "those who've opened wait, longest ago first")
+    check(order(["c", "a", "d", "b"]) == ["c", "a", "d"],
+          "everyone has opened: the longest ago goes first")
+    check(order(["x", "a", "y"]) == ["b", "c", "d", "a"],
+          "artists no longer in the circle don't count")
+    check(VibeEngine.nextLeads([seed("a")], opened: ["a"]).isEmpty,
+          "a circle of one has nobody else (the library steps in)")
+
+    var opened: [String] = []
+    var turns: [String] = []
+    for _ in 0..<6 {
+        let up = order(opened)[0]
+        turns.append(up)
+        opened = VibeLeadRotation.noting(up, in: opened)
+    }
+    check(turns == ["a", "b", "c", "d", "a", "b"], "a station goes round its circle, got \(turns)")
+
+    var long: [String] = []
+    for i in 0..<40 { long = VibeLeadRotation.noting("k\(i)", in: long) }
+    check(long.count == VibeLeadRotation.remembered && long.last == "k39",
+          "only the newest \(VibeLeadRotation.remembered) are kept, got \(long.count)")
+    check(VibeLeadRotation.noting("a", in: ["a", "b"]) == ["b", "a"],
+          "opening again moves them to the end, once")
+}
+
 /// The MOOD words drome-audio-tag writes, as Navidrome hands them back.
 func testAnalyzerMoodTags() {
     let focus = VibeEngine.taste(for: .focus)
@@ -577,6 +617,7 @@ struct VibeEngineTests {
         testChillAndHurtSplit()
         testFeedbackMemory()
         testStationsAndLabels()
+        testLeadRotation()
         testAnalyzerMoodTags()
         testTaggedLibrary()
         if failures > 0 {

@@ -7,7 +7,9 @@ import UIKit
 import CallKit
 #endif
 
-/// Internet radio from Navidrome's station list (`getInternetRadioStations`).
+/// Internet radio: Navidrome's station list (`getInternetRadioStations`),
+/// plus whatever the Radio page hands it to play (stations saved on the
+/// phone, directory previews).
 ///
 /// Live streams don't seek or resume mid-stream: pausing drops the
 /// connection and Play reconnects at the live edge, like a real radio. Shows
@@ -27,6 +29,10 @@ final class RadioPlayer: NSObject, ObservableObject {
 
     var onWillStartPlayback: (() -> Void)?
 
+    /// Which server's stations these are; the Radio page keeps the phone's
+    /// saved stations per server under the same key.
+    let serverKey: String
+
     private let client: SubsonicClient
     private let player = AVPlayer()
     private var observers: [NSKeyValueObservation] = []
@@ -43,14 +49,23 @@ final class RadioPlayer: NSObject, ObservableObject {
     private var interruptionInvolvedCall = false
     private var resumeAfterInterruption = false
     private let recentsKey: String
+    private let recentSnapshotsKey: String
+    /// What each recent station was when played, by id: directory previews
+    /// and phone-saved stations aren't in the server's list to look up.
+    private var recentSnapshots: [String: InternetRadioStation]
+    private static let recentLimit = 8
     #if os(iOS)
     private let callObserver = CXCallObserver()
     #endif
 
     init(client: SubsonicClient, serverKey: String) {
         self.client = client
+        self.serverKey = serverKey
         recentsKey = "radio.recent.\(serverKey)"
+        recentSnapshotsKey = "radio.recentStations.\(serverKey)"
         recentIDs = UserDefaults.standard.stringArray(forKey: recentsKey) ?? []
+        recentSnapshots = UserDefaults.standard.data(forKey: recentSnapshotsKey)
+            .flatMap { try? JSONDecoder().decode([String: InternetRadioStation].self, from: $0) } ?? [:]
         super.init()
         player.automaticallyWaitsToMinimizeStalling = true
         setupObservers()
@@ -71,19 +86,31 @@ final class RadioPlayer: NSObject, ObservableObject {
         }
     }
 
+    /// Recently played, newest first: the server's current copy when it has
+    /// the station, else the station as it was played.
     var recentStations: [InternetRadioStation] {
         let byID = Dictionary(stations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return recentIDs.compactMap { byID[$0] }
+        return recentIDs.compactMap { byID[$0] ?? recentSnapshots[$0] }
     }
 
+    /// Drops stations from Recently played (removed, or swiped away).
+    func forgetRecent(_ ids: Set<String>) {
+        guard !ids.isDisjoint(with: recentIDs) else { return }
+        recentIDs.removeAll { ids.contains($0) }
+        saveRecents()
+    }
+
+    /// Adds a station to Navidrome's list. Navidrome only lets admins do this.
     func addStation(name: String, streamURL: String, homePage: String?) async throws {
         try await client.createInternetRadioStation(name: name, streamURL: streamURL, homePageURL: homePage)
         await refreshStations()
     }
 
+    /// Removes a station from Navidrome's list (admins only).
     func deleteStation(_ station: InternetRadioStation) async throws {
-        if current?.id == station.id { stop() }
         try await client.deleteInternetRadioStation(id: station.id)
+        if current?.id == station.id { stop() }
+        forgetRecent([station.id])
         await refreshStations()
     }
 
@@ -262,12 +289,20 @@ final class RadioPlayer: NSObject, ObservableObject {
     }
 
     private func noteRecent(_ station: InternetRadioStation) {
-        // Directory previews aren't saved stations; keep them out of Recents.
-        guard !station.id.hasPrefix(RadioDirectory.previewIDPrefix) else { return }
         var list = recentIDs.filter { $0 != station.id }
         list.insert(station.id, at: 0)
-        recentIDs = Array(list.prefix(8))
+        recentIDs = Array(list.prefix(Self.recentLimit))
+        recentSnapshots[station.id] = station
+        saveRecents()
+    }
+
+    private func saveRecents() {
+        let kept = Set(recentIDs)
+        recentSnapshots = recentSnapshots.filter { kept.contains($0.key) }
         UserDefaults.standard.set(recentIDs, forKey: recentsKey)
+        if let data = try? JSONEncoder().encode(recentSnapshots) {
+            UserDefaults.standard.set(data, forKey: recentSnapshotsKey)
+        }
     }
 
     // MARK: Observers

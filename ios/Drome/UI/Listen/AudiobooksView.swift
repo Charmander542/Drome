@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// Books shelf: "Continue listening" up top, then the whole library.
+/// Books shelf: "Continue Listening", cover-coloured "Audiobooks for You"
+/// cards, a "Quick Listens" rail of short books, books to try, then the
+/// whole library.
 struct AudiobooksView: View {
     enum Sort: String, CaseIterable, Identifiable {
         case title, author, recent
@@ -22,6 +24,10 @@ struct AudiobooksView: View {
     @AppStorage("audiobooks.sort") private var sortRaw = Sort.title.rawValue
     @AppStorage("audiobooks.hideFinished") private var hideFinished = false
     @State private var query = ""
+    /// Opened from a card (its body or its "…" menu).
+    @State private var openedBook: Audiobook?
+    /// The card whose Play was tapped, so only that pill spins while the book loads.
+    @State private var startingBook: String?
 
     private var sort: Sort { Sort(rawValue: sortRaw) ?? .title }
 
@@ -46,17 +52,38 @@ struct AudiobooksView: View {
                         setupState
                     }
                 } else {
-                    let resume = library.continueListening
-                    if query.isEmpty, !resume.isEmpty {
-                        continueSection(resume)
-                    }
                     if query.isEmpty {
+                        let resume = library.continueListening
+                        if !resume.isEmpty {
+                            continueSection(resume)
+                        }
+                        let picks = shelfPicks
+                        if !picks.forYou.isEmpty {
+                            forYouSection(picks.forYou)
+                        }
+                        if !picks.quick.isEmpty {
+                            quickListensSection(picks.quick)
+                        }
+                        BookRecsRail()
                         EbookShelfRail()
                     }
                     allBooksSection
                 }
             }
             .padding(.bottom, DromeTheme.Space.xl)
+        }
+        .navigationDestination(item: $openedBook) { book in
+            AudiobookDetailView(book: book)
+        }
+        // A shared book opened from a link.
+        .onAppear {
+            if let book = ListenRoutes.takeBook() { openedBook = book }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenItem)) { _ in
+            if let book = ListenRoutes.takeBook() { openedBook = book }
+        }
+        .onChange(of: player.isLoading) { _, loading in
+            if !loading { startingBook = nil }
         }
         .refreshable { await library.refresh() }
         .modifier(BookSearch(enabled: library.books.count > 6, query: $query))
@@ -154,6 +181,93 @@ struct AudiobooksView: View {
                 .lineLimit(1)
                 .frame(width: 156, alignment: .leading)
         }
+    }
+
+    // MARK: For you / Quick listens
+
+    /// Worked out together so a book is on one card or the rail, not both.
+    /// Started books are left to Continue Listening; finished ones are done.
+    private var shelfPicks: (forYou: [Audiobook], quick: [Audiobook]) {
+        let finished = library.finishedBooks
+        let facts = library.books.map { book -> ListenPicks.Book in
+            let progress = library.progress(for: book)
+            return ListenPicks.Book(
+                id: book.id,
+                created: book.created,
+                duration: TimeInterval(book.duration ?? 0),
+                position: progress?.position ?? 0,
+                finished: finished.contains(book.id) || progress?.finished == true)
+        }
+        let byID = Dictionary(library.books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let forYou = ListenPicks.booksForYou(facts, now: Date(), limit: 4)
+        let quick = ListenPicks.quickListens(facts, excluding: Set(forYou))
+        return (forYou.compactMap { byID[$0] }, quick.compactMap { byID[$0] })
+    }
+
+    private func forYouSection(_ books: [Audiobook]) -> some View {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
+            Text("Audiobooks for You")
+                .font(DromeTheme.headlineFont)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
+
+            VStack(spacing: DromeTheme.Space.lg) {
+                ForEach(books) { book in
+                    ForYouBookCard(
+                        book: book,
+                        isStarting: player.isLoading && startingBook == book.id,
+                        onPlay: {
+                            startingBook = book.id
+                            player.play(book)
+                        },
+                        onOpen: { openedBook = book })
+                }
+            }
+            .padding(.horizontal, DromeTheme.Space.screen)
+        }
+    }
+
+    private func quickListensSection(_ books: [Audiobook]) -> some View {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
+            Text("Quick Listens")
+                .font(DromeTheme.headlineFont)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: DromeTheme.Space.rail) {
+                    ForEach(books) { book in
+                        quickCard(book)
+                    }
+                }
+                .padding(.horizontal, DromeTheme.Space.screen)
+            }
+            .dromeIgnoreMiniPlayerScrollMargin()
+        }
+    }
+
+    private func quickCard(_ book: Audiobook) -> some View {
+        NavigationLink {
+            AudiobookDetailView(book: book)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                cover(book, side: 140)
+                Text(book.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: 140, alignment: .topLeading)
+                Text(ListenText.length(TimeInterval(book.duration ?? 0)) ?? book.displayAuthor)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(1)
+                    .frame(width: 140, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu { contextMenu(for: book, finished: false) }
     }
 
     // MARK: All books
@@ -263,6 +377,11 @@ struct AudiobooksView: View {
             Label(finished ? "Mark as Unfinished" : "Mark as Finished",
                   systemImage: finished ? "arrow.uturn.backward" : "checkmark.circle")
         }
+        Button {
+            BoopShare.present(.book(book))
+        } label: {
+            Label("Share Book", systemImage: "square.and.arrow.up")
+        }
     }
 
     private func cover(_ book: Audiobook, side: CGFloat?) -> some View {
@@ -343,6 +462,180 @@ struct AudiobooksView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// One "Audiobooks for You" card. A view of its own so each card fetches its
+/// own blurb (cached on disk after the first time).
+private struct ForYouBookCard: View {
+    let book: Audiobook
+    let isStarting: Bool
+    let onPlay: () -> Void
+    let onOpen: () -> Void
+
+    @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var library: AudiobookLibrary
+    @EnvironmentObject private var player: AudiobookPlayer
+    @State private var fetched: BookBlurb?
+    @State private var askedForBlurb = false
+
+    var body: some View {
+        let blurb = fetched ?? BookBlurbs.shared.cached(title: book.title, author: book.author)
+        let progress = library.progress(for: book)
+        let started = progress.map { !$0.finished && $0.position > ListenPicks.startedAfter } ?? false
+        let isCurrent = player.loaded?.book.id == book.id
+        let playing = isCurrent && player.isPlaying
+        let action = playing ? "Pause" : (started || isCurrent ? "Resume" : "Play")
+        CoverTintedCard(
+            title: book.title,
+            meta: ListenText.bookMeta(
+                author: book.author,
+                year: book.year ?? blurb?.year,
+                duration: book.duration.map { TimeInterval($0) }),
+            description: blurb?.text.map(ListenText.blurbSummary),
+            isDescriptionLoading: blurb == nil && !askedForBlurb,
+            coverURL: session.client.coverArtURL(id: book.coverArt, size: 600),
+            cacheKey: book.coverArt ?? book.id,
+            placeholderSymbol: "book.closed.fill",
+            progress: started ? progress?.fraction : nil,
+            progressNote: started ? progress.map { AudiobookFormat.remaining($0.remaining) } : nil,
+            primary: CoverCardAction(
+                title: action,
+                systemImage: playing ? "pause.fill" : "play.fill",
+                isBusy: isStarting,
+                accessibilityLabel: "\(action) \(book.title)",
+                perform: {
+                    if isCurrent { player.playPause() } else { onPlay() }
+                }),
+            onOpen: onOpen,
+            openHint: "Opens the book",
+            menuItems: {
+                Button(action: onOpen) {
+                    Label("Open Book", systemImage: "book")
+                }
+                Button {
+                    library.markFinished(book, finished: true)
+                } label: {
+                    Label("Mark as Finished", systemImage: "checkmark.circle")
+                }
+                Button {
+                    BoopShare.present(.book(book))
+                } label: {
+                    Label("Share Book", systemImage: "square.and.arrow.up")
+                }
+            },
+            trailing: {
+                BookDownloadCircle(book: book)
+            })
+            .task(id: book.id) {
+                guard BookBlurbs.shared.cached(title: book.title, author: book.author) == nil else { return }
+                fetched = await BookBlurbs.shared.blurb(title: book.title, author: book.author)
+                askedForBlurb = true
+            }
+    }
+}
+
+/// Saves a whole book from its card. The parts list is fetched on tap, so the
+/// shelf only needs the download records to draw this.
+private struct BookDownloadCircle: View {
+    let book: Audiobook
+
+    @EnvironmentObject private var library: AudiobookLibrary
+    @EnvironmentObject private var downloads: DownloadManager
+    /// Between the tap and the manager's first record for this book.
+    @State private var preparing = false
+    @State private var confirmRemove = false
+
+    var body: some View {
+        let records = downloads.records.filter { $0.albumId == book.id }
+        let done = records.filter { $0.state == "done" }
+        let pending = records.filter { $0.state != "done" && $0.state != "failed" }
+        let total = max(book.partCount ?? 0, records.count)
+        let complete = !done.isEmpty && pending.isEmpty && done.count >= total
+
+        Group {
+            if preparing || !pending.isEmpty {
+                Button {
+                    downloads.cancel(songIds: pending.map(\.songId))
+                } label: {
+                    BookDownloadRing(
+                        songIDs: pending.map(\.songId),
+                        doneCount: done.count,
+                        total: total,
+                        progress: downloads.liveProgress)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(pending.isEmpty)
+                .accessibilityLabel("Downloading \(book.title). Stop download")
+            } else if complete {
+                CoverCardIconButton(
+                    systemImage: "arrow.down.circle.fill",
+                    accessibilityLabel: "\(book.title) downloaded. Remove download") {
+                    confirmRemove = true
+                }
+            } else {
+                CoverCardIconButton(
+                    systemImage: "arrow.down.circle",
+                    accessibilityLabel: "Download \(book.title)") {
+                    download()
+                }
+            }
+        }
+        .onChange(of: pending.count) { _, count in
+            if count > 0 { preparing = false }
+        }
+        .confirmationDialog("Remove the download?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("Remove from Phone", role: .destructive) {
+                for record in done { downloads.remove(songId: record.songId) }
+            }
+        } message: {
+            Text("It will stream from your server instead.")
+        }
+    }
+
+    private func download() {
+        guard !preparing else { return }
+        preparing = true
+        Task {
+            guard let songs = try? await library.songs(for: book.id), !songs.isEmpty else {
+                preparing = false
+                return
+            }
+            downloads.download(songs, albumId: book.id, albumName: book.title)
+            // The manager looks each part up before it records it; keep the
+            // ring until the first record lands, or give up quietly.
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            preparing = false
+        }
+    }
+}
+
+/// Book-wide download progress with a stop square, like the podcast ring.
+private struct BookDownloadRing: View {
+    let songIDs: [String]
+    let doneCount: Int
+    let total: Int
+    @ObservedObject var progress: DownloadProgressStore
+
+    var body: some View {
+        let inFlight = songIDs.reduce(0.0) { $0 + (progress.values[$1] ?? 0) }
+        let fraction = total > 0 ? min(1, (Double(doneCount) + inFlight) / Double(total)) : 0
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.25), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: max(0.03, fraction))
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(Color.white)
+                .frame(width: 8, height: 8)
+        }
+        .frame(width: 24, height: 24)
+        .animation(.linear(duration: 0.25), value: fraction)
+        .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
     }
 }
 

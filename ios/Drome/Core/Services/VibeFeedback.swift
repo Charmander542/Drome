@@ -154,3 +154,32 @@ enum VibeFeedbackStore {
         UserDefaults.standard.set(data, forKey: key(userKey))
     }
 }
+
+/// Who each Vibe Tuner station has opened a mix with, newest last, per user:
+/// after each Play the station moves on to someone it hasn't opened with
+/// lately, and carries on from there after a relaunch.
+@MainActor
+enum VibeLeadRotation {
+    private static func key(_ userKey: String) -> String { "drome.vibeLeads.opened.\(userKey)" }
+    /// More than a station takes turns with, so it gets all the way round.
+    static let remembered = 24
+
+    static func opened(_ vibe: MoodVibe, userKey: String) -> [String] {
+        all(userKey: userKey)[vibe.rawValue] ?? []
+    }
+
+    static func noteOpened(_ artistKey: String, vibe: MoodVibe, userKey: String) {
+        var everything = all(userKey: userKey)
+        everything[vibe.rawValue] = noting(artistKey, in: everything[vibe.rawValue] ?? [])
+        UserDefaults.standard.set(everything, forKey: key(userKey))
+    }
+
+    /// `opened` with `artistKey` moved to the end (newest), trimmed to `remembered`.
+    static func noting(_ artistKey: String, in opened: [String]) -> [String] {
+        Array((opened.filter { $0 != artistKey } + [artistKey]).suffix(remembered))
+    }
+
+    private static func all(userKey: String) -> [String: [String]] {
+        UserDefaults.standard.dictionary(forKey: key(userKey)) as? [String: [String]] ?? [:]
+    }
+}

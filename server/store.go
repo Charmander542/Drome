@@ -124,6 +124,10 @@ CREATE TABLE IF NOT EXISTS track_shares (
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(linkSharesSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`
 CREATE TABLE IF NOT EXISTS playlist_mirrors (
 	owner         TEXT NOT NULL,

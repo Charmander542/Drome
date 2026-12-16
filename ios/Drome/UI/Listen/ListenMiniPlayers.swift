@@ -1,17 +1,26 @@
 import SwiftUI
 
 /// Mini player for audiobooks — same pill as the music / podcast minis.
+///
+/// Follows the full player's CHAPTER / BOOK switch: in chapter mode the line
+/// fills across the current chapter and the chapter is the title; in book
+/// mode it spans the whole book and the book is the title.
 struct AudiobookMiniPlayerBar: View {
     var onOpen: () -> Void
 
     @EnvironmentObject private var player: AudiobookPlayer
     @EnvironmentObject private var session: AppSession
+    /// Set by the full player's scrubber.
+    @AppStorage("audiobook.wholeBookScrubber") private var wholeBookScrubber = false
 
     var body: some View {
         if let loaded = player.loaded {
+            let hasChapters = loaded.chapters.count > 1
+            let chapter = hasChapters ? player.currentChapter : nil
+            let chapterMode = chapter != nil && !wholeBookScrubber
             MiniPill(
-                title: player.currentChapter?.title ?? loaded.book.title,
-                subtitle: loaded.book.title,
+                title: chapterMode ? (chapter?.title ?? loaded.book.title) : loaded.book.title,
+                subtitle: chapterMode ? loaded.book.title : (chapter?.title ?? loaded.book.displayAuthor),
                 artworkURL: session.client.coverArtURL(id: loaded.book.coverArt, size: 200),
                 placeholder: "book.closed.fill",
                 isPlaying: player.isPlaying,
@@ -22,7 +31,8 @@ struct AudiobookMiniPlayerBar: View {
                 onOpen: onOpen,
                 onPlayPause: { player.playPause() },
                 onSecondary: { player.skipForward() },
-                clock: player.clock)
+                clock: player.clock,
+                progressRange: chapterMode ? chapter.map { $0.start...max($0.end, $0.start + 0.1) } : nil)
                 .accessibilityIdentifier("audiobook-mini-player")
         }
     }
@@ -111,6 +121,9 @@ private struct MiniPill: View {
     let clock: PlaybackClock?
     /// Custom art (meditation's generated scenes) in place of the cover.
     var artOverride: AnyView? = nil
+    /// The stretch of the clock the line spans (a book's current chapter);
+    /// nil spans the whole duration.
+    var progressRange: ClosedRange<TimeInterval>? = nil
 
     @Environment(\.dromeAccent) private var accent
 
@@ -174,7 +187,7 @@ private struct MiniPill: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(DromeTheme.elevated)
                     if let clock {
-                        MiniProgressLine(clock: clock)
+                        MiniProgressLine(clock: clock, range: progressRange)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -206,12 +219,15 @@ private struct MiniPill: View {
 
 private struct MiniProgressLine: View {
     @ObservedObject var clock: PlaybackClock
+    var range: ClosedRange<TimeInterval>? = nil
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !clock.isPlaying)) { context in
             GeometryReader { geo in
-                let total = clock.duration
-                let fraction = total > 0 ? min(1, max(0, clock.displayElapsed(at: context.date) / total)) : 0
+                let start = range?.lowerBound ?? 0
+                let total = range.map { $0.upperBound - $0.lowerBound } ?? clock.duration
+                let elapsed = clock.displayElapsed(at: context.date) - start
+                let fraction = total > 0 ? min(1, max(0, elapsed / total)) : 0
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.white.opacity(0.14))
                     Rectangle().fill(Color.white.opacity(0.92)).frame(width: geo.size.width * fraction)
@@ -279,7 +295,9 @@ struct StationTile: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityHidden(true)
-        .task(id: station?.streamUrl) {
+        // The directory logo can arrive after the tile (Easy add resolves
+        // its stations in the background), so it's part of the id.
+        .task(id: "\(station?.streamUrl ?? "")|\(directoryFavicon ?? "")") {
             guard let station, logo == nil else { return }
             if let found = await RadioLogos.shared.logo(for: station, directoryFavicon: directoryFavicon),
                !Task.isCancelled {

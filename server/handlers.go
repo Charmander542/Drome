@@ -48,6 +48,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /wishlist/{id}/share", s.requireAuth(s.handleShareEntry))
 	mux.HandleFunc("POST /wishlist/share", s.requireAuth(s.handleShareList))
 	mux.HandleFunc("POST /share/track", s.requireAuth(s.handleCreateTrackShare))
+	mux.HandleFunc("POST /share/link", s.requireAuth(s.handleCreateLinkShare))
 	mux.HandleFunc("GET /s/{token}", s.handleTrackSharePage)
 	mux.HandleFunc("GET /s/{token}/cover", s.handleTrackShareCover)
 	mux.HandleFunc("GET /.well-known/apple-app-site-association", s.handleAppleAppSiteAssociation)
@@ -60,6 +61,7 @@ func (s *server) routes() http.Handler {
 	s.registerSingalongRoutes(mux)
 	s.registerBookRoutes(mux)
 	s.registerArrivalRoutes(mux)
+	s.registerConcertRoutes(mux)
 	return logRequests(mux)
 }
 

@@ -316,6 +316,8 @@ struct MoodVibeTile: View {
                 .foregroundStyle(DromeTheme.muted)
                 .lineLimit(1)
         }
+        // Used as a plain-style button label: the whole tile takes the tap.
+        .contentShape(Rectangle())
         #if !os(tvOS)
         .hoverEffectDisabled()
         #endif

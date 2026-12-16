@@ -46,6 +46,9 @@ struct AlbumCard: View {
                     .foregroundStyle(DromeTheme.muted)
                     .lineLimit(1)
             }
+            // A plain-style link only takes taps on what's drawn: the gap
+            // under the cover and the space beside a short title missed.
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .hoverEffectDisabled()
@@ -333,6 +336,8 @@ struct PlaylistCard: View {
                 .foregroundStyle(DromeTheme.muted)
                 .lineLimit(1)
         }
+        // The whole card answers its link, the gap under the cover included.
+        .contentShape(Rectangle())
         .hoverEffectDisabled()
         .transaction { $0.animation = nil }
     }

@@ -165,6 +165,12 @@ final class PodcastManager: ObservableObject {
         (try? store.inProgressEpisodes()) ?? []
     }
 
+    /// Unfinished episodes from subscribed shows published since `since`,
+    /// newest first, at most `perShow` from each show.
+    func latestEpisodes(since: Date, perShow: Int = 4, limit: Int = 80) -> [PodcastStore.LatestEpisode] {
+        (try? store.latestEpisodes(since: since, perShow: perShow, limit: limit)) ?? []
+    }
+
     // MARK: - Stars
 
     func starredEpisodes() -> [PodcastStore.StarredEpisode] {

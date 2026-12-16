@@ -14,6 +14,8 @@ final class AppEnvironment: ObservableObject {
     let podcastStore: PodcastStore
     let podcastManager: PodcastManager
     let podcastPlayer: PodcastPlayer
+    /// Episodes saved for offline listening (account-independent, like podcasts).
+    let podcastDownloads: PodcastDownloadManager
     let sleepTimer: SleepTimerController
 
     @Published private(set) var session: AppSession?
@@ -26,6 +28,10 @@ final class AppEnvironment: ObservableObject {
         podcastStore = PodcastStore.makeDefault()
         podcastManager = PodcastManager(store: podcastStore)
         podcastPlayer = PodcastPlayer(store: podcastStore)
+        let episodeDownloads = PodcastDownloadManager()
+        podcastDownloads = episodeDownloads
+        // A downloaded episode plays from the phone (works offline).
+        podcastPlayer.localFileURL = { episode in episodeDownloads.localURL(for: episode) }
         sleepTimer = SleepTimerController()
         AppEnvironment.shared = self
         SharePlayRuntime.shared.startListening()
@@ -304,10 +310,60 @@ final class AppEnvironment: ObservableObject {
             return
         }
 
+        if let url, let albumId = DeepLink.albumID(from: url) {
+            await openSharedAlbum(albumId, session: session)
+            return
+        }
+
+        if let url, let artistId = DeepLink.artistID(from: url) {
+            await openSharedArtist(artistId, session: session)
+            return
+        }
+
+        if let url, let bookId = DeepLink.bookID(from: url) {
+            await openSharedBook(bookId, session: session)
+            return
+        }
+
+        if let url, let feed = DeepLink.podcastFeed(from: url) {
+            await openSharedPodcast(feed: feed, playing: nil)
+            return
+        }
+
+        if let url, let episode = DeepLink.episode(from: url) {
+            await openSharedPodcast(feed: episode.feed, playing: episode.id)
+            return
+        }
+
+        if let url, let station = DeepLink.radioStation(from: url) {
+            ListenRoutes.open(.radio)
+            // A link can name any stream, so it plays after a yes.
+            let host = URL(string: station.stream)?.host ?? station.stream
+            guard await LinkPrompt.confirm(
+                title: "Play “\(station.name)”?",
+                message: "This station streams from \(host).",
+                action: "Play") else { return }
+            session.radio.play(InternetRadioStation(
+                id: station.id, name: station.name, streamUrl: station.stream, homePageUrl: station.homePage))
+            return
+        }
+
         let pending = MessagesShareBridge.consumePendingOpen()
         var songId = url.flatMap { DeepLink.songID(from: $0) } ?? pending?.id
         if songId == nil, let url, DeepLink.isShareCard(url) {
-            songId = await fetchShareSongID(from: url)
+            let info = await fetchShareInfo(from: url)
+            // Stations, podcasts, challenges…: the page knows the app link.
+            // Pages from a friend's own server work too; anything that would
+            // start playing from a link asks first (see LinkPrompt).
+            if let deep = info?.deep.flatMap(URL.init(string:)), deep.scheme == "drome" {
+                if let challenge = GameChallenge.from(url: deep) {
+                    ArcadeStore.shared.receive(challenge)
+                } else {
+                    await playDeepLink(deep)
+                }
+                return
+            }
+            songId = info?.songId
         }
         guard let songId, !songId.isEmpty else { return }
         do {
@@ -467,7 +523,83 @@ final class AppEnvironment: ObservableObject {
             session: session, database: database, priority: .full)
     }
 
-    private func fetchShareSongID(from url: URL) async -> String? {
+    /// A shared album opens its page (when it's on this server).
+    private func openSharedAlbum(_ id: String, session: AppSession) async {
+        guard let album = try? await session.client.album(id: id, timeout: 10) else {
+            DromeDiagnostics.logNetwork("shared album \(id) isn't on this server")
+            LinkPrompt.notice(title: "Album not found", message: "That album isn’t on your server.")
+            return
+        }
+        let route = SongNavigation.AlbumRoute(album: Album(
+            id: album.id, name: album.name, artist: album.artist, artistId: album.artistId,
+            coverArt: album.coverArt, songCount: album.songCount, duration: album.duration,
+            playCount: nil, created: nil, year: album.year, genre: album.genre,
+            userRating: album.userRating))
+        LibraryRouteBridge.open(.album(route))
+    }
+
+    private func openSharedArtist(_ id: String, session: AppSession) async {
+        guard let artist = try? await session.client.artist(id: id, timeout: 10) else {
+            DromeDiagnostics.logNetwork("shared artist \(id) isn't on this server")
+            LinkPrompt.notice(title: "Artist not found", message: "That artist isn’t on your server.")
+            return
+        }
+        LibraryDetailCache.seed(artist: artist)
+        LibraryRouteBridge.open(.artist(SongNavigation.ArtistRoute(artistId: artist.id, name: artist.name)))
+    }
+
+    /// Books are albums on the server, so a friend on the same server can open one.
+    private func openSharedBook(_ id: String, session: AppSession) async {
+        if let book = session.audiobooks.books.first(where: { $0.id == id }) {
+            ListenRoutes.open(.book(book))
+            return
+        }
+        guard let album = try? await session.client.album(id: id, timeout: 10) else {
+            DromeDiagnostics.logNetwork("shared book \(id) isn't on this server")
+            LinkPrompt.notice(title: "Book not found", message: "That book isn’t on your server.")
+            return
+        }
+        var book = Audiobook(
+            id: album.id, title: album.name, author: album.artist, coverArt: album.coverArt,
+            duration: album.duration, partCount: album.songCount)
+        book.year = album.year
+        book.genre = album.genre
+        ListenRoutes.open(.book(book))
+    }
+
+    /// Opens a shared show (subscribed or not) and, for an episode link, plays it.
+    private func openSharedPodcast(feed: String, playing episodeID: String?) async {
+        var show = podcastManager.subscribedShows.first { $0.feedURL == feed }
+        var episodes: [PodcastEpisode] = []
+        if show == nil || episodeID != nil, let url = URL(string: feed) {
+            if let fetched = try? await RSSPodcastParser.fetchFeed(url: url) {
+                show = show ?? fetched.0
+                episodes = fetched.1
+            }
+        }
+        guard let show else {
+            DromeDiagnostics.logNetwork("shared podcast feed didn't load")
+            return
+        }
+        ListenRoutes.open(.podcast(show))
+        if let episodeID {
+            if episodes.isEmpty {
+                episodes = (try? await podcastManager.episodesForBrowse(feedURL: feed)) ?? []
+            }
+            // The show opens; the episode plays after a yes (a link can name any feed).
+            if let episode = episodes.first(where: { $0.id == episodeID }),
+               await LinkPrompt.confirm(title: "Play “\(episode.title)”?", message: show.title, action: "Play") {
+                podcastPlayer.play(episode, resumeFromSaved: true)
+            }
+        }
+    }
+
+    private struct ShareInfo: Decodable {
+        var songId: String?
+        var deep: String?
+    }
+
+    private func fetchShareInfo(from url: URL) async -> ShareInfo? {
         var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         comps?.query = nil
         guard var infoURL = comps?.url else { return nil }
@@ -480,8 +612,7 @@ final class AppEnvironment: ObservableObject {
         request.timeoutInterval = 8
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        struct Info: Decodable { var songId: String }
-        return try? JSONDecoder().decode(Info.self, from: data).songId
+        return try? JSONDecoder().decode(ShareInfo.self, from: data)
     }
     #endif
 
@@ -679,6 +810,9 @@ final class AppSession: ObservableObject, Identifiable {
         player = PlayerEngine(client: client, ratings: ratings, rotation: rotation, downloads: downloads)
         // Before Home's first requests: applies the saved music-library scope.
         audiobooks = AudiobookLibrary(client: client, serverKey: account.serverKey)
+        // Downloaded books open and play without the server.
+        audiobooks.downloadedSongs = { [downloads] bookID in downloads.downloadedSongs(albumId: bookID) }
+        audiobooks.localFileURL = { [downloads] songID in downloads.localURL(songId: songID) }
         audiobookPlayer = AudiobookPlayer(
             library: audiobooks,
             client: client,

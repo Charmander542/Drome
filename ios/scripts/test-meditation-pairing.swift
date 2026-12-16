@@ -114,6 +114,55 @@ struct MeditationPairingTests {
         check(groups.first?.title == "Night Rain", "lone stamp → pack, got \(groups.first?.title ?? "nil")")
         check(MeditationPairing.lengthLabel(5400) == "1.5 hr", "1.5 hr label, got \(MeditationPairing.lengthLabel(5400))")
 
+        // Sleep sounds the tagger numbered as layers, with no voice to layer
+        // with: one sound in several lengths (one row, length pill).
+        groups = MeditationPairing.group([
+            track("o1", "Orange Noise 1 (Ambience)", 1, duration: 3600),
+            track("o2", "Orange Noise 2 (Ambience)", 2, duration: 28800),
+        ], pack: "Orange Noise")
+        check(groups.map(\.title) == ["Orange Noise · 1 hr", "Orange Noise · 8 hr"],
+              "numbered lone ambience → lengths, got \(groups.map(\.title))")
+        check(groups.allSatisfy { !$0.isLayered }, "numbered lone ambience isn't layered")
+
+        // The same, still untagged: ambience-only exports are lengths too.
+        groups = MeditationPairing.group([
+            track("1", "Orange Noise-untitled-60min-SC-830-AMBIENCE-501", 0, duration: 3600),
+            track("2", "Orange Noise-untitled-480min-SC-830-AMBIENCE-502", 0, duration: 28800),
+        ], pack: "Orange Noise")
+        check(groups.map(\.title) == ["Orange Noise · 1 hr", "Orange Noise · 8 hr"],
+              "ambience-only exports → lengths, got \(groups.map(\.title))")
+
+        // Pre-mixed files numbered the same way.
+        groups = MeditationPairing.group([
+            track("m1", "Brown Noise 1 (Mixed)", 1, duration: 3600),
+            track("m2", "Brown Noise 2 (Mixed)", 2, duration: 36000),
+        ], pack: "Brown Noise")
+        check(groups.map(\.title) == ["Brown Noise · 1 hr", "Brown Noise · 10 hr"],
+              "numbered mixed → lengths, got \(groups.map(\.title))")
+
+        // Two recordings of the same length stay two rows.
+        groups = MeditationPairing.group([
+            track("r1", "Rain 1 (Ambience)", 1, duration: 3600),
+            track("r2", "Rain 2 (Ambience)", 2, duration: 3620),
+        ], pack: "Rain")
+        check(groups.map(\.title) == ["Rain 1", "Rain 2"], "same length stays apart, got \(groups.map(\.title))")
+
+        // Numbered voice + ambience layers still pair.
+        groups = MeditationPairing.group([
+            track("v1", "Calm 1 (Voice)", 1, duration: 600),
+            track("v2", "Calm 2 (Voice)", 2, duration: 1200),
+            track("a1", "Calm 1 (Ambience)", 3, duration: 600),
+            track("a2", "Calm 2 (Ambience)", 4, duration: 1200),
+        ], pack: "Calm")
+        check(groups.count == 2 && groups.allSatisfy(\.isLayered), "numbered layers pair, got \(groups.map(\.title))")
+
+        // A course of numbered sessions is left alone.
+        groups = MeditationPairing.group([
+            track("d1", "Day 1", 1, duration: 600),
+            track("d2", "Day 2", 2, duration: 900),
+        ], pack: "Ten Days")
+        check(groups.map(\.title) == ["Day 1", "Day 2"], "course untouched, got \(groups.map(\.title))")
+
         if failures == 0 {
             print("meditation pairing tests passed")
         } else {

@@ -18,4 +18,10 @@ struct ProgressiveSongReveal {
     static func clampInitial(total: Int) -> Int {
         min(total, initial)
     }
+
+    /// After a reload: keep rows already revealed. Shrinking back to the first
+    /// page destroyed rows below it — and any sheet open from one of them.
+    static func keepRevealed(visibleCount: Int, total: Int) -> Int {
+        min(total, max(visibleCount, initial))
+    }
 }

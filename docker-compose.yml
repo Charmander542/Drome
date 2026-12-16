@@ -39,6 +39,8 @@ services:
       DROME_DOWNLOAD_INCIDENT_DIR: ${DROME_DOWNLOAD_INCIDENT_DIR:-/data/download-incidents}
       DROME_DOWNLOAD_ESCALATION_WEBHOOK: ${DROME_DOWNLOAD_ESCALATION_WEBHOOK:-}
       DROME_PUBLIC_URL: ${DROME_PUBLIC_URL:-}
+      # Optional: Ticketmaster key for Listen > Concerts (one key for everyone).
+      DROME_TICKETMASTER_API_KEY: ${DROME_TICKETMASTER_API_KEY:-}
       # Optional: admin (or any user allowed to scan) so downloads appear immediately.
       DROME_NAVIDROME_SCAN_USER: ${DROME_NAVIDROME_SCAN_USER:-}
       DROME_NAVIDROME_SCAN_PASSWORD: ${DROME_NAVIDROME_SCAN_PASSWORD:-}

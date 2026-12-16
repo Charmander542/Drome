@@ -271,7 +271,8 @@ final class MeditationStore {
         mixKey = "meditation.voiceLevel.\(serverKey)"
         packsKey = "meditation.packs.\(serverKey)"
         // v3: export-stamp titles ("-untitled-15min-…") are tidied when built.
-        sessionsKey = "meditation.sessions.v3.\(serverKey)"
+        // v4: marker-only sounds ("Orange Noise 1/2 (Ambience)") fold into lengths.
+        sessionsKey = "meditation.sessions.v4.\(serverKey)"
         let decoder = JSONDecoder()
         progress = defaults.data(forKey: progressKey)
             .flatMap { try? decoder.decode([String: MeditationProgress].self, from: $0) } ?? [:]

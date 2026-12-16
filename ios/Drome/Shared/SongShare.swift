@@ -146,7 +146,7 @@ enum SongShare {
     }
 
     /// Small enough to upload quickly; sharp enough for OG / the share card.
-    private static func shareJPEG(from image: UIImage) -> Data? {
+    static func shareJPEG(from image: UIImage) -> Data? {
         let maxEdge: CGFloat = 400
         let longest = max(image.size.width, image.size.height)
         let source: UIImage
@@ -167,7 +167,7 @@ enum SongShare {
         await PlaybackResilience.withDeadline(seconds: max(seconds, 0.2), work) ?? nil
     }
 
-    private static func accentHex(from image: UIImage) -> String {
+    static func accentHex(from image: UIImage) -> String {
         guard let sample = image.preparingThumbnail(of: CGSize(width: 16, height: 16)),
               let cg = sample.cgImage else { return "#3D7EFF" }
         let w = cg.width, h = cg.height

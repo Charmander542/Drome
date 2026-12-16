@@ -331,6 +331,23 @@ enum VibeEngine {
         return Array(seeds.prefix(limit))
     }
 
+    /// Who a tuner station could open its next mix with, in turn order:
+    /// `circle` (strongest first) without whoever opened the last one. Those
+    /// who haven't opened a mix yet go first, strongest first, then the rest,
+    /// the longest ago first. `opened` is newest last.
+    static func nextLeads(_ circle: [SeedArtist], opened: [String]) -> [SeedArtist] {
+        var last: [String: Int] = [:]
+        for (turn, key) in opened.enumerated() { last[key] = turn }
+        return circle.enumerated()
+            .filter { $0.element.key != opened.last }
+            .sorted { a, b in
+                let x = last[a.element.key] ?? -1
+                let y = last[b.element.key] ?? -1
+                return x != y ? x < y : a.offset < b.offset
+            }
+            .map(\.element)
+    }
+
     /// 0…1: does this song sit in the vibe? 0 when it fails the gate.
     static func songFit(_ song: Song, spec: Taste) -> Double {
         guard passesHardGate(song, spec: spec) else { return 0 }

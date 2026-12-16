@@ -91,8 +91,11 @@ enum LibraryMirrorSync {
                 return
             }
             // Aura mtime TTL: stamp may have moved, but don't re-fetch the whole
-            // library more than once per rebuildEvery window.
+            // library more than once per rebuildEvery window. A routine rescan
+            // only moves the scan time; a new song count means music was added
+            // or removed, and that rebuilds now so it reaches the phone's copy.
             if corpusReady, let meta,
+               countInStamp(meta.scanStamp) == (status.count ?? -1),
                Date().timeIntervalSince(Date(timeIntervalSince1970: meta.rebuiltAt)) < rebuildEvery {
                 await lightWarm(client: client, index: index, key: key)
                 return
@@ -115,6 +118,12 @@ enum LibraryMirrorSync {
                 "libraryMirror full corpus failed: \(error.localizedDescription)")
             await lightWarm(client: client, index: index, key: key)
         }
+    }
+
+    /// The song count a stamp (`lastScan|count|listen:…`) was taken at.
+    private static func countInStamp(_ stamp: String) -> Int? {
+        let parts = stamp.split(separator: "|", omittingEmptySubsequences: false)
+        return parts.count > 1 ? Int(parts[1]) : nil
     }
 
     /// Partial newest/page append when a full rebuild is skipped or unavailable.

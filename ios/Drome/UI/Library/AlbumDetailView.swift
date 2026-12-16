@@ -25,6 +25,13 @@ struct AlbumDetailView: View {
     /// True once the library copy is known to have every song on the
     /// Spotify album; hides "Get Rest of Album". Nil while unknown.
     @State private var albumComplete: Bool?
+    /// Apple Music-style stars: this album's songs among the artist's most played.
+    @State private var popularIDs: Set<String> = []
+    /// Wishlist songs for this album that are queued or downloading.
+    @State private var pendingWishes: [WishlistEntry] = []
+    @State private var wishProgress: WishlistDownloadStatus?
+    /// Bumped after "Get Rest of Album" adds songs, so the rows show at once.
+    @State private var wishRefreshToken = 0
 
     /// Missing songs waiting on "Add N Songs?" before they go to the wishlist.
     private struct FinishPlan: Identifiable {
@@ -101,6 +108,71 @@ struct AlbumDetailView: View {
             guard let album, !album.songs.isEmpty else { return }
             await checkAlbumComplete(album)
         }
+        .task(id: completionCheckKey) {
+            guard let album, !album.songs.isEmpty else { return }
+            await loadPopular(album)
+        }
+        .task(id: "\(album?.id ?? "")|\(wishRefreshToken)") {
+            await watchWishlist()
+        }
+    }
+
+    // MARK: - Popular songs
+
+    /// Star the album's songs that rank among the artist's most played.
+    private func loadPopular(_ album: AlbumWithSongs) async {
+        guard let artist = album.artist, !PopularTracks.isCompilationArtist(artist) else {
+            popularIDs = []
+            return
+        }
+        let top = await ArtistTopSongsCache.songs(artist: artist, client: session.client)
+        guard !Task.isCancelled else { return }
+        let picks = PopularTracks.pick(
+            album: album.songs.map { PopularTracks.Track(id: $0.id, title: $0.title) },
+            top: top.map { PopularTracks.Track(id: $0.id, title: $0.title) })
+        popularIDs = Set(picks)
+    }
+
+    // MARK: - Wishlist songs on their way
+
+    /// While the page is open, wished songs for this album show as loading
+    /// rows; each time one lands the album reloads so the real song appears.
+    private func watchWishlist() async {
+        guard let wishlist = session.wishlist else { return }
+        var previous = Set<Int64>()
+        while !Task.isCancelled {
+            guard let current = album, !current.songs.isEmpty else {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
+            }
+            guard let entries = try? await wishlist.list() else {
+                // Companion unreachable: keep what's shown, look again later.
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                continue
+            }
+            guard !Task.isCancelled else { return }
+            let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let wishes = entries.map {
+                WishlistPending.Wish(
+                    id: $0.id, kind: $0.kind, title: $0.title, artist: $0.artist,
+                    album: $0.album, status: $0.status, acquired: $0.acquired)
+            }
+            let pending = WishlistPending.forAlbum(
+                wishes, albumName: current.name, albumArtist: current.artist,
+                ownedTitles: current.songs.map(\.title))
+                .compactMap { byID[$0.id] }
+            let ids = Set(pending.map(\.id))
+            pendingWishes = pending
+            wishProgress = pending.isEmpty ? nil : (try? await wishlist.downloadStatus())
+            // One finished since the last look: reload so its real row shows.
+            if !previous.isSubset(of: ids) {
+                await load()
+            }
+            previous = ids
+            let busy = wishProgress?.hasActivity == true
+            let seconds: UInt64 = ids.isEmpty ? 60 : (busy ? 3 : 10)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+        }
     }
 
     /// Re-run the completeness check when the album's songs arrive or change.
@@ -156,7 +228,11 @@ struct AlbumDetailView: View {
                 ForEach(discSections(for: visible, allSongs: allSongs), id: \.id) { section in
                     Section {
                         ForEach(section.rows, id: \.song.id) { row in
-                            SongRow(song: row.song, index: row.displayTrack) {
+                            SongRow(
+                                song: row.song,
+                                index: row.displayTrack,
+                                isPopular: popularIDs.contains(row.song.id)
+                            ) {
                                 player.play(
                                     allSongs,
                                     startAt: row.albumIndex,
@@ -195,6 +271,25 @@ struct AlbumDetailView: View {
                     }
                     .listSectionSeparator(.hidden)
                 }
+            }
+
+            if songsReady, !pendingWishes.isEmpty {
+                Section {
+                    ForEach(pendingWishes) { wish in
+                        WishlistPendingRow(
+                            entry: wish,
+                            active: wishProgress?.active?.entryId == wish.id ? wishProgress?.active : nil)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(DromeTheme.DetailInsets.songRow)
+                            .dromeHideListSeparators()
+                    }
+                } header: {
+                    Text("Coming to your library")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .textCase(nil)
+                }
+                .listSectionSeparator(.hidden)
             }
 
             if songsReady, !allSongs.isEmpty {
@@ -283,6 +378,17 @@ struct AlbumDetailView: View {
                             Label("Get Rest of Album", systemImage: "text.badge.plus")
                         }
                         .disabled(!songsReady || finishBusy)
+                    }
+
+                    Divider()
+
+                    Button {
+                        BoopShare.present(.album(
+                            id: album.id, name: album.name, artist: album.artist, year: album.year,
+                            songCount: album.songCount ?? (allSongs.isEmpty ? nil : allSongs.count),
+                            coverArt: album.coverArt))
+                    } label: {
+                        Label("Share Album", systemImage: "square.and.arrow.up")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -723,6 +829,8 @@ struct AlbumDetailView: View {
             }
         }
         finishMessage = AlbumCompletion.resultMessage(added: added, alreadyWished: plan.alreadyWished)
+        // Show the new songs as loading rows right away.
+        wishRefreshToken &+= 1
     }
 
     /// The companion found the song already filed under this album on disk.
@@ -749,7 +857,8 @@ struct AlbumDetailView: View {
     private func load() async {
         if let cached = LibraryDetailCache.album(albumID) {
             album = cached
-            visibleSongCount = ProgressiveSongReveal.clampInitial(total: cached.songs.count)
+            visibleSongCount = ProgressiveSongReveal.keepRevealed(
+                visibleCount: visibleSongCount, total: cached.songs.count)
             isLoading = false
         } else {
             isLoading = true
@@ -758,7 +867,8 @@ struct AlbumDetailView: View {
         defer { isLoading = false }
         do {
             let loaded = try await session.client.album(id: albumID)
-            visibleSongCount = ProgressiveSongReveal.clampInitial(total: loaded.songs.count)
+            visibleSongCount = ProgressiveSongReveal.keepRevealed(
+                visibleCount: visibleSongCount, total: loaded.songs.count)
             album = loaded
             LibraryDetailCache.store(album: loaded)
             let songs = loaded.songs
@@ -912,6 +1022,87 @@ private struct AlbumMiniPlayerScrollMargin: ViewModifier {
             content.contentMargins(.bottom, height, for: .scrollContent)
         } else {
             content
+        }
+    }
+}
+
+/// Artists' top songs (Navidrome's getTopSongs) for album-page stars, kept
+/// for a few hours so flipping between one artist's albums asks once.
+@MainActor
+private enum ArtistTopSongsCache {
+    private static var byArtist: [String: (fetched: Date, songs: [Song])] = [:]
+    private static let lifetime: TimeInterval = 6 * 60 * 60
+
+    static func songs(artist: String, client: SubsonicClient) async -> [Song] {
+        let key = artist.lowercased()
+        if let hit = byArtist[key], Date().timeIntervalSince(hit.fetched) < lifetime {
+            return hit.songs
+        }
+        // Stars are a nicety: a short timeout, and no stars on failure.
+        guard let songs = try? await client.topSongs(
+            artistName: artist, count: PopularTracks.rankCutoff, timeout: 8) else { return [] }
+        if byArtist.count > 200 { byArtist.removeAll() }
+        byArtist[key] = (Date(), songs)
+        return songs
+    }
+}
+
+/// A wished song on its way into this album: a spinner where the track
+/// number goes, the companion's progress under the title.
+private struct WishlistPendingRow: View {
+    let entry: WishlistEntry
+    let active: ActiveWishlistDownload?
+
+    private var isWorking: Bool {
+        active != nil || entry.status == "downloading" || entry.status == "queued"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if isWorking {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "clock")
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                }
+            }
+            .frame(width: 22, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title)
+                    .font(DromeTheme.rowTitle)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+                Text(statusLine)
+                    .font(.subheadline)
+                    .foregroundStyle(isWorking ? DromeTheme.accent : DromeTheme.muted)
+                    .lineLimit(1)
+                if let fraction = active?.progressFraction {
+                    ProgressView(value: fraction)
+                        .tint(DromeTheme.accent)
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("drome.album.pendingWish")
+    }
+
+    private var statusLine: String {
+        if let active { return active.statusLine }
+        switch entry.status {
+        case "downloading":
+            if let message = entry.statusMessage, !message.isEmpty { return message }
+            return "Downloading…"
+        case "queued":
+            return "Queued for download"
+        default:
+            return "On your wishlist"
         }
     }
 }

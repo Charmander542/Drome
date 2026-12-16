@@ -25,6 +25,11 @@ final class AudiobookLibrary: ObservableObject {
     @Published private(set) var revision = 0
 
     let store: AudiobookStore
+    /// Downloaded parts of a book (set by the session), so a saved book opens
+    /// and plays without the server.
+    var downloadedSongs: ((String) -> [Song])?
+    /// Local file for a downloaded part (chapter markers without the network).
+    var localFileURL: ((String) -> URL?)?
     private let client: SubsonicClient
     private let scopeDefaultsKey: String
     /// Shared with MeditationLibrary, which applies the same scope.
@@ -249,18 +254,41 @@ final class AudiobookLibrary: ObservableObject {
 
     private var trackListCache: [String: [Song]] = [:]
 
-    func songs(for bookID: String) async throws -> [Song] {
+    func songs(for bookID: String, timeout: TimeInterval? = nil) async throws -> [Song] {
         if let cached = trackListCache[bookID] { return cached }
-        let album = try await client.album(id: bookID)
-        let songs = (album.song ?? []).sorted { lhs, rhs in
+        let album = try await client.album(id: bookID, timeout: timeout)
+        let songs = Self.partOrder(album.song ?? [])
+        trackListCache[bookID] = songs
+        return songs
+    }
+
+    /// Disc, then track, then file path.
+    static func partOrder(_ songs: [Song]) -> [Song] {
+        songs.sorted { lhs, rhs in
             let ld = lhs.discNumber ?? 0, rd = rhs.discNumber ?? 0
             if ld != rd { return ld < rd }
             let lt = lhs.track ?? 0, rt = rhs.track ?? 0
             if lt != rt { return lt < rt }
             return (lhs.path ?? lhs.title).localizedStandardCompare(rhs.path ?? rhs.title) == .orderedAscending
         }
-        trackListCache[bookID] = songs
-        return songs
+    }
+
+    /// The parts to play: the downloaded copy when the whole book is on the
+    /// phone (no server needed), else the server's list, falling back to
+    /// whatever is downloaded when the server can't be reached.
+    private func playableSongs(for book: Audiobook) async throws -> [Song] {
+        let local = Self.partOrder(downloadedSongs?(book.id) ?? [])
+        if let parts = book.partCount, parts > 0, local.count >= parts {
+            return local
+        }
+        guard !local.isEmpty else { return try await songs(for: book.id) }
+        do {
+            // Don't sit on a long timeout when the saved parts can play now.
+            return try await songs(for: book.id, timeout: 8)
+        } catch {
+            DromeDiagnostics.log("audiobook «\(book.title)» offline: \(local.count) saved parts")
+            return local
+        }
     }
 
     private func bookTime(albumID: String, songID: String, offset: TimeInterval) async -> TimeInterval {
@@ -276,12 +304,15 @@ final class AudiobookLibrary: ObservableObject {
     // MARK: Loading a book
 
     func load(_ book: Audiobook) async throws -> LoadedAudiobook {
-        let songs = try await songs(for: book.id)
+        let songs = try await playableSongs(for: book)
         guard !songs.isEmpty else { throw AudiobookError.empty }
-        var embedded = store.cachedChapters(for: book.id) ?? [:]
+        // Cached markers are keyed by part number, so they only fit the full
+        // part list (not an offline subset of it).
+        let fullBook = book.partCount == nil || book.partCount == songs.count
+        var embedded = fullBook ? (store.cachedChapters(for: book.id) ?? [:]) : [:]
         if embedded.isEmpty {
             embedded = await readEmbeddedChapters(songs: songs)
-            if !embedded.isEmpty { store.cacheChapters(embedded, for: book.id) }
+            if fullBook, !embedded.isEmpty { store.cacheChapters(embedded, for: book.id) }
         }
         var info = book
         if info.duration == nil || info.duration == 0 {
@@ -299,8 +330,9 @@ final class AudiobookLibrary: ObservableObject {
         guard !candidates.isEmpty, candidates.count <= 60 else { return [:] }
         var result: [Int: [AudiobookChapter]] = [:]
         for (index, song) in candidates {
-            guard let url = client.streamURL(songId: song.id, format: "raw", maxBitRate: nil,
-                                             estimateContentLength: true) else { continue }
+            guard let url = localFileURL?(song.id)
+                    ?? client.streamURL(songId: song.id, format: "raw", maxBitRate: nil,
+                                        estimateContentLength: true) else { continue }
             let markers = await Self.chapterMarkers(url: url)
             if markers.count >= 2 { result[index] = markers }
         }

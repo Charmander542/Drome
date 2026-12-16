@@ -245,49 +245,94 @@ final class PodcastStore: @unchecked Sendable {
                 ORDER BY e.pub_date DESC
                 LIMIT ?
                 """, arguments: [feedURL, limit])
-            return rows.compactMap { row -> PodcastEpisode? in
-                let audioURLString: String = row["audio_url"]
-                guard RSSPodcastParser.isHTTPURL(audioURLString),
-                      let audioURL = URL(string: audioURLString) else {
-                    return nil
-                }
-                let imageURLString: String? = row["image_url"]
-                let pubDateDouble: Double? = row["pub_date"]
-                let duration: Double? = row["duration"]
-                let episodeNumber: Int? = row["episode_number"]
-                let seasonNumber: Int? = row["season_number"]
-                let episodeType: String? = row["episode_type"]
-                let explicitInt: Int = row["explicit"]
-                let fileSize: Int64? = row["file_size"]
-                let mimeType: String? = row["mime_type"]
-                let playbackPosition: Double = row["playback_position"]
-                let isStarredInt: Int = row["is_starred"]
-                let chaptersURLString: String? = row["chapters_url"]
-                let chaptersJSON: String? = row["chapters_json"]
+            return rows.compactMap(Self.episode(from:))
+        }
+    }
 
-                var episode = PodcastEpisode(
-                    id: row["id"],
-                    showID: row["show_feed_url"],
-                    title: row["title"],
-                    description: row["description"],
-                    pubDate: pubDateDouble.map { Date(timeIntervalSince1970: $0) },
-                    duration: duration,
-                    audioURL: audioURL,
-                    imageURL: imageURLString.flatMap { RSSPodcastParser.isHTTPURL($0) ? URL(string: $0) : nil },
-                    episodeNumber: episodeNumber,
-                    seasonNumber: seasonNumber,
-                    episodeType: episodeType,
-                    explicit: explicitInt == 1,
-                    fileSize: fileSize,
-                    mimeType: mimeType,
-                    chaptersURL: chaptersURLString.flatMap { RSSPodcastParser.isHTTPURL($0) ? URL(string: $0) : nil },
-                    chapters: Self.decodeChapters(chaptersJSON)
+    /// An unfinished episode from a subscribed show, for the Podcasts page's
+    /// "New Episodes" cards. `completed` is the player's own flag; callers
+    /// still apply the 95% rule.
+    struct LatestEpisode {
+        let episode: PodcastEpisode
+        let completed: Bool
+    }
+
+    /// Newest episodes across every subscribed show published since `since`,
+    /// newest first, leaving out ones the player marked completed. At most
+    /// `perShow` per show, so an hourly news feed can't fill the whole list.
+    func latestEpisodes(since: Date, perShow: Int = 4, limit: Int = 80) throws -> [LatestEpisode] {
+        try db.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT * FROM (
+                    SELECT e.*,
+                           COALESCE(p.position, 0) as playback_position,
+                           COALESCE(p.completed, 0) as completed,
+                           CASE WHEN s.episode_id IS NULL THEN 0 ELSE 1 END as is_starred,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY e.show_feed_url ORDER BY e.pub_date DESC
+                           ) as show_rank
+                    FROM podcast_episodes e
+                    JOIN podcast_shows sh ON sh.feed_url = e.show_feed_url
+                    LEFT JOIN podcast_playback p
+                        ON e.id = p.episode_id AND e.show_feed_url = p.show_feed_url
+                    LEFT JOIN podcast_stars s
+                        ON e.id = s.episode_id AND e.show_feed_url = s.show_feed_url
+                    WHERE e.pub_date >= ? AND COALESCE(p.completed, 0) = 0
                 )
-                episode.playbackPosition = playbackPosition
-                episode.isStarred = isStarredInt == 1
-                return episode
+                WHERE show_rank <= ?
+                ORDER BY pub_date DESC
+                LIMIT ?
+                """, arguments: [since.timeIntervalSince1970, perShow, limit])
+            return rows.compactMap { row -> LatestEpisode? in
+                guard let episode = Self.episode(from: row) else { return nil }
+                let completed: Int = row["completed"]
+                return LatestEpisode(episode: episode, completed: completed == 1)
             }
         }
+    }
+
+    /// A full episode row (`e.*` plus `playback_position` and `is_starred`).
+    private static func episode(from row: Row) -> PodcastEpisode? {
+        let audioURLString: String = row["audio_url"]
+        guard RSSPodcastParser.isHTTPURL(audioURLString),
+              let audioURL = URL(string: audioURLString) else {
+            return nil
+        }
+        let imageURLString: String? = row["image_url"]
+        let pubDateDouble: Double? = row["pub_date"]
+        let duration: Double? = row["duration"]
+        let episodeNumber: Int? = row["episode_number"]
+        let seasonNumber: Int? = row["season_number"]
+        let episodeType: String? = row["episode_type"]
+        let explicitInt: Int = row["explicit"]
+        let fileSize: Int64? = row["file_size"]
+        let mimeType: String? = row["mime_type"]
+        let playbackPosition: Double = row["playback_position"]
+        let isStarredInt: Int = row["is_starred"]
+        let chaptersURLString: String? = row["chapters_url"]
+        let chaptersJSON: String? = row["chapters_json"]
+
+        var episode = PodcastEpisode(
+            id: row["id"],
+            showID: row["show_feed_url"],
+            title: row["title"],
+            description: row["description"],
+            pubDate: pubDateDouble.map { Date(timeIntervalSince1970: $0) },
+            duration: duration,
+            audioURL: audioURL,
+            imageURL: imageURLString.flatMap { RSSPodcastParser.isHTTPURL($0) ? URL(string: $0) : nil },
+            episodeNumber: episodeNumber,
+            seasonNumber: seasonNumber,
+            episodeType: episodeType,
+            explicit: explicitInt == 1,
+            fileSize: fileSize,
+            mimeType: mimeType,
+            chaptersURL: chaptersURLString.flatMap { RSSPodcastParser.isHTTPURL($0) ? URL(string: $0) : nil },
+            chapters: decodeChapters(chaptersJSON)
+        )
+        episode.playbackPosition = playbackPosition
+        episode.isStarred = isStarredInt == 1
+        return episode
     }
 
     func upsertEpisodes(_ episodes: [PodcastEpisode]) throws {

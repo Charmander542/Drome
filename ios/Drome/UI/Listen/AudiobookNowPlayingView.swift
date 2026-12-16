@@ -7,17 +7,20 @@ import UIKit
 /// *current chapter* (elapsed / −remaining), with "time left in book" — at the
 /// current speed — under it. Chapter skip sits outside the ±seconds buttons,
 /// and the tool row holds speed, sleep, chapters and output.
+///
+/// Only `AudiobookScrubber` watches the clock (it ticks twice a second).
+/// Watching it here redrew the whole screen on every tick, which made the
+/// open "…" menu flicker.
 struct AudiobookNowPlayingView: View {
     @EnvironmentObject private var player: AudiobookPlayer
-    /// Injected as `player.clock` from MainTabView (shadows the music clock).
-    @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var sleepTimer: SleepTimerController
     @EnvironmentObject private var session: AppSession
     @Environment(\.dromeAccent) private var accent
     var onClose: (() -> Void)?
 
+    /// Set by the scrubber while a finger is on it, so a drag on the bar
+    /// doesn't also pull the player down.
     @State private var isSeeking = false
-    @State private var seekTime: TimeInterval = 0
     @State private var dismissY: CGFloat = 0
     @State private var isDismissDragging = false
     @State private var showSpeed = false
@@ -25,7 +28,6 @@ struct AudiobookNowPlayingView: View {
     @State private var showContents = false
     @State private var showOutput = false
     @State private var toast: String?
-    @AppStorage("audiobook.wholeBookScrubber") private var wholeBookScrubber = false
     @State private var backdropFront = NowPlayingBackdrop.Layer()
     @State private var backdropBack = NowPlayingBackdrop.Layer()
     @State private var backdropFrontOpacity: Double = 1
@@ -51,7 +53,7 @@ struct AudiobookNowPlayingView: View {
                     titles
                         .padding(.horizontal, 28)
                     Spacer(minLength: 16)
-                    scrubber
+                    AudiobookScrubber(isSeeking: $isSeeking)
                         .padding(.horizontal, 28)
                     Spacer(minLength: 14)
                     transport
@@ -92,7 +94,7 @@ struct AudiobookNowPlayingView: View {
         .sheet(isPresented: $showContents) {
             AudiobookContentsSheet()
                 .environmentObject(player)
-                .environmentObject(clock)
+                .environmentObject(player.clock)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(.dark)
@@ -160,8 +162,12 @@ struct AudiobookNowPlayingView: View {
             Toggle("Smart Rewind", isOn: $player.smartRewind)
             Divider()
             Button(role: .destructive) {
-                player.stop()
+                // Take the player away first, then stop the book. Stopping
+                // while it's still up animated its emptied cover and titles
+                // (the mini player's spring) as it left.
+                let book = player
                 close()
+                DispatchQueue.main.async { book.stop() }
             } label: {
                 Label("Close Book", systemImage: "xmark.circle")
             }
@@ -218,125 +224,6 @@ struct AudiobookNowPlayingView: View {
         .buttonStyle(.plain)
         .animation(.easeInOut(duration: 0.25), value: player.chapterIndex)
         .accessibilityHint("Shows chapters")
-    }
-
-    // MARK: Scrubber (current chapter, or the whole book)
-
-    /// Multi-chapter books only: tap the times to switch the bar between the
-    /// chapter and the whole book.
-    private var hasChapters: Bool { (player.loaded?.chapters.count ?? 0) > 1 }
-    private var showsWholeBook: Bool { wholeBookScrubber || !hasChapters }
-
-    private var chapterBounds: (start: TimeInterval, end: TimeInterval) {
-        if !wholeBookScrubber, let chapter = player.currentChapter, hasChapters {
-            return (chapter.start, max(chapter.end, chapter.start + 0.1))
-        }
-        return (0, max(player.loaded?.duration ?? 0, 0.1))
-    }
-
-    private var scrubber: some View {
-        let bounds = chapterBounds
-        let length = bounds.end - bounds.start
-        let live = clock.elapsed
-        let shown = isSeeking ? seekTime : live
-        let inChapter = min(max(0, shown - bounds.start), length)
-        let fraction = length > 0 ? inChapter / length : 0
-        let bookLeft = max(0, (player.loaded?.duration ?? 0) - shown)
-        let speed = max(0.25, player.playbackSpeed)
-
-        return VStack(spacing: 8) {
-            GeometryReader { geo in
-                let w = max(0, geo.size.width)
-                let fill = w * fraction
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.18)).frame(height: isSeeking ? 8 : 5)
-                    Capsule().fill(Color.white).frame(width: max(5, fill), height: isSeeking ? 8 : 5)
-                    // Chapter starts, when the bar spans the whole book.
-                    if wholeBookScrubber, hasChapters, length > 0,
-                       let chapters = player.loaded?.chapters, chapters.count <= 120 {
-                        ForEach(chapters.dropFirst()) { chapter in
-                            Rectangle()
-                                .fill(Color.black.opacity(0.45))
-                                .frame(width: 1.5, height: isSeeking ? 8 : 5)
-                                .offset(x: CGFloat(chapter.start / length) * w)
-                        }
-                    }
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            guard w > 0 else { return }
-                            let x = min(max(0, value.location.x), w)
-                            seekTime = bounds.start + (x / w) * length
-                            if !isSeeking { isSeeking = true }
-                        }
-                        .onEnded { value in
-                            guard w > 0 else { return }
-                            let x = min(max(0, value.location.x), w)
-                            let target = bounds.start + (x / w) * length
-                            seekTime = target
-                            player.seek(to: target)
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { isSeeking = false }
-                        }
-                )
-                .animation(.easeOut(duration: 0.15), value: isSeeking)
-            }
-            .frame(height: 24)
-            .accessibilityElement()
-            .accessibilityLabel(showsWholeBook ? "Book position" : "Chapter position")
-            .accessibilityValue("\(Formatters.playbackTime(inChapter)) of \(Formatters.playbackTime(length))")
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: player.skipForward()
-                case .decrement: player.skipBackward()
-                @unknown default: break
-                }
-            }
-
-            Button {
-                guard hasChapters else { return }
-                UISelectionFeedbackGenerator().selectionChanged()
-                withAnimation(.easeInOut(duration: 0.2)) { wholeBookScrubber.toggle() }
-            } label: {
-                HStack {
-                    Text(Formatters.playbackTime(inChapter))
-                    Spacer()
-                    if hasChapters {
-                        Text(wholeBookScrubber ? "BOOK" : "CHAPTER")
-                            .font(.caption2.weight(.heavy))
-                            .tracking(1)
-                            .foregroundStyle(Color.white.opacity(0.4))
-                    }
-                    Spacer()
-                    Text("−" + Formatters.playbackTime(max(0, length - inChapter)))
-                }
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.6))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(hasChapters
-                                ? (wholeBookScrubber ? "Showing book time" : "Showing chapter time")
-                                : "Time")
-            .accessibilityHint(hasChapters ? "Switches between chapter and book time" : "")
-
-            Text(footnote(bookLeft: bookLeft, speed: speed, shown: shown))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.85))
-        }
-    }
-
-    /// Under the bar: what's left of the book (chapter view) or of the
-    /// chapter (book view), at the current speed.
-    private func footnote(bookLeft: TimeInterval, speed: Double, shown: TimeInterval) -> String {
-        let suffix = speed == 1 ? "" : " at " + AudiobookFormat.speed(speed)
-        if wholeBookScrubber, hasChapters, let chapter = player.currentChapter {
-            let chapterLeft = max(0, chapter.end - shown)
-            return AudiobookFormat.remaining(chapterLeft / speed) + " in chapter" + suffix
-        }
-        return AudiobookFormat.remaining(bookLeft / speed) + " in book" + suffix
     }
 
     // MARK: Transport
@@ -554,6 +441,137 @@ struct AudiobookNowPlayingView: View {
     private static var windowBottomInset: CGFloat {
         keyWindow?.safeAreaInsets.bottom ?? 20
     }
+}
+
+/// Scrubber, times and time left, for the current chapter or the whole book.
+/// The only part of the book player that redraws with the clock.
+private struct AudiobookScrubber: View {
+    @Binding var isSeeking: Bool
+
+    @EnvironmentObject private var player: AudiobookPlayer
+    /// Injected as `player.clock` from MainTabView (shadows the music clock).
+    @EnvironmentObject private var clock: PlaybackClock
+    /// Shared with the mini player, which follows the same choice.
+    @AppStorage("audiobook.wholeBookScrubber") private var wholeBookScrubber = false
+    @State private var seekTime: TimeInterval = 0
+
+    /// Multi-chapter books only: tap the times to switch the bar between the
+    /// chapter and the whole book.
+    private var hasChapters: Bool { (player.loaded?.chapters.count ?? 0) > 1 }
+    private var showsWholeBook: Bool { wholeBookScrubber || !hasChapters }
+
+    private var chapterBounds: (start: TimeInterval, end: TimeInterval) {
+        if !wholeBookScrubber, let chapter = player.currentChapter, hasChapters {
+            return (chapter.start, max(chapter.end, chapter.start + 0.1))
+        }
+        return (0, max(player.loaded?.duration ?? 0, 0.1))
+    }
+
+    var body: some View {
+        let bounds = chapterBounds
+        let length = bounds.end - bounds.start
+        let live = clock.elapsed
+        let shown = isSeeking ? seekTime : live
+        let inChapter = min(max(0, shown - bounds.start), length)
+        let fraction = length > 0 ? inChapter / length : 0
+        let bookLeft = max(0, (player.loaded?.duration ?? 0) - shown)
+        let speed = max(0.25, player.playbackSpeed)
+
+        return VStack(spacing: 8) {
+            GeometryReader { geo in
+                let w = max(0, geo.size.width)
+                let fill = w * fraction
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.18)).frame(height: isSeeking ? 8 : 5)
+                    Capsule().fill(Color.white).frame(width: max(5, fill), height: isSeeking ? 8 : 5)
+                    // Chapter starts, when the bar spans the whole book.
+                    if wholeBookScrubber, hasChapters, length > 0,
+                       let chapters = player.loaded?.chapters, chapters.count <= 120 {
+                        ForEach(chapters.dropFirst()) { chapter in
+                            Rectangle()
+                                .fill(Color.black.opacity(0.45))
+                                .frame(width: 1.5, height: isSeeking ? 8 : 5)
+                                .offset(x: CGFloat(chapter.start / length) * w)
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard w > 0 else { return }
+                            let x = min(max(0, value.location.x), w)
+                            seekTime = bounds.start + (x / w) * length
+                            if !isSeeking { isSeeking = true }
+                        }
+                        .onEnded { value in
+                            guard w > 0 else { return }
+                            let x = min(max(0, value.location.x), w)
+                            let target = bounds.start + (x / w) * length
+                            seekTime = target
+                            player.seek(to: target)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { isSeeking = false }
+                        }
+                )
+                .animation(.easeOut(duration: 0.15), value: isSeeking)
+            }
+            .frame(height: 24)
+            .accessibilityElement()
+            .accessibilityLabel(showsWholeBook ? "Book position" : "Chapter position")
+            .accessibilityValue("\(Formatters.playbackTime(inChapter)) of \(Formatters.playbackTime(length))")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: player.skipForward()
+                case .decrement: player.skipBackward()
+                @unknown default: break
+                }
+            }
+
+            Button {
+                guard hasChapters else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                withAnimation(.easeInOut(duration: 0.2)) { wholeBookScrubber.toggle() }
+            } label: {
+                HStack {
+                    Text(Formatters.playbackTime(inChapter))
+                    Spacer()
+                    if hasChapters {
+                        Text(wholeBookScrubber ? "BOOK" : "CHAPTER")
+                            .font(.caption2.weight(.heavy))
+                            .tracking(1)
+                            .foregroundStyle(Color.white.opacity(0.4))
+                    }
+                    Spacer()
+                    Text("−" + Formatters.playbackTime(max(0, length - inChapter)))
+                }
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(Color.white.opacity(0.6))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(hasChapters
+                                ? (wholeBookScrubber ? "Showing book time" : "Showing chapter time")
+                                : "Time")
+            .accessibilityHint(hasChapters ? "Switches between chapter and book time" : "")
+
+            Text(footnote(bookLeft: bookLeft, speed: speed, shown: shown))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.white.opacity(0.85))
+        }
+    }
+
+    /// Under the bar: what's left of the book (chapter view) or of the
+    /// chapter (book view), at the current speed.
+    private func footnote(bookLeft: TimeInterval, speed: Double, shown: TimeInterval) -> String {
+        let suffix = speed == 1 ? "" : " at " + AudiobookFormat.speed(speed)
+        if wholeBookScrubber, hasChapters, let chapter = player.currentChapter {
+            let chapterLeft = max(0, chapter.end - shown)
+            return AudiobookFormat.remaining(chapterLeft / speed) + " in chapter" + suffix
+        }
+        return AudiobookFormat.remaining(bookLeft / speed) + " in book" + suffix
+    }
+
 }
 
 private struct ScaleButtonStyle: ButtonStyle {

@@ -12,6 +12,7 @@ struct RootView: View {
                     .dromeSession(session)
                     .environmentObject(env.podcastManager)
                     .environmentObject(env.podcastPlayer)
+                    .environmentObject(env.podcastDownloads)
                     .environmentObject(env.sleepTimer)
                     .id(session.id)
                     .fullScreenCover(isPresented: $showOnboarding) {

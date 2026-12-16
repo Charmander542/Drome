@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// The "Listen" tab: podcasts, audiobooks and internet radio under one roof.
-/// A pill switcher pinned under the nav bar picks the section; each section
-/// keeps its own title and toolbar.
+/// The "Listen" tab: podcasts, audiobooks, meditation, internet radio,
+/// concerts and the Arcade under one roof. A pill switcher pinned under the nav bar picks the
+/// section; each section keeps its own title and toolbar.
 struct ListenView: View {
     enum Section: String, CaseIterable, Identifiable {
-        case podcasts, books, meditate, radio
+        case podcasts, books, meditate, radio, concerts, arcade
 
         var id: String { rawValue }
 
@@ -15,6 +15,8 @@ struct ListenView: View {
             case .books: return "Books"
             case .meditate: return "Meditate"
             case .radio: return "Radio"
+            case .concerts: return "Concerts"
+            case .arcade: return "Arcade"
             }
         }
 
@@ -24,6 +26,8 @@ struct ListenView: View {
             case .books: return "book.closed.fill"
             case .meditate: return "leaf.fill"
             case .radio: return "dot.radiowaves.left.and.right"
+            case .concerts: return "ticket.fill"
+            case .arcade: return "gamecontroller.fill"
             }
         }
     }
@@ -60,6 +64,10 @@ struct ListenView: View {
                 MeditationsView()
             case .radio:
                 RadioView()
+            case .concerts:
+                ConcertsView()
+            case .arcade:
+                ArcadeView()
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -73,8 +81,26 @@ struct ListenView: View {
     }
 
     /// The selected section shows its icon and name; the others shrink to
-    /// icon-only circles, so all four fit on the narrowest phone.
+    /// icon-only circles. On the narrowest phones (or with large text) the
+    /// row scrolls, keeping the selected pill in view.
     private var switcher: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                pills
+                    .padding(.horizontal, DromeTheme.Space.screen)
+            }
+            .onAppear { proxy.scrollTo(section, anchor: .center) }
+            .onChange(of: storedSection) { _, _ in
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    proxy.scrollTo(section, anchor: .center)
+                }
+            }
+        }
+        .padding(.vertical, 8)
+        .background(DromeTheme.background.opacity(0.96))
+    }
+
+    private var pills: some View {
         HStack(spacing: 8) {
             ForEach(sections) { item in
                 let selected = item == section
@@ -105,12 +131,9 @@ struct ListenView: View {
                 .accessibilityLabel(item.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("drome.listen.\(item.rawValue)")
+                .id(item)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, DromeTheme.Space.screen)
-        .padding(.vertical, 8)
-        .background(DromeTheme.background.opacity(0.96))
     }
 }
 

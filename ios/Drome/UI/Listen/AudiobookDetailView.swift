@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One book: cover, resume button and chapters.
+/// One book: cover over its own colour, resume button, blurb and chapters.
 struct AudiobookDetailView: View {
     let book: Audiobook
 
@@ -15,8 +15,14 @@ struct AudiobookDetailView: View {
     @State private var ebook: ShelfBook?
     @State private var openingEbook = false
     @State private var ebookError: String?
+    @State private var fetchedBlurb: BookBlurb?
+    @State private var showFullBlurb = false
 
     private var isCurrent: Bool { player.loaded?.book.id == book.id }
+    private var coverURL: URL? { session.client.coverArtURL(id: book.coverArt, size: 800) }
+    private var blurb: BookBlurb? {
+        fetchedBlurb ?? BookBlurbs.shared.cached(title: book.title, author: book.author)
+    }
 
     var body: some View {
         ScrollView {
@@ -29,10 +35,16 @@ struct AudiobookDetailView: View {
                     .padding(.horizontal, DromeTheme.Space.screen)
                     .padding(.top, DromeTheme.Space.xl)
 
+                if let text = blurb?.text {
+                    aboutSection(text)
+                }
+
                 chaptersSection
             }
             .padding(.bottom, DromeTheme.Space.xxl)
         }
+        // Same cover URL and cache key as the shelf, so the colour is usually ready.
+        .background(ArtworkCanvas(coverURL: coverURL, cacheKey: book.coverArt ?? book.id))
         .navigationTitle(book.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -50,6 +62,12 @@ struct AudiobookDetailView: View {
                     } label: {
                         Label("Start Over", systemImage: "backward.end.fill")
                     }
+                    Divider()
+                    Button {
+                        BoopShare.present(.book(book))
+                    } label: {
+                        Label("Share Book", systemImage: "square.and.arrow.up")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -58,6 +76,10 @@ struct AudiobookDetailView: View {
         }
         .task(id: book.id) { await load() }
         .task(id: book.id) { await loadEbook() }
+        .task(id: book.id) {
+            guard blurb == nil else { return }
+            fetchedBlurb = await BookBlurbs.shared.blurb(title: book.title, author: book.author)
+        }
     }
 
     // MARK: Header
@@ -65,7 +87,7 @@ struct AudiobookDetailView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: DromeTheme.Space.lg) {
             RemoteImage(
-                url: session.client.coverArtURL(id: book.coverArt, size: 800),
+                url: coverURL,
                 placeholderSymbol: "book.closed.fill",
                 holdImageWhileLoading: true)
                 .frame(width: 140, height: 140)
@@ -95,8 +117,36 @@ struct AudiobookDetailView: View {
         let total = loaded?.duration ?? TimeInterval(book.duration ?? 0)
         if total > 0 { bits.append(AudiobookFormat.length(total)) }
         if let chapters = loaded?.chapters.count, chapters > 1 { bits.append("\(chapters) chapters") }
-        if let year = book.year, year > 0 { bits.append(String(year)) }
+        if let year = book.year ?? blurb?.year, year > 0 { bits.append(String(year)) }
         return bits.joined(separator: " · ")
+    }
+
+    // MARK: About
+
+    /// The blurb, a few lines at first. The whole text is a tap away.
+    private func aboutSection(_ text: String) -> some View {
+        let long = text.count > 320 || text.contains("\n")
+        return VStack(alignment: .leading, spacing: DromeTheme.Space.sm) {
+            Text("About")
+                .font(DromeTheme.sectionFont)
+                .accessibilityAddTraits(.isHeader)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(showFullBlurb || !long ? nil : 5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if long {
+                Button(showFullBlurb ? "Less" : "More") {
+                    withAnimation(DromeTheme.Motion.expand) { showFullBlurb.toggle() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(accent)
+                .accessibilityLabel(showFullBlurb ? "Show less of the description" : "Show the whole description")
+            }
+        }
+        .padding(.horizontal, DromeTheme.Space.screen)
+        .padding(.top, DromeTheme.Space.xl)
     }
 
     // MARK: Actions

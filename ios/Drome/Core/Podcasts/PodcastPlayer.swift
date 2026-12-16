@@ -47,6 +47,8 @@ final class PodcastPlayer: ObservableObject {
     /// Refresh the show feed and return an updated episode (fresh enclosure URL).
     /// Used when the cached audio URL 404s after CDN / tracking redirects expire.
     var onRefreshEpisode: ((PodcastEpisode) async -> PodcastEpisode?)?
+    /// Downloaded copy of an episode, when there is one (plays offline).
+    var localFileURL: ((PodcastEpisode) -> URL?)?
 
     // MARK: Private state
 
@@ -64,6 +66,8 @@ final class PodcastPlayer: ObservableObject {
     private var wantsToPlay = false
     private var pendingSeek: TimeInterval?
     private var didAttemptFreshURL = false
+    /// The current item is a downloaded file (a failure falls back to streaming).
+    private var playingLocalFile = false
     /// Coalesce playbackStalled soft-seeks — uncoalesced seeks thrash like the
     /// old music silent-buffer loop on flaky podcast CDNs.
     private var lastStallRecoverAt: Date = .distantPast
@@ -89,7 +93,8 @@ final class PodcastPlayer: ObservableObject {
     // MARK: Playback
 
     func play(_ episode: PodcastEpisode, resumeFromSaved: Bool = true) {
-        guard episode.audioURL.scheme == "http" || episode.audioURL.scheme == "https" else {
+        let localFile = localFileURL?(episode)
+        guard localFile != nil || episode.audioURL.scheme == "http" || episode.audioURL.scheme == "https" else {
             errorMessage = "This episode has no playable stream URL"
             return
         }
@@ -125,6 +130,14 @@ final class PodcastPlayer: ObservableObject {
         DromeDiagnostics.logPodcast(
             "play «\(episode.title)» resume=\(Int(startPosition))s gen=\(generation)")
 
+        if let localFile {
+            // Downloaded: no redirect chain to walk, and no network needed.
+            DromeDiagnostics.logPodcast("local file \(localFile.lastPathComponent)")
+            startItem(url: localFile, episode: episode, generation: generation, startPosition: startPosition)
+            Task { await self.resolveChapters(for: episode, generation: generation) }
+            return
+        }
+
         // Resolve tracking redirects first so AVPlayer gets a stable media URL.
         // Podtrac / Spotify prefix / Art19 chains often 404 when AVPlayer follows
         // them with private header overrides.
@@ -145,6 +158,7 @@ final class PodcastPlayer: ObservableObject {
         startPosition: TimeInterval
     ) {
         let item = makePlayerItem(url: url)
+        playingLocalFile = url.isFileURL
         player.replaceCurrentItem(with: item)
 
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -172,6 +186,19 @@ final class PodcastPlayer: ObservableObject {
     ) async {
         let message = error?.localizedDescription ?? "Couldn't play this episode"
         DromeDiagnostics.logPodcast("item failed: \(message)")
+
+        // A damaged download: stream the episode instead.
+        if playingLocalFile,
+           episode.audioURL.scheme == "http" || episode.audioURL.scheme == "https" {
+            playingLocalFile = false
+            DromeDiagnostics.logPodcast("local file failed → streaming")
+            let resolved = await Self.resolvePlayableURL(episode.audioURL) ?? episode.audioURL
+            guard generation == playGeneration else { return }
+            wantsToPlay = true
+            pendingSeek = startPosition > 1 ? startPosition : pendingSeek
+            startItem(url: resolved, episode: episode, generation: generation, startPosition: startPosition)
+            return
+        }
 
         // One automatic recovery: refresh the feed for a fresh enclosure URL.
         if !didAttemptFreshURL, let onRefreshEpisode {
@@ -430,8 +457,8 @@ final class PodcastPlayer: ObservableObject {
         }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 25
-        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        item.preferredForwardBufferDuration = url.isFileURL ? 0 : 25
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = !url.isFileURL
         return item
     }
 

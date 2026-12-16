@@ -206,9 +206,14 @@ enum MadeForYouStore {
             }
         }
 
+        // A shelf saved in an older order is put in today's order too.
+        let ordered = shelfOrder(mixes)
+        if ordered.map(\.id) != mixes.map(\.id) {
+            mixes = ordered
+            changed = true
+        }
         if changed {
             // Don't reset the 8h pack clock — only a card patch changed.
-            mixes = shelfOrder(mixes)
             save(mixes, userKey: userKey, bucket: Daypart.current.rawValue, touchGeneratedAt: false)
             HomeRailCache.storeMixes(mixes, date: Daypart.current.rawValue, userKey: userKey)
         }
@@ -406,6 +411,7 @@ enum MadeForYouStore {
             return []
         }
 
+        built = shelfOrder(built)
         save(built, userKey: userKey, bucket: daypart.rawValue)
         recordServed(built.flatMap { $0.songs.map(\.id) }, userKey: userKey)
         HomeRailCache.storeMixes(built, date: daypart.rawValue, userKey: userKey)
@@ -424,16 +430,19 @@ enum MadeForYouStore {
             || MixMoment.shelf(of: id) != nil
     }
 
-    /// Time of day, season, weather, then the Daily Mixes, then New Picks.
+    /// Time of day, weather, the first two Daily Mixes, the season (or
+    /// holiday) card, the other Daily Mixes, then New Picks: the listener's
+    /// own mixes come before the calendar's.
     static func shelfOrder(_ mixes: [DailyMix]) -> [DailyMix] {
+        func daily(_ index: Int) -> Int { 10 + 2 * index }
         func rank(_ mix: DailyMix) -> Int {
             if mix.id.hasPrefix("mfy.daypart.") { return 0 }
             switch MixMoment.shelf(of: mix.id) {
-            case .season: return 1
-            case .weather: return 2
+            case .weather: return 1
+            case .season: return daily(2) + 1
             case nil: break
             }
-            if mix.id.hasPrefix("daily-") { return 10 + mix.index }
+            if mix.id.hasPrefix("daily-") { return daily(mix.index) }
             if mix.id == "mfy.newpicks" { return 10_000 }
             return 5_000
         }

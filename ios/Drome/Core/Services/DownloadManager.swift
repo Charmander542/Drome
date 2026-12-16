@@ -281,6 +281,20 @@ final class DownloadManager: ObservableObject {
         doneSongsById[songId]
     }
 
+    /// Finished downloads saved from one album (a book's parts), unordered.
+    /// Reads the records, so it works before the async decode has landed.
+    func downloadedSongs(albumId: String) -> [Song] {
+        guard !albumId.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        return records.compactMap { record -> Song? in
+            guard record.state == "done" else { return nil }
+            let song = doneSongsById[record.songId]
+                ?? (try? decoder.decode(Song.self, from: Data(record.songJSON.utf8)))
+            guard let song, record.albumId == albumId || song.albumId == albumId else { return nil }
+            return song
+        }
+    }
+
     // MARK: - Enqueue / cancel / remove
 
     func download(_ songs: [Song], albumId: String? = nil, albumName: String? = nil,

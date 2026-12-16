@@ -111,8 +111,9 @@ final class LaunchSplashView: UIView {
         buildBlobs()
         grain.backgroundColor = Self.grainTile().map { UIColor(patternImage: $0).cgColor }
         // Overlay like Aura's: specks show on the glows, black stays black.
+        // Kept faint: at 0.10 it read as too grainy on a phone.
         grain.compositingFilter = "overlayBlendMode"
-        grain.opacity = 0.10
+        grain.opacity = 0.05
         atmosphere.layer.addSublayer(grain)
 
         still.contentMode = .scaleAspectFit

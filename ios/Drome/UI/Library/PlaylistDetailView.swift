@@ -37,6 +37,10 @@ struct PlaylistDetailView: View {
     /// Download tapped in the "…" sheet; spins the header badge until files start.
     @State private var downloadRequested = false
     @State private var showBulkOORConfirm = false
+    @State private var showUnmarkOORConfirm = false
+    /// "Mark All Out of Rotation" was run here (kept even when shared songs
+    /// stayed in rotation), so More can offer to undo it.
+    @State private var isBulkOOR = false
     @State private var showDuplicatesConfirm = false
     @State private var statusMessage: String?
     @State private var coverPickerItem: PhotosPickerItem?
@@ -118,6 +122,8 @@ struct PlaylistDetailView: View {
                 flash("Download removed")
             },
             onBulkOutOfRotation: { showBulkOORConfirm = true },
+            isMarkedOutOfRotation: isBulkOOR,
+            onUnmarkOutOfRotation: { showUnmarkOORConfirm = true },
             onRemoveDuplicates: { showDuplicatesConfirm = true },
             duplicateCount: duplicateIndexes.count,
             onHide: {
@@ -160,6 +166,7 @@ struct PlaylistDetailView: View {
         .dromeDetailNavigationBackdrop()
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
+            isBulkOOR = PlaylistOrderStore.isBulkOOR(playlistID, userKey: session.account.userKey)
             // Kick the hero cover before the playlist body returns — list thumbs
             // are usually warm; start the large fetch in parallel with `load()`.
             warmHeroArtwork()
@@ -207,6 +214,18 @@ struct PlaylistDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Tracks stay playable on demand but leave shuffle and autoplay. Songs that also live in other playlists are skipped until every playlist they belong to is marked too.")
+        }
+        .confirmationDialog(
+            "Remove from Out of Rotation?",
+            isPresented: $showUnmarkOORConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Remove from Out of Rotation") {
+                Task { await unmarkOutOfRotation() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Songs this playlist put out of rotation go back into shuffle and autoplay. Songs out of rotation for a low rating stay out.")
         }
         .confirmationDialog(
             "Remove Duplicates?",
@@ -574,6 +593,16 @@ struct PlaylistDetailView: View {
                         downloadBadge(playlist)
                     }
                 }
+
+                if isBulkOOR, !isSystem {
+                    Label("Out of Rotation", systemImage: "lock.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .accessibilityIdentifier("drome.playlist.oor.badge")
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -604,7 +633,8 @@ struct PlaylistDetailView: View {
     private func load() async {
         if let cached = LibraryDetailCache.playlist(playlistID) {
             playlist = cached
-            visibleSongCount = ProgressiveSongReveal.clampInitial(total: cached.songs.count)
+            visibleSongCount = ProgressiveSongReveal.keepRevealed(
+                visibleCount: visibleSongCount, total: cached.songs.count)
             isLoading = false
         } else {
             isLoading = true
@@ -613,7 +643,8 @@ struct PlaylistDetailView: View {
         defer { isLoading = false }
         do {
             let loaded = try await session.client.playlist(id: playlistID)
-            visibleSongCount = ProgressiveSongReveal.clampInitial(total: loaded.songs.count)
+            visibleSongCount = ProgressiveSongReveal.keepRevealed(
+                visibleCount: visibleSongCount, total: loaded.songs.count)
             playlist = loaded
             LibraryDetailCache.store(playlist: loaded)
             let songs = loaded.songs
@@ -883,6 +914,7 @@ struct PlaylistDetailView: View {
         // Remember this playlist was bulk-marked so shared tracks can graduate
         // into OOR only once every playlist they belong to is marked.
         PlaylistOrderStore.markBulkOOR(playlistID, userKey: userKey)
+        isBulkOOR = true
         let marked = PlaylistOrderStore.bulkOORMarkedIDs(userKey: userKey)
 
         let toMark = await songsEligibleForBulkOOR(
@@ -891,12 +923,43 @@ struct PlaylistDetailView: View {
             markedPlaylistIDs: marked,
             userKey: userKey)
 
+        // Record what this mark moves (not songs already out) so un-marking
+        // puts back exactly these.
+        let moved = Set(toMark.map(\.id)).filter { !rotation.contains($0) }
+        PlaylistOrderStore.addBulkOORSongIDs(moved, playlistID: playlistID, userKey: userKey)
         await rotation.addAll(toMark, manual: true)
         let skipped = songs.count - toMark.count
         if skipped > 0 {
             flash("Marked \(toMark.count) out of rotation · \(skipped) still in other playlists")
         } else {
             flash("Marked \(toMark.count) out of rotation")
+        }
+    }
+
+    /// Undo "Mark All Out of Rotation": the flag goes, and songs a bulk mark
+    /// moved out come back (a song shared with this playlist no longer has
+    /// every playlist marked, so it returns too). Low-rated songs stay out.
+    private func unmarkOutOfRotation() async {
+        guard !isSystem else { return }
+        let userKey = session.account.userKey
+        let playlistSongIDs = Set((playlist?.songs ?? []).map(\.id))
+        var putBack = playlistSongIDs.filter { rotation.contains($0) }
+        if PlaylistOrderStore.bulkOORSongIDs(playlistID, userKey: userKey) != nil {
+            let moved = PlaylistOrderStore.allBulkOORSongIDs(userKey: userKey)
+            putBack = putBack.filter { moved.contains($0) }
+        } else {
+            // Marked before moves were recorded: everything of this playlist
+            // that's out by hand rather than for a rating.
+            putBack = putBack.filter { !rotation.isAutomatic($0) }
+        }
+        PlaylistOrderStore.clearBulkOOR(playlistID, userKey: userKey)
+        PlaylistOrderStore.forgetBulkOORSongIDs(putBack, userKey: userKey)
+        isBulkOOR = false
+        await rotation.removeAll(ids: putBack)
+        switch putBack.count {
+        case 0: flash("Playlist back in rotation")
+        case 1: flash("1 song back in rotation")
+        default: flash("\(putBack.count) songs back in rotation")
         }
     }
 
@@ -1323,6 +1386,9 @@ struct PlaylistMoreSheet: View {
     var onCancelDownload: () -> Void = {}
     var onRemoveDownload: () -> Void = {}
     var onBulkOutOfRotation: () -> Void
+    /// Marked with "Mark All Out of Rotation" — offer to undo it instead.
+    var isMarkedOutOfRotation: Bool = false
+    var onUnmarkOutOfRotation: () -> Void = {}
     var onRemoveDuplicates: () -> Void = {}
     var duplicateCount: Int = 0
     var onHide: () -> Void
@@ -1390,15 +1456,27 @@ struct PlaylistMoreSheet: View {
                     }
 
                     Section {
-                        Button {
-                            dismissThen(onBulkOutOfRotation)
-                        } label: {
-                            Label("Mark All Out of Rotation", systemImage: "lock")
+                        if isMarkedOutOfRotation {
+                            Button {
+                                dismissThen(onUnmarkOutOfRotation)
+                            } label: {
+                                Label("Remove from Out of Rotation", systemImage: "lock.open")
+                            }
+                            .listRowBackground(DromeTheme.elevated)
+                            .accessibilityIdentifier("drome.playlist.more.unmarkOOR")
+                        } else {
+                            Button {
+                                dismissThen(onBulkOutOfRotation)
+                            } label: {
+                                Label("Mark All Out of Rotation", systemImage: "lock")
+                            }
+                            .disabled(songCount == 0)
+                            .listRowBackground(DromeTheme.elevated)
                         }
-                        .disabled(songCount == 0)
-                        .listRowBackground(DromeTheme.elevated)
                     } footer: {
-                        Text("Keeps tracks in this playlist out of shuffle and autoplay. Songs shared with other playlists wait until those playlists are marked too. They’re still playable anytime.")
+                        Text(isMarkedOutOfRotation
+                             ? "This playlist is out of rotation. Its songs stay out of shuffle and autoplay; songs shared with other playlists wait until those are marked too. Remove it to put them back."
+                             : "Keeps tracks in this playlist out of shuffle and autoplay. Songs shared with other playlists wait until those playlists are marked too. They’re still playable anytime.")
                     }
                 }
 

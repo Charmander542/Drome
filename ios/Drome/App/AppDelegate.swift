@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     /// Stored so the background download session can tell the system when all
     /// events for a background launch have been handled.
     static var backgroundSessionCompletionHandler: (() -> Void)?
+    /// Same, for the podcast-episode download session.
+    static var podcastSessionCompletionHandler: (() -> Void)?
 
     func application(
         _ application: UIApplication,
@@ -34,7 +36,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        Self.backgroundSessionCompletionHandler = completionHandler
+        if identifier == PodcastDownloadManager.sessionIdentifier {
+            Self.podcastSessionCompletionHandler = completionHandler
+        } else {
+            Self.backgroundSessionCompletionHandler = completionHandler
+        }
     }
 
     func application(_ application: UIApplication,

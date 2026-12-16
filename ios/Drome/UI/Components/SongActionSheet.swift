@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Spotify-style bottom sheet for a song row (long-press or "…").
-/// Anything that presents or navigates is handed back to the row and runs
-/// after the sheet has finished dismissing.
+/// Spotify-style bottom sheet for a song row (long-press or "…"), shown by
+/// `SongActionsPresenter`. Anything that presents or navigates runs after the
+/// sheet has finished dismissing.
 struct SongActionSheet: View {
     enum Deferred {
         case addToPlaylist
@@ -87,7 +87,9 @@ struct SongActionSheet: View {
                     }
                 }
                 if canRemoveFromPlaylist {
-                    row(removeFromPlaylistTitle, "trash", role: .destructive) {
+                    // An x, not a trash can: "Remove Download" already uses
+                    // trash in this sheet, and nothing is deleted here.
+                    row(removeFromPlaylistTitle, "xmark.circle", role: .destructive) {
                         close(.removeFromPlaylist)
                     }
                 }
@@ -166,7 +168,7 @@ struct SongActionSheet: View {
                 close(nil)
             }
         } else if downloads.isBusy(song.id) {
-            row("Cancel Download", "xmark.circle", role: .destructive) {
+            row("Cancel Download", "stop.circle", role: .destructive) {
                 downloads.cancel(songId: song.id)
                 close(nil)
             }
@@ -188,5 +190,120 @@ struct SongActionSheet: View {
             Label(title, systemImage: systemImage)
         }
         .listRowBackground(DromeTheme.elevated)
+    }
+}
+
+/// Shows `SongActionSheet` from the top view controller instead of a `.sheet`
+/// on the song row. Rows live inside Lists that reload (playlist and album
+/// pages refresh from the network, and the Library list that pushed them
+/// refreshes too); a sheet owned by a row closes as soon as that row is
+/// rebuilt, which looked like the sheet opening and then going away. This
+/// presentation stays up until the listener closes it.
+@MainActor
+enum SongActionsPresenter {
+    struct Context {
+        var canRemoveFromPlaylist: Bool
+        var removeFromPlaylistTitle: String
+        var omitRotationToggle: Bool
+        var accent: Color
+        /// Accessibility text sizes get a full-height sheet that scrolls.
+        var usesLargeDetent: Bool
+        var navigator: SongNavigator?
+        var onRemoveFromPlaylist: (() -> Void)?
+        var onAddToPlaylist: () -> Void
+    }
+
+    private static weak var current: UIViewController?
+
+    static func present(song: Song, session: AppSession, context: Context) {
+        // A second tap while the sheet is opening shouldn't stack another.
+        if let current, current.presentingViewController != nil, !current.isBeingDismissed {
+            return
+        }
+        guard let presenter = presentingController() else { return }
+
+        let coordinator = Coordinator(song: song, context: context)
+        let root = SongActionSheet(
+            song: song,
+            canRemoveFromPlaylist: context.canRemoveFromPlaylist,
+            removeFromPlaylistTitle: context.removeFromPlaylistTitle,
+            omitRotationToggle: context.omitRotationToggle
+        ) { then in
+            coordinator.close(then: then)
+        }
+        .dromeSession(session)
+        .environment(\.dromeAccent, context.accent)
+        .tint(context.accent)
+
+        let host = UIHostingController(rootView: root)
+        host.modalPresentationStyle = .pageSheet
+        host.overrideUserInterfaceStyle = .dark
+        host.view.backgroundColor = UIColor(DromeTheme.background)
+        if let sheet = host.sheetPresentationController {
+            if context.usesLargeDetent {
+                sheet.detents = [.large()]
+            } else {
+                let height = SongActionSheet.idealHeight(
+                    for: song, session: session,
+                    canRemove: context.canRemoveFromPlaylist,
+                    omitRotationToggle: context.omitRotationToggle)
+                // One fixed height that fits every row; it can't be dragged
+                // up to full screen (swipe down still closes it).
+                sheet.detents = [.custom(identifier: .init("drome.songActions")) { resolution in
+                    min(height, resolution.maximumDetentValue)
+                }]
+            }
+            sheet.prefersGrabberVisible = false
+        }
+        coordinator.host = host
+        current = host
+        presenter.present(host, animated: true)
+    }
+
+    private static func presentingController() -> UIViewController? {
+        var top = SongShare.topViewController()
+        while let candidate = top, candidate.isBeingDismissed,
+              let below = candidate.presentingViewController {
+            top = below
+        }
+        return top
+    }
+
+    /// Owned by the sheet's close callback, so it lives exactly as long as
+    /// the sheet does.
+    @MainActor
+    private final class Coordinator {
+        let song: Song
+        let context: Context
+        weak var host: UIViewController?
+        private var closing = false
+
+        init(song: Song, context: Context) {
+            self.song = song
+            self.context = context
+        }
+
+        func close(then action: SongActionSheet.Deferred?) {
+            guard !closing, let host else { return }
+            closing = true
+            host.dismiss(animated: true) { [self] in
+                if let action { run(action) }
+            }
+        }
+
+        private func run(_ action: SongActionSheet.Deferred) {
+            switch action {
+            case .addToPlaylist:
+                context.onAddToPlaylist()
+            case .share:
+                SongShare.present(song: song)
+            case .album:
+                context.navigator?.viewAlbum(for: song)
+            case .artist(let route):
+                context.navigator?.viewArtist(id: route.artistId, name: route.name)
+            case .removeFromPlaylist:
+                context.onRemoveFromPlaylist?()
+            }
+        }
     }
 }

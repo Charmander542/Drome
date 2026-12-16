@@ -55,13 +55,13 @@ enum MeditationPairing {
     /// Album tracks → sessions in album order. `pack` names sessions whose
     /// title is only an export stamp ("untitled-15min-…").
     static func group(_ tracks: [Track], pack: String = "") -> [Grouped] {
-        let ordered = tidyExportTitles(tracks.sorted { a, b in
+        let ordered = unnumberLoneLayers(tidyExportTitles(tracks.sorted { a, b in
             if a.disc != b.disc { return a.disc < b.disc }
             if a.number != b.number { return a.number < b.number }
             // Untagged exports: the trailing id is the recording order.
             if let x = exportID(a.title), let y = exportID(b.title), x != y { return x < y }
             return a.title.localizedStandardCompare(b.title) == .orderedAscending
-        }, pack: pack)
+        }, pack: pack))
 
         // Bucket marked tracks by their stripped title.
         struct Bucket {
@@ -191,19 +191,30 @@ enum MeditationPairing {
     /// (or just "Pack" for a lone file). Order is kept.
     static func tidyExportTitles(_ tracks: [Track], pack: String) -> [Track] {
         var out = tracks
-        var plainByBase: [String: [Int]] = [:]
-        var baseOrder: [String] = []
-        var roleTotals: [String: Int] = [:]
         var stamps: [Int: (base: String, role: Role?)] = [:]
+        var rolesByBase: [String: Set<Role>] = [:]
         for (i, track) in tracks.enumerated() {
             guard let stamp = exportStamp(track.title) else { continue }
             let base = stamp.base.isEmpty ? pack.trimmingCharacters(in: .whitespaces) : stamp.base
             guard !base.isEmpty else { continue }
             stamps[i] = (base, stamp.role)
+            if let role = stamp.role { rolesByBase[normalized(base), default: []].insert(role) }
+        }
+        // A marker only makes a layer when the name has a voice and a
+        // background. "…-AMBIENCE-…" files with no voice are plain sounds,
+        // usually one sound in several lengths.
+        for (i, stamp) in stamps where stamp.role != nil && rolesByBase[normalized(stamp.base)]?.count != 2 {
+            stamps[i] = (stamp.base, nil)
+        }
+        var plainByBase: [String: [Int]] = [:]
+        var baseOrder: [String] = []
+        var roleTotals: [String: Int] = [:]
+        for i in stamps.keys.sorted() {
+            guard let stamp = stamps[i] else { continue }
             if let role = stamp.role {
-                roleTotals["\(normalized(base))|\(role)", default: 0] += 1
+                roleTotals["\(normalized(stamp.base))|\(role)", default: 0] += 1
             } else {
-                let key = normalized(base)
+                let key = normalized(stamp.base)
                 if plainByBase[key] == nil { baseOrder.append(key) }
                 plainByBase[key, default: []].append(i)
             }
@@ -252,6 +263,68 @@ enum MeditationPairing {
             }
         }
         return out
+    }
+
+    /// Titles the server's tagger numbered as layers ("Orange Noise 1
+    /// (Ambience)", "Orange Noise 2 (Ambience)") in a pack that has only one
+    /// kind of marker, so nothing to layer them with. They're one sound in
+    /// several lengths: "Orange Noise · 1 hr" / "· 8 hr", which fold into one
+    /// row with a length pill. Left alone unless numbered 1…N with a
+    /// different length each.
+    static func unnumberLoneLayers(_ tracks: [Track]) -> [Track] {
+        var kinds = Set<String>()
+        var numbered: [String: [(index: Int, name: String, number: Int)]] = [:]
+        var order: [String] = []
+        for (i, track) in tracks.enumerated() {
+            let base: String
+            if let (role, stripped) = classify(track) {
+                kinds.insert(role == .voice ? "voice" : "background")
+                base = stripped
+            } else if let stripped = mixedBase(track.title) {
+                kinds.insert("mixed")
+                base = stripped
+            } else {
+                continue
+            }
+            guard let (name, number) = trailingNumber(base) else { continue }
+            let key = normalized(name)
+            if numbered[key] == nil { order.append(key) }
+            numbered[key, default: []].append((i, name, number))
+        }
+        guard kinds.count == 1 else { return tracks }
+        var out = tracks
+        for key in order {
+            guard let members = numbered[key], members.count >= 2,
+                  Set(members.map(\.number)) == Set(1...members.count) else { continue }
+            let labels = members.map { lengthLabel(tracks[$0.index].duration) }
+            guard Set(labels).count == members.count else { continue }
+            for (member, label) in zip(members, labels) {
+                out[member.index].title = "\(member.name) · \(label)"
+            }
+        }
+        return out
+    }
+
+    /// "Orange Noise 2" → ("Orange Noise", 2).
+    static func trailingNumber(_ title: String) -> (name: String, number: Int)? {
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        guard let space = trimmed.lastIndex(of: " ") else { return nil }
+        let digits = trimmed[trimmed.index(after: space)...]
+        guard (1...3).contains(digits.count), digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber),
+              let number = Int(digits) else { return nil }
+        let name = cleanTitle(String(trimmed[..<space]))
+        return name.isEmpty ? nil : (name, number)
+    }
+
+    /// "Pack 2 (Mixed)" → "Pack 2": the tagger's marker for a file that
+    /// already has the voice and the music in it.
+    static func mixedBase(_ title: String) -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        for marker in ["(mixed)", "(mix)"] where trimmed.lowercased().hasSuffix(marker) {
+            let base = cleanTitle(String(trimmed.dropLast(marker.count)))
+            return base.isEmpty ? nil : base
+        }
+        return nil
     }
 
     /// "10 min" (5-minute steps from 10), "1.5 hr" past 55 minutes.

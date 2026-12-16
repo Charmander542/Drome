@@ -230,9 +230,10 @@ final class SubsonicClient {
         }
     }
 
-    func artist(id: String) async throws -> ArtistWithAlbums {
+    func artist(id: String, timeout: TimeInterval? = nil) async throws -> ArtistWithAlbums {
         var artist = try await request(ArtistPayload.self, endpoint: "getArtist",
-                                       parameters: [URLQueryItem(name: "id", value: id)]).artist
+                                       parameters: [URLQueryItem(name: "id", value: id)],
+                                       timeout: timeout).artist
         if artist.album != nil {
             artist.album = listen.music(artist.albums)
         }
@@ -240,17 +241,18 @@ final class SubsonicClient {
     }
 
     /// Biography + similar artists (Navidrome agents / Last.fm). Soft-fails to empty.
-    func artistInfo2(id: String, count: Int = 12) async throws -> ArtistInfo2 {
+    func artistInfo2(id: String, count: Int = 12, timeout: TimeInterval? = nil) async throws -> ArtistInfo2 {
         try await request(ArtistInfo2Payload.self, endpoint: "getArtistInfo2", parameters: [
             URLQueryItem(name: "id", value: id),
             URLQueryItem(name: "count", value: String(count)),
             URLQueryItem(name: "includeNotPresent", value: "false"),
-        ]).artistInfo2.asInfo
+        ], timeout: timeout).artistInfo2.asInfo
     }
 
-    func album(id: String) async throws -> AlbumWithSongs {
+    func album(id: String, timeout: TimeInterval? = nil) async throws -> AlbumWithSongs {
         try await request(AlbumPayload.self, endpoint: "getAlbum",
-                          parameters: [URLQueryItem(name: "id", value: id)]).album
+                          parameters: [URLQueryItem(name: "id", value: id)],
+                          timeout: timeout).album
     }
 
     func song(id: String) async throws -> Song {
@@ -311,18 +313,18 @@ final class SubsonicClient {
     }
 
     /// Songs similar to the given artist (id3), used for autoplay.
-    func similarSongs(artistId: String, count: Int = 30) async throws -> [Song] {
+    func similarSongs(artistId: String, count: Int = 30, timeout: TimeInterval? = nil) async throws -> [Song] {
         listen.music(try await request(SimilarSongs2Payload.self, endpoint: "getSimilarSongs2", parameters: [
             URLQueryItem(name: "id", value: artistId),
             URLQueryItem(name: "count", value: String(count)),
-        ] + musicScopeItems()).similarSongs2.songs)
+        ] + musicScopeItems(), timeout: timeout).similarSongs2.songs)
     }
 
-    func topSongs(artistName: String, count: Int = 20) async throws -> [Song] {
+    func topSongs(artistName: String, count: Int = 20, timeout: TimeInterval? = nil) async throws -> [Song] {
         listen.music(try await request(TopSongsPayload.self, endpoint: "getTopSongs", parameters: [
             URLQueryItem(name: "artist", value: artistName),
             URLQueryItem(name: "count", value: String(count)),
-        ] + musicScopeItems()).topSongs.songs)
+        ] + musicScopeItems(), timeout: timeout).topSongs.songs)
     }
 
     // MARK: - Search
@@ -330,7 +332,8 @@ final class SubsonicClient {
     /// `unfilteredPage`: see `albumList` (offset paging counts raw results).
     func search(_ query: String, artistCount: Int = 8, albumCount: Int = 12,
                 songCount: Int = 30, songOffset: Int = 0,
-                unfilteredPage: Bool = false) async throws -> SearchResult3 {
+                unfilteredPage: Bool = false,
+                timeout: TimeInterval? = nil) async throws -> SearchResult3 {
         var params = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "artistCount", value: String(artistCount)),
@@ -342,7 +345,7 @@ final class SubsonicClient {
         }
         params += musicScopeItems()
         var result = try await request(Search3Payload.self, endpoint: "search3",
-                                       parameters: params).searchResult3
+                                       parameters: params, timeout: timeout).searchResult3
         if unfilteredPage { return result }
         if result.song != nil { result.song = listen.music(result.songs) }
         if result.album != nil { result.album = listen.music(result.albums) }

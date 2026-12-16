@@ -31,6 +31,7 @@ struct SettingsView: View {
         case connect
         case equalizer
         case housemates
+        case concerts
     }
 
     private var appVersionLabel: String {
@@ -193,6 +194,12 @@ struct SettingsView: View {
                 subtitle: session.wishlist != nil ? "Your taste, Daily Mixes, New Picks" : "Your taste, time of day, Daily Mixes",
                 accessibilityId: "drome.settings.made-for-you")
             settingsLink(
+                title: "Concerts",
+                systemImage: "ticket",
+                route: .concerts,
+                subtitle: "Ticketmaster key for shows near you",
+                accessibilityId: "drome.settings.concerts")
+            settingsLink(
                 title: "Appearance",
                 systemImage: "paintbrush",
                 route: .appearance)
@@ -288,6 +295,9 @@ struct SettingsView: View {
             .settingsNavChrome()
         case .madeForYou:
             SettingsMadeForYouView()
+                .settingsNavChrome()
+        case .concerts:
+            SettingsConcertsView()
                 .settingsNavChrome()
         case .appearance:
             SettingsAppearanceView()

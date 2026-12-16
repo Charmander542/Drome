@@ -232,7 +232,7 @@ struct ArtistIndex: Decodable, Identifiable {
     var artists: [Artist] { artist ?? [] }
 }
 
-struct ArtistWithAlbums: Decodable {
+struct ArtistWithAlbums: Codable {
     let id: String
     var name: String
     var coverArt: String?

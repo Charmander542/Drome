@@ -30,7 +30,9 @@ struct PodcastShowView: View {
                     Section {
                         ForEach(episodes) { episode in
                             episodeRow(episode)
-                                .listRowBackground(DromeTheme.background)
+                                // Clear so the cover's colour fades out behind
+                                // the first rows instead of stopping at a hard edge.
+                                .listRowBackground(Color.clear)
                                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     starSwipeButton(for: episode)
@@ -48,6 +50,16 @@ struct PodcastShowView: View {
                                     } label: {
                                         Label("Play", systemImage: "play.fill")
                                     }
+                                    PodcastDownloadMenuButtons(episode: episode, show: show)
+                                    #if os(iOS)
+                                    Button {
+                                        if let target = BoopShareTarget.episode(episode, show: show) {
+                                            BoopShare.present(target)
+                                        }
+                                    } label: {
+                                        Label("Share Episode", systemImage: "square.and.arrow.up")
+                                    }
+                                    #endif
                                 }
                         }
                     } header: {
@@ -58,11 +70,24 @@ struct PodcastShowView: View {
                 .scrollContentBackground(.hidden)
             }
         }
+        // Same key as the Podcasts page cards, so a show opened from one is
+        // already in colour.
+        .background(ArtworkCanvas(coverURL: show.imageURL, cacheKey: show.imageURL?.absoluteString))
         .navigationTitle(show.title)
         #if !os(tvOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    if let target = BoopShareTarget.podcast(show) { BoopShare.present(target) }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Share show")
+            }
+            #endif
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     Task { await refresh() }
@@ -99,21 +124,24 @@ struct PodcastShowView: View {
                 url: show.imageURL,
                 placeholderSymbol: "headphones",
                 holdImageWhileLoading: true)
-                .frame(width: 120, height: 120)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(width: 140, height: 140)
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
                 .padding(.top, 16)
 
             if let author = show.author {
                 Text(author)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.78))
             }
 
-            if let description = show.description {
+            // Channel descriptions arrive as raw feed HTML (episodes are cleaned when parsed).
+            if let description = ListenText.cardText(show.description, memoKey: "show:\(show.feedURL)") {
                 Text(description)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(3)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
             }
 
@@ -180,6 +208,15 @@ struct PodcastShowView: View {
     // MARK: - Episode Row
 
     private func episodeRow(_ episode: PodcastEpisode) -> some View {
+        // Two sibling buttons (not one nested in the other) so the download
+        // control takes its own taps inside the List row.
+        HStack(spacing: 4) {
+            episodePlayButton(episode)
+            PodcastEpisodeDownloadButton(episode: episode, show: show)
+        }
+    }
+
+    private func episodePlayButton(_ episode: PodcastEpisode) -> some View {
         Button {
             podcastPlayer.play(episode, resumeFromSaved: true)
         } label: {

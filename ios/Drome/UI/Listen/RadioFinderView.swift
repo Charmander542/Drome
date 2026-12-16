@@ -1,227 +1,199 @@
 import SwiftUI
 
-/// Find internet radio in the Radio Browser directory. Tap a row to listen
-/// right away; tap + to save it to Navidrome's station list. Pushed from
-/// Listen → Radio, like Find Books and Find Podcasts.
+/// Search the Radio Browser directory, or add a station by its stream
+/// address. The Radio page's one way into search (toolbar magnifying glass);
+/// adding by URL lives here too, so there's one form for it.
 struct RadioFinderView: View {
+    @ObservedObject var library: RadioLibrary
+
     @EnvironmentObject private var radio: RadioPlayer
     @Environment(\.dromeAccent) private var accent
 
     @State private var query = ""
-    @State private var results: [DirectoryStation] = []
-    @State private var popular: [DirectoryStation] = []
-    @State private var loadingPopular = true
-    @State private var popularError: String?
+    @State private var results: [RadioStationInfo] = []
     @State private var searching = false
-    @State private var searchError: String?
+    @State private var failed = false
     @State private var lastQuery = ""
-    @State private var saving: Set<String> = []
-    @State private var justSaved: Set<String> = []
-    @State private var saveError: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var adding: AddRequest?
+    @State private var message: RadioMessage?
+
+    private struct AddRequest: Identifiable {
+        let id = UUID()
+        let stream: String
+    }
+
+    private static let suggestions = ["KEXP", "BBC", "Jazz", "Lo-fi", "Paris", "Public radio"]
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var body: some View {
-        List {
-            if let saveError {
-                Section {
-                    Label(saveError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
-            }
+    /// A pasted stream address: offer to add it instead of searching names.
+    private var pastedStream: String? {
+        RadioCatalog.webAddress(trimmedQuery)
+    }
 
-            if trimmedQuery.isEmpty {
-                browseSections
-            } else if searching && results.isEmpty {
-                Section {
-                    HStack {
-                        Spacer()
-                        ProgressView("Searching…")
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
+    var body: some View {
+        let index = RadioCatalog.Index(library.yours(server: radio.stations))
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if let message {
+                    RadioNotice(text: message.text, tone: message.tone)
+                        .padding(.horizontal, DromeTheme.Space.screen)
+                        .padding(.top, DromeTheme.Space.md)
                 }
-            } else if let searchError, results.isEmpty {
-                Section {
-                    Text(searchError).font(.footnote).foregroundStyle(.red)
-                }
-            } else if !results.isEmpty {
-                Section("Results") {
-                    ForEach(results) { row($0) }
-                }
-            } else if !lastQuery.isEmpty {
-                Section {
-                    Text("No stations found for “\(lastQuery)”.")
-                        .foregroundStyle(.secondary)
+                if trimmedQuery.isEmpty {
+                    emptyState
+                } else if let pastedStream {
+                    addRow(title: "Add this stream", detail: pastedStream, stream: pastedStream)
+                        .padding(.horizontal, DromeTheme.Space.screen)
+                        .padding(.top, DromeTheme.Space.md)
+                } else {
+                    resultList(index)
                 }
             }
+            .padding(.bottom, DromeTheme.Space.xl)
         }
-        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.immediately)
         .background(DromeTheme.background)
-        .navigationTitle("Find Stations")
+        .navigationTitle("Search Stations")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Station, genre or city")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Station, genre or city")
         .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
         .onSubmit(of: .search) { scheduleSearch(immediate: true) }
         .onChange(of: query) { _, _ in scheduleSearch(immediate: false) }
-        .task { await loadPopular() }
         .onDisappear { searchTask?.cancel() }
-    }
-
-    // MARK: Browse (no query)
-
-    @ViewBuilder
-    private var browseSections: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Search by station name or genre.")
-                    .font(.subheadline.weight(.semibold))
-                Text("Tap a station to listen now, or tap + to save it to your Navidrome stations. Saved stations are shared with everyone on your server, and only admins can add them.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
-        }
-
-        if loadingPopular && popular.isEmpty {
-            Section {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
-                }
-                .listRowBackground(Color.clear)
-            }
-        } else if !popular.isEmpty {
-            Section {
-                ForEach(popular) { row($0) }
-            } header: {
-                Text("Popular")
-            } footer: {
-                Text("Stations from radio-browser.info.")
-                    .font(.caption2)
-            }
-        } else if let popularError {
-            Section {
-                Text(popularError).font(.footnote).foregroundStyle(.red)
-            }
+        .sheet(item: $adding) { request in
+            AddRadioStationSheet(library: library, initialStream: request.stream) { show($0) }
+                .presentationDetents([.medium, .large])
         }
     }
 
-    // MARK: Rows
+    // MARK: Empty
 
-    private func row(_ station: DirectoryStation) -> some View {
-        let playing = radio.current?.id == station.previewStation.id
-            || (radio.current?.streamUrl == station.streamURLString && radio.current != nil)
-        return HStack(spacing: 0) {
-            Button {
-                if playing {
-                    radio.playPause()
-                } else {
-                    radio.play(savedStation(for: station) ?? station.previewStation)
-                    RadioDirectory.notePlayed(station)
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    StationTile(station: station.previewStation, cornerRadius: 8, directoryFavicon: station.favicon)
-                        .frame(width: 56, height: 56)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(station.displayName)
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.lg) {
+            Text("Find a station by name, genre or city.")
+                .font(.subheadline)
+                .foregroundStyle(DromeTheme.muted)
+            ChipFlowLayout(spacing: DromeTheme.Space.sm) {
+                ForEach(Self.suggestions, id: \.self) { suggestion in
+                    Button {
+                        query = suggestion
+                        scheduleSearch(immediate: true)
+                    } label: {
+                        Text(suggestion)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(playing ? accent : .primary)
-                            .lineLimit(2)
-                        if let tags = station.tagLine {
-                            Text(tags)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        let detail = station.detailLine
-                        if !detail.isEmpty {
-                            Text(detail)
-                                .font(.caption2)
-                                .foregroundStyle(DromeTheme.muted)
-                                .lineLimit(1)
-                        }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white.opacity(0.1)))
+                            .contentShape(Capsule())
                     }
-                    Spacer(minLength: 0)
-                    if playing {
-                        if radio.isBuffering && !radio.isPlaying {
-                            ProgressView()
-                        } else if radio.isPlaying {
-                            Image(systemName: "waveform")
-                                .foregroundStyle(accent)
-                                .symbolEffect(.variableColor.iterative, isActive: true)
-                        }
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playing && radio.isPlaying ? "Pause \(station.displayName)" : "Listen to \(station.displayName)")
-
-            saveButton(station)
-                .padding(.leading, 4)
-        }
-        .contextMenu {
-            if let home = station.homePageString.flatMap(URL.init(string:)) {
-                Link(destination: home) {
-                    Label("Open Website", systemImage: "safari")
+                    .buttonStyle(.plain)
                 }
             }
+            Divider().overlay(DromeTheme.divider)
+            addRow(title: "Add a station by its stream URL",
+                   detail: "For streams the directory doesn't have", stream: "")
         }
+        .padding(.horizontal, DromeTheme.Space.screen)
+        .padding(.top, DromeTheme.Space.lg)
     }
+
+    private func addRow(title: String, detail: String, stream: String) -> some View {
+        Button {
+            adding = AddRequest(stream: stream)
+        } label: {
+            HStack(spacing: DromeTheme.Space.md) {
+                Image(systemName: "link.badge.plus")
+                    .font(.title3)
+                    .foregroundStyle(accent)
+                    .frame(width: 44, height: 44)
+                    .background(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous)
+                        .fill(DromeTheme.elevated))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text(detail)
+                        .font(DromeTheme.captionFont)
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DromeTheme.muted)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Results
 
     @ViewBuilder
-    private func saveButton(_ station: DirectoryStation) -> some View {
-        if savedStation(for: station) != nil || justSaved.contains(station.id) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.title2)
-                .foregroundStyle(accent)
-                .frame(width: 44, height: 44)
-                .accessibilityLabel("Saved")
-        } else {
-            Button {
-                Task { await save(station) }
-            } label: {
-                Group {
-                    if saving.contains(station.id) {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(accent)
-                    }
-                }
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+    private func resultList(_ index: RadioCatalog.Index) -> some View {
+        if failed && results.isEmpty {
+            RadioNotice(text: "Couldn't reach the station directory.", actionTitle: "Try again") {
+                scheduleSearch(immediate: true)
             }
-            .buttonStyle(.borderless)
-            .disabled(saving.contains(station.id))
-            .accessibilityLabel("Save \(station.displayName) to your stations")
+            .padding(.horizontal, DromeTheme.Space.screen)
+            .padding(.top, DromeTheme.Space.lg)
+        } else if results.isEmpty {
+            if searching || lastQuery != trimmedQuery {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 60)
+            } else {
+                Text("No stations found for “\(lastQuery)”.")
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+                    .padding(.horizontal, DromeTheme.Space.screen)
+                    .padding(.top, DromeTheme.Space.lg)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: DromeTheme.Space.sm) {
+                ForEach(results) { station in
+                    RadioStationRow(
+                        station: station,
+                        subtitle: RadioDiscovery.subtitle(for: station),
+                        isSaved: index.contains(station),
+                        onSave: { library.save(station) })
+                    .padding(.leading, DromeTheme.Space.screen)
+                    .padding(.trailing, DromeTheme.Space.sm)
+                }
+                RadioDirectoryCredit()
+            }
+            .padding(.top, DromeTheme.Space.md)
+            .opacity(searching ? 0.6 : 1)
         }
-    }
-
-    /// The Navidrome copy of a directory station, matched by stream address.
-    private func savedStation(for station: DirectoryStation) -> InternetRadioStation? {
-        let urls: Set<String> = [station.streamURLString, station.url.trimmingCharacters(in: .whitespacesAndNewlines)]
-        return radio.stations.first { urls.contains($0.streamUrl.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     // MARK: Actions
 
+    private func show(_ new: RadioMessage?) {
+        withAnimation { message = new }
+        guard let new else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if message == new { withAnimation { message = nil } }
+        }
+    }
+
     private func scheduleSearch(immediate: Bool) {
         searchTask?.cancel()
         let q = trimmedQuery
-        guard !q.isEmpty else {
+        guard !q.isEmpty, RadioCatalog.webAddress(q) == nil else {
             results = []
             searching = false
-            searchError = nil
-            lastQuery = ""
+            failed = false
+            lastQuery = q
             return
         }
         searchTask = Task {
@@ -235,44 +207,18 @@ struct RadioFinderView: View {
 
     private func search(_ q: String) async {
         searching = true
-        searchError = nil
+        failed = false
         defer { if trimmedQuery == q { searching = false } }
         do {
             let found = try await RadioDirectory.search(q)
             guard !Task.isCancelled, trimmedQuery == q else { return }
-            results = found
+            results = RadioCatalog.dedupe(found.map(\.info))
             lastQuery = q
         } catch {
             guard !Task.isCancelled, trimmedQuery == q else { return }
             results = []
-            searchError = "Couldn't reach the station directory: \(error.localizedDescription)"
-        }
-    }
-
-    private func loadPopular() async {
-        guard popular.isEmpty else { return }
-        loadingPopular = true
-        defer { loadingPopular = false }
-        do {
-            popular = try await RadioDirectory.popular()
-            popularError = nil
-        } catch {
-            popularError = "Couldn't reach the station directory: \(error.localizedDescription)"
-        }
-        if radio.stations.isEmpty { await radio.refreshStations() }
-    }
-
-    private func save(_ station: DirectoryStation) async {
-        saving.insert(station.id)
-        defer { saving.remove(station.id) }
-        saveError = nil
-        do {
-            try await radio.addStation(name: station.displayName,
-                                       streamURL: station.streamURLString,
-                                       homePage: station.homePageString)
-            justSaved.insert(station.id)
-        } catch {
-            saveError = "Couldn't save \(station.displayName): \(error.localizedDescription) (Navidrome only lets admins add stations.)"
+            failed = true
+            lastQuery = q
         }
     }
 }

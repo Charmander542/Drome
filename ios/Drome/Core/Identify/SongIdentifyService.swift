@@ -66,16 +66,31 @@ enum SongIdentifyService {
     }
 
     /// Adds the track to the wishlist. Returns a short result line.
-    static func wishlistTrack(_ hit: SpotifySearchHit, wishlist: DromeWishlistClient) async throws -> String {
+    /// What a wishlist add did. `isOnWishlist` turns the button into its
+    /// "Added" state; `detail` is shown under it when the button alone
+    /// doesn't say everything (song counts, or why nothing was added).
+    struct WishlistOutcome {
+        var isOnWishlist: Bool
+        var detail: String?
+    }
+
+    static func wishlistTrack(_ hit: SpotifySearchHit, wishlist: DromeWishlistClient) async throws -> WishlistOutcome {
         _ = try await wishlist.add(spotifyLink: link(for: hit, kind: "track"))
-        return "Added to your wishlist."
+        return WishlistOutcome(isOnWishlist: true, detail: nil)
     }
 
     /// Finds the track's album on Spotify and wishlists it; the companion
     /// skips songs already in the library.
-    static func wishlistAlbum(of hit: SpotifySearchHit, wishlist: DromeWishlistClient) async throws -> String {
+    static func wishlistAlbum(of hit: SpotifySearchHit, wishlist: DromeWishlistClient) async throws -> WishlistOutcome {
+        let message = try await wishlistAlbumMessage(of: hit, wishlist: wishlist)
+        return WishlistOutcome(isOnWishlist: message.added, detail: message.text)
+    }
+
+    private static func wishlistAlbumMessage(
+        of hit: SpotifySearchHit, wishlist: DromeWishlistClient
+    ) async throws -> (text: String, added: Bool) {
         let album = hit.album.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !album.isEmpty else { return "Spotify didn’t say which album this is on." }
+        guard !album.isEmpty else { return ("Spotify didn’t say which album this is on.", false) }
         let artist = SongIdentifyMatching.leadArtist(hit.artist)
         let albums = try await wishlist.search(
             query: "album:\"\(album)\" artist:\"\(artist)\"", types: "album", limit: 10)
@@ -90,16 +105,16 @@ enum SongIdentifyService {
         case .none: chosenID = nil
         }
         guard let chosenID, let chosen = albums.first(where: { $0.spotifyId == chosenID }) else {
-            return "Couldn’t find “\(album)” on Spotify."
+            return ("Couldn’t find “\(album)” on Spotify.", false)
         }
         switch try await wishlist.add(spotifyLink: link(for: chosen, kind: "album")) {
         case .entry:
-            return "Added “\(album)” to your wishlist."
+            return ("Added “\(album)” to your wishlist.", true)
         case .playlist(let result):
             if result.added == 0 {
-                return result.skippedOwned > 0 ? "You already have every song on “\(album)”." : "“\(album)” is already on your wishlist."
+                return (result.skippedOwned > 0 ? "You already have every song on “\(album)”." : "“\(album)” is already on your wishlist.", true)
             }
-            return "Added \(result.added == 1 ? "1 song" : "\(result.added) songs") from “\(album)” to your wishlist."
+            return ("Added \(result.added == 1 ? "1 song" : "\(result.added) songs") from “\(album)” to your wishlist.", true)
         }
     }
 

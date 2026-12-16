@@ -112,6 +112,35 @@ final class RotationManager: ObservableObject {
         } catch {}
     }
 
+    /// Put several tracks back in rotation at once (a playlist un-marked).
+    /// Clears their overrides so a low rating can still take them out later.
+    func removeAll(ids: Set<String>) async {
+        guard let playlist, !ids.isEmpty else { return }
+        do {
+            let full = try await client.playlist(id: playlist.id)
+            // Highest index first, so earlier chunks don't shift later ones.
+            let indices = full.songs.enumerated()
+                .filter { ids.contains($0.element.id) }
+                .map(\.offset)
+                .sorted(by: >)
+            var start = 0
+            while start < indices.count {
+                let end = min(start + 40, indices.count)
+                try await client.updatePlaylist(id: playlist.id, removeIndices: Array(indices[start..<end]))
+                start = end
+            }
+            for id in ids {
+                songIDs.remove(id)
+                try? database.clearRotationOverride(userKey: userKey, songId: id)
+            }
+        } catch {}
+    }
+
+    /// Out of rotation because of a low rating, not by hand.
+    func isAutomatic(_ songId: String) -> Bool {
+        ((try? database.rotationOverride(userKey: userKey, songId: songId)) ?? nil) == "auto"
+    }
+
     func ratingDidChange(song: Song, rating: Int) async {
         let override = (try? database.rotationOverride(userKey: userKey, songId: song.id)) ?? nil
         if (1...2).contains(rating) {

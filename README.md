@@ -124,6 +124,7 @@ docker compose exec drome-server drome-audio-tag --stop     # stop it; --all res
 | `DROME_LYRICS_BACKFILL` | One-shot walk of the existing library for missing/upgradable sidecars (default `true`; marks done in `lyrics-backfill-v1.done`) |
 | `DROME_AUDIO_TAG` | After each download, write BPM / ReplayGain / MOOD tags (default `true`). Existing songs: `drome-audio-tag --all` |
 | `DROME_AUDIO_MOODS` | Use Essentia's mood models for MOOD tags (default `true`; CC BY-NC-SA 4.0) |
+| `DROME_TICKETMASTER_API_KEY` | Optional. Ticketmaster Discovery API key (free Consumer Key from developer.ticketmaster.com) for Listen ▸ Concerts: one key gives everyone on the server shows near them. Without it the app uses the listener's own key, else MusicBrainz |
 
 Auth reuses Subsonic `u` / `t` / `s` query params — same credentials as Navidrome login.
 

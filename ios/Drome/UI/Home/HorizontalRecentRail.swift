@@ -321,6 +321,7 @@ struct HorizontalRecentRail: View {
                 .foregroundStyle(DromeTheme.muted)
                 .lineLimit(1)
         }
+        .contentShape(Rectangle())
     }
 
     /// Matches the Rated library folder tiles (icon plate, not a song cover + badge).
@@ -346,6 +347,7 @@ struct HorizontalRecentRail: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
+        .contentShape(Rectangle())
     }
 
     private func coverCard(coverID: String, title: String, subtitle: String, badge: Int?) -> some View {
@@ -369,5 +371,8 @@ struct HorizontalRecentRail: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
+        // Each card is a plain-style button label: only what's drawn takes a
+        // tap unless the whole card is its shape (the gap under the cover).
+        .contentShape(Rectangle())
     }
 }

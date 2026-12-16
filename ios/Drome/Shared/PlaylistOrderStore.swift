@@ -201,9 +201,49 @@ enum PlaylistOrderStore {
     }
 
     static func clearBulkOOR(_ playlistID: String, userKey: String) {
+        UserDefaults.standard.removeObject(forKey: bulkOORSongsKey(playlistID, userKey: userKey))
         var ids = bulkOORMarkedIDs(userKey: userKey)
         guard ids.remove(playlistID) != nil else { return }
         UserDefaults.standard.set(Array(ids).sorted(), forKey: bulkOORIDsKey(userKey: userKey))
+    }
+
+    /// The playlist was marked out of rotation as a whole, even when shared
+    /// songs kept some of its tracks in rotation.
+    static func isBulkOOR(_ playlistID: String, userKey: String) -> Bool {
+        bulkOORMarkedIDs(userKey: userKey).contains(playlistID)
+    }
+
+    private static func bulkOORSongsKey(_ playlistID: String, userKey: String) -> String {
+        "drome.playlistBulkOORSongs.\(userKey).\(playlistID)"
+    }
+
+    /// Songs this playlist's bulk mark actually moved out of rotation; nil
+    /// for marks made before these were recorded.
+    static func bulkOORSongIDs(_ playlistID: String, userKey: String) -> Set<String>? {
+        UserDefaults.standard.stringArray(forKey: bulkOORSongsKey(playlistID, userKey: userKey)).map(Set.init)
+    }
+
+    static func addBulkOORSongIDs(_ songIDs: Set<String>, playlistID: String, userKey: String) {
+        let merged = (bulkOORSongIDs(playlistID, userKey: userKey) ?? []).union(songIDs)
+        UserDefaults.standard.set(Array(merged).sorted(), forKey: bulkOORSongsKey(playlistID, userKey: userKey))
+    }
+
+    /// Every song some bulk mark moved out of rotation.
+    static func allBulkOORSongIDs(userKey: String) -> Set<String> {
+        bulkOORMarkedIDs(userKey: userKey).reduce(into: Set<String>()) { result, playlistID in
+            result.formUnion(bulkOORSongIDs(playlistID, userKey: userKey) ?? [])
+        }
+    }
+
+    /// Songs back in rotation: drop them from every playlist's record.
+    static func forgetBulkOORSongIDs(_ songIDs: Set<String>, userKey: String) {
+        guard !songIDs.isEmpty else { return }
+        for playlistID in bulkOORMarkedIDs(userKey: userKey) {
+            guard let recorded = bulkOORSongIDs(playlistID, userKey: userKey) else { continue }
+            let kept = recorded.subtracting(songIDs)
+            guard kept.count != recorded.count else { continue }
+            UserDefaults.standard.set(Array(kept).sorted(), forKey: bulkOORSongsKey(playlistID, userKey: userKey))
+        }
     }
 
     /// Visible playlists in the user's preferred order.

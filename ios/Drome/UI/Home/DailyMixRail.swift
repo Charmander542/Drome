@@ -17,11 +17,23 @@ struct DailyMixRail: View {
     /// Aura Home cover size — ~2.5 cards across a phone width.
     private let coverSize: CGFloat = 150
 
+    private var hasCards: Bool {
+        !mixes.isEmpty || inboxCard != nil || !mixtapes.isEmpty
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(DromeTheme.headlineFont)
-                .padding(.horizontal, DromeTheme.Space.screen)
+            // The chevron opens every card at once, as a grid of covers.
+            if hasCards {
+                NavigationLink {
+                    MadeForYouGridView(title: title, mixes: mixes, inbox: inbox, mixtapes: mixtapes)
+                } label: {
+                    HomeSectionHeader(title: title, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+            } else {
+                HomeSectionHeader(title: title, showsChevron: false)
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
@@ -29,19 +41,7 @@ struct DailyMixRail: View {
                         NavigationLink {
                             HandoffInboxView(inbox: inbox)
                         } label: {
-                            DailyMixCard(mix: card, coverSize: coverSize)
-                                .overlay(alignment: .topTrailing) {
-                                    if inboxUnseen > 0 {
-                                        Text("\(inboxUnseen)")
-                                            .font(.caption.weight(.bold).monospacedDigit())
-                                            .foregroundStyle(.black)
-                                            .padding(.horizontal, 7)
-                                            .frame(minWidth: 22, minHeight: 22)
-                                            .background(DromeTheme.accent, in: Capsule())
-                                            .padding(6)
-                                            .accessibilityLabel("\(inboxUnseen) new")
-                                    }
-                                }
+                            HandoffInboxCard(card: card, unseen: inboxUnseen, coverSize: coverSize)
                         }
                         .buttonStyle(.plain)
                         .frame(width: coverSize, alignment: .topLeading)
@@ -136,8 +136,34 @@ struct DailyMixCard: View {
                     .frame(width: coverSize, alignment: .leading)
             }
         }
+        // A plain-style link only answers where something is drawn: without
+        // this, a tap in the gap under the cover or its rounded corners missed.
+        .contentShape(Rectangle())
         .hoverEffectDisabled()
         .accessibilityLabel(Text("\(mix.title), \(mix.subtitle)"))
+    }
+}
+
+/// The "Sent to You" cover with a count of the songs not yet opened.
+struct HandoffInboxCard: View {
+    let card: DailyMix
+    let unseen: Int
+    var coverSize: CGFloat = 150
+
+    var body: some View {
+        DailyMixCard(mix: card, coverSize: coverSize)
+            .overlay(alignment: .topTrailing) {
+                if unseen > 0 {
+                    Text("\(unseen)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 7)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(DromeTheme.accent, in: Capsule())
+                        .padding(6)
+                        .accessibilityLabel("\(unseen) new")
+                }
+            }
     }
 }
 

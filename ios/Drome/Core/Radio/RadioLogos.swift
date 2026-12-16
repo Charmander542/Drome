@@ -3,8 +3,8 @@ import UIKit
 
 /// Station logos for internet radio. Navidrome stores only a name and URLs,
 /// so look the station up:
-/// 1. Radio Browser (the directory Find Stations uses) by stream URL, then
-///    by exact name — its `favicon` is usually the station's logo.
+/// 1. Radio Browser (the directory the Radio page browses) by stream URL,
+///    then by exact name — its `favicon` is usually the station's logo.
 /// 2. The station's own website: apple-touch-icon, then favicon.
 /// Results (including "none found") are remembered so each station is only
 /// looked up once a week; images are kept in Caches.
@@ -21,6 +21,9 @@ final class RadioLogos {
     private var entries: [String: Entry]
     private var memory: [String: UIImage] = [:]
     private var inflight: [String: Task<UIImage?, Never>] = [:]
+    /// Directory logos that didn't load this session (often SVGs), so
+    /// scrolling a shelf doesn't fetch them again and again.
+    private var failedFavicons: Set<String> = []
     private let directory: URL
 
     private init() {
@@ -94,7 +97,19 @@ final class RadioLogos {
             return image
         }
         if let entry = entries[key], Date().timeIntervalSince(entry.checked) < 7 * 86_400 {
-            guard let url = entry.url.flatMap(URL.init(string:)) else { return nil }
+            guard let url = entry.url.flatMap(URL.init(string:)) else {
+                // "None found" last time, but a directory logo handed over
+                // since (a Radio page shelf) is still worth one try.
+                guard let directoryFavicon, !failedFavicons.contains(directoryFavicon),
+                      let url = URL(string: directoryFavicon) else { return nil }
+                guard let (image, data) = await Self.download(url) else {
+                    failedFavicons.insert(directoryFavicon)
+                    return nil
+                }
+                try? data.write(to: file, options: .atomic)
+                remember(key, url: url.absoluteString)
+                return image
+            }
             if let (image, data) = await Self.download(url) {
                 try? data.write(to: file, options: .atomic)
                 return image

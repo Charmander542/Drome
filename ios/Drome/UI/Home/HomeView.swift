@@ -504,8 +504,10 @@ struct HomeView: View {
             }
             let seedLocal = usable(local)
             let seedDisk = usable(disk?.mixes ?? [])
-            // Meditation / book tracks never paint, even from an old shelf.
-            let seed = NonMusicCatalog.shared.music(!seedLocal.isEmpty ? seedLocal : seedDisk)
+            // Meditation / book tracks never paint, even from an old shelf;
+            // one saved in an older card order paints in today's.
+            let seed = MadeForYouStore.shelfOrder(
+                NonMusicCatalog.shared.music(!seedLocal.isEmpty ? seedLocal : seedDisk))
             if !seed.isEmpty {
                 // Paint the cached shelf as-is — OOR filtering must not drop cards.
                 dailyMixes = seed

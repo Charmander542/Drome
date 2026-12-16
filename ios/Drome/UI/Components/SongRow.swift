@@ -3,6 +3,9 @@ import SwiftUI
 struct SongRow: View {
     let song: Song
     var index: Int?
+    /// Album pages: one of the artist's most-played songs (a star by the
+    /// number). Declared before `onPlay` so the trailing-closure call still works.
+    var isPopular: Bool = false
     var showAlbum: Bool = false
     var trailing: AnyView? = nil
     /// Kind label ("SONG") shown under the subtitle at accessibility sizes so
@@ -32,8 +35,6 @@ struct SongRow: View {
 
     @State private var showAddToPlaylist = false
     @State private var showReplaceQueueConfirm = false
-    @State private var showActions = false
-    @State private var afterActions: SongActionSheet.Deferred?
 
     @Environment(\.songNavigator) private var songNavigator
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -62,7 +63,8 @@ struct SongRow: View {
             accent: dromeAccent,
             accentToken: "\(dromeAccent)",
             lightweight: lightweight,
-            titleLineLimit: dynamicTypeSize.isAccessibilitySize ? 2 : 1
+            titleLineLimit: dynamicTypeSize.isAccessibilitySize ? 2 : 1,
+            isPopular: isPopular
         )
         .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -72,15 +74,15 @@ struct SongRow: View {
         })
         .onLongPressGesture(minimumDuration: 0.4) {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            showActions = true
+            presentActions()
         }
         .accessibilityAddTraits(playsOnTap ? .isButton : [])
         .accessibilityHint(playsOnTap ? "Plays this song" : "")
-        .accessibilityAction(named: "More actions") { showActions = true }
+        .accessibilityAction(named: "More actions") { presentActions() }
 
         if trailing == nil {
             Button {
-                showActions = true
+                presentActions()
             } label: {
                 Color.clear
                     .frame(width: 46, height: 46)
@@ -98,32 +100,6 @@ struct SongRow: View {
             .contentShape(Rectangle())
             .accessibilityLabel("More actions")
         }
-        }
-        .sheet(isPresented: $showActions, onDismiss: runAfterActions) {
-            Group {
-                if let session {
-                    SongActionSheet(
-                        song: song,
-                        canRemoveFromPlaylist: onRemoveFromPlaylist != nil,
-                        removeFromPlaylistTitle: removeFromPlaylistTitle,
-                        omitRotationToggle: omitRotationToggle
-                    ) { then in
-                        afterActions = then
-                        showActions = false
-                    }
-                    .dromeSession(session)
-                }
-            }
-            // One fixed height: the sheet fits its rows and can't be dragged
-            // up to full screen (swipe down still closes it).
-            .presentationDetents(
-                dynamicTypeSize.isAccessibilitySize
-                    ? [.large]
-                    : [.height(SongActionSheet.idealHeight(
-                        for: song, session: session,
-                        canRemove: onRemoveFromPlaylist != nil,
-                        omitRotationToggle: omitRotationToggle))])
-            .presentationDragIndicator(.hidden)
         }
         .sheet(isPresented: $showAddToPlaylist) {
             if let session {
@@ -175,21 +151,19 @@ struct SongRow: View {
         }
     }
 
-    private func runAfterActions() {
-        guard let action = afterActions else { return }
-        afterActions = nil
-        switch action {
-        case .addToPlaylist:
-            showAddToPlaylist = true
-        case .share:
-            SongShare.present(song: song)
-        case .album:
-            songNavigator?.viewAlbum(for: song)
-        case .artist(let route):
-            songNavigator?.viewArtist(id: route.artistId, name: route.name)
-        case .removeFromPlaylist:
-            onRemoveFromPlaylist?()
-        }
+    /// The sheet is presented outside the List (see `SongActionsPresenter`)
+    /// so a row rebuild can't close it while it opens.
+    private func presentActions() {
+        guard let session else { return }
+        SongActionsPresenter.present(song: song, session: session, context: .init(
+            canRemoveFromPlaylist: onRemoveFromPlaylist != nil,
+            removeFromPlaylistTitle: removeFromPlaylistTitle,
+            omitRotationToggle: omitRotationToggle,
+            accent: dromeAccent,
+            usesLargeDetent: dynamicTypeSize.isAccessibilitySize,
+            navigator: songNavigator,
+            onRemoveFromPlaylist: onRemoveFromPlaylist,
+            onAddToPlaylist: { showAddToPlaylist = true }))
     }
 }
 
@@ -211,6 +185,7 @@ private struct EquatableSongRowContent: View, Equatable {
     let accentToken: String
     let lightweight: Bool
     var titleLineLimit: Int = 1
+    var isPopular: Bool = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.song.id == rhs.song.id
@@ -230,6 +205,7 @@ private struct EquatableSongRowContent: View, Equatable {
             && lhs.accentToken == rhs.accentToken
             && lhs.lightweight == rhs.lightweight
             && lhs.titleLineLimit == rhs.titleLineLimit
+            && lhs.isPopular == rhs.isPopular
             && (lhs.trailing == nil) == (rhs.trailing == nil)
     }
 
@@ -240,6 +216,17 @@ private struct EquatableSongRowContent: View, Equatable {
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(isCurrent ? accent : DromeTheme.muted)
                     .frame(width: 22, alignment: .trailing)
+                    // Apple Music-style popular star, just left of the number
+                    // (an overlay, so the numbers stay lined up).
+                    .overlay(alignment: .leading) {
+                        if isPopular {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(accent)
+                                .offset(x: -7)
+                                .accessibilityLabel("Popular")
+                        }
+                    }
             } else {
                 RemoteImage(url: coverURL)
                     .frame(width: 48, height: 48)

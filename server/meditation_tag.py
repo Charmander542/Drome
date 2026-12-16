@@ -11,7 +11,9 @@ the genre and the artist line. Titles come from the file names, including
 the export style "<Pack>-untitled-<ms>min[-SC-830-VOICE]-<id>.mp3":
 
 * VOICE / AMBIENCE / MUSIC… markers become "<Pack> (Voice)" and
-  "<Pack> (Ambience)", which Drome pairs into one layered session.
+  "<Pack> (Ambience)", which Drome pairs into one layered session. A pack
+  with no voice (or nothing but voices) has nothing to layer, so its marked
+  files are named like unmarked ones.
 * A pack that has every session in several lengths (10 / 15 / 20 min)
   becomes "Session N · 10 min", "Session N · 15 min", …
 * Otherwise one length per file: "<Pack> · 1 hr", "<Pack> · 8 hr".
@@ -53,6 +55,8 @@ ROLE_WORDS = {
     "soundscape": "Soundscape",
     "mixed": "Mixed", "mix": "Mixed",
 }
+# Roles that play under a voice.
+BED_ROLES = {"Ambience", "Background", "Music", "Soundscape"}
 
 
 def category_genre(category):
@@ -142,6 +146,15 @@ def plan_pack(pack_dir, files, category, errors):
     if not entries:
         return []
     entries.sort(key=lambda e: e["key"])
+
+    # Markers only make layers when the pack has a voice and something to
+    # play under it. Sleep sounds exported as "…-AMBIENCE-…" with no voice
+    # are plain files, usually one sound in several lengths ("<Pack> · 1 hr",
+    # "<Pack> · 8 hr"), not "<Pack> 1 (Ambience)", "<Pack> 2 (Ambience)".
+    roles = {e["role"] for e in entries if e["role"]}
+    if "Voice" not in roles or not roles & BED_ROLES:
+        for e in entries:
+            e["role"] = None
 
     layered = [e for e in entries if e["role"]]
     plain = [e for e in entries if not e["role"]]

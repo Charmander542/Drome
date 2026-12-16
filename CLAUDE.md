@@ -74,6 +74,9 @@ ios/scripts/run-taste-steering-tests.sh
 # Meditation / audiobook albums kept out of music (NonMusicCatalog)
 ios/scripts/run-non-music-catalog-tests.sh
 
+# Meditation sessions: voice + background layers, export stamps, one sound in several lengths
+ios/scripts/run-meditation-pairing-tests.sh
+
 # Vibe Tuner engine (listener seeds, genre lanes, energy, per-vibe skips)
 ios/scripts/run-vibe-engine-tests.sh
 
@@ -88,6 +91,21 @@ ios/scripts/run-home-shelves-tests.sh
 
 # ReplayGain levelling (Navidrome placeholders, album gain from track gains) + tagged BPM crossfades
 ios/scripts/run-replay-gain-tests.sh
+
+# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links, party)
+ios/scripts/run-games-tests.sh
+
+# Listen cards (book/episode picks, descriptions, HTML cleanup, caching)
+ios/scripts/run-listen-cards-tests.sh
+
+# Radio directory (stream cleanup, dedupe, shelves, labels)
+ios/scripts/run-radio-directory-tests.sh
+
+# Concerts (artist matching, Ticketmaster / MusicBrainz / companion parsing, dates, distance)
+ios/scripts/run-concerts-tests.sh
+
+# Recommended podcasts and audiobooks (Apple genres, title / author matching, chart parsing, pick pipelines)
+ios/scripts/run-listen-recs-tests.sh
 
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
@@ -110,6 +128,9 @@ cd server && go test ./... -v
 
 # Audio tagger (BPM / ReplayGain / MOOD tags); ffmpeg / Essentia parts skip when missing
 python3 server/audio_tag_test.py
+
+# Meditation tagger titles (layers vs lengths); mutagen is stubbed when missing
+python3 server/meditation_tag_test.py
 ```
 
 ## Code Architecture

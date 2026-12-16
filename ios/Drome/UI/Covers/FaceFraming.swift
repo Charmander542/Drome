@@ -214,6 +214,8 @@ struct ArtistHeroArt: View {
     let url: URL?
     /// Points already under the status bar / island that the hero bleeds into.
     let topInset: CGFloat
+    /// The page doesn't know its art yet: plain grey, not the "no photo" mark.
+    var waiting: Bool = false
 
     @State private var image: UIImage?
     @State private var analysis: FaceFraming.Analysis?
@@ -241,7 +243,7 @@ struct ArtistHeroArt: View {
                         .frame(width: box.width, height: box.height * 1.22)
                         .offset(y: box.height * 0.1)
                         .frame(width: box.width, height: box.height, alignment: .center)
-                } else if url == nil {
+                } else if url == nil, !waiting {
                     Image(systemName: "person.crop.rectangle")
                         .font(.title2)
                         .foregroundStyle(.secondary)

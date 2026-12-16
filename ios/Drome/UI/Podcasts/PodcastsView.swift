@@ -1,15 +1,22 @@
 import SwiftUI
 
-/// Main Podcasts view — subscriptions and in-progress episodes.
+/// Main Podcasts view — cover-coloured "New Episodes" cards, then starred,
+/// in-progress and downloaded rails, shows to try, then subscriptions.
 struct PodcastsView: View {
     @Environment(\.dromeAccent) private var accent
     @EnvironmentObject private var podcastManager: PodcastManager
     @EnvironmentObject private var podcastPlayer: PodcastPlayer
+    @EnvironmentObject private var podcastDownloads: PodcastDownloadManager
     @Environment(\.tabPopToRootTrigger) private var tabPopToRootTrigger
     @Environment(\.tabScrollToTopTrigger) private var tabScrollToTopTrigger
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isRefreshing = false
     @State private var scrollToTopToken = 0
+    /// A show opened from a New Episodes card.
+    @State private var openedShow: PodcastShow?
+    /// Bumped by "Mark as Played": saving a position doesn't publish anything,
+    /// and the cards and rails need to drop the episode.
+    @State private var playedRevision = 0
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -26,6 +33,12 @@ struct PodcastsView: View {
                     }
 
                     let _ = podcastManager.starsRevision
+                    let _ = playedRevision
+                    let fresh = newEpisodes
+                    if !fresh.isEmpty {
+                        newEpisodesSection(fresh)
+                    }
+
                     let starred = podcastManager.starredEpisodes()
                     if !starred.isEmpty {
                         starredSection(starred)
@@ -36,9 +49,16 @@ struct PodcastsView: View {
                         inProgressSection(inProgress)
                     }
 
+                    let saved = podcastDownloads.unfinished + podcastDownloads.downloaded
+                    if !saved.isEmpty {
+                        downloadedSection(saved)
+                    }
+
                     if podcastManager.subscribedShows.isEmpty {
                         emptyState
+                        PodcastRecsRail()
                     } else {
+                        PodcastRecsRail()
                         subscriptionsSection
                     }
                 }
@@ -48,6 +68,18 @@ struct PodcastsView: View {
                     proxy.scrollTo("podcasts-top", anchor: .top)
                 }
             }
+        }
+        .navigationDestination(item: $openedShow) { show in
+            PodcastShowView(show: show)
+                .environmentObject(podcastManager)
+                .environmentObject(podcastPlayer)
+        }
+        // A shared show opened from a link.
+        .onAppear {
+            if let show = ListenRoutes.takePodcast() { openedShow = show }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenItem)) { _ in
+            if let show = ListenRoutes.takePodcast() { openedShow = show }
         }
         .navigationTitle("Podcasts")
         .navigationBarTitleDisplayMode(.inline)
@@ -97,6 +129,125 @@ struct PodcastsView: View {
         isRefreshing = true
         await podcastManager.refreshAll()
         isRefreshing = false
+    }
+
+    // MARK: - New Episodes
+
+    private struct NewEpisode: Identifiable {
+        let episode: PodcastEpisode
+        let show: PodcastShow
+        /// Episode ids are only unique within a feed.
+        var id: String { PodcastDownloadManager.key(for: episode) }
+    }
+
+    /// Unfinished episodes from the last 60 days: the newest from each show
+    /// first, then a second from a show if there's room. Four cards keeps the
+    /// rails below within reach.
+    private var newEpisodes: [NewEpisode] {
+        let now = Date()
+        let maxAge: TimeInterval = 60 * 86_400
+        let shows = Dictionary(
+            podcastManager.subscribedShows.map { ($0.feedURL, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let rows = podcastManager.latestEpisodes(since: now.addingTimeInterval(-maxAge))
+        return ListenPicks.newEpisodes(rows, now: now, maxAge: maxAge, perShow: 2, limit: 4) { row in
+            ListenPicks.Episode(
+                show: row.episode.showID,
+                published: row.episode.pubDate,
+                played: ListenPicks.isPlayed(
+                    position: row.episode.playbackPosition,
+                    duration: row.episode.duration,
+                    completed: row.completed),
+                isTrailer: row.episode.episodeType?.lowercased() == "trailer")
+        }
+        .compactMap { row in
+            shows[row.episode.showID].map { NewEpisode(episode: row.episode, show: $0) }
+        }
+    }
+
+    private func newEpisodesSection(_ items: [NewEpisode]) -> some View {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
+            Text("New Episodes")
+                .font(DromeTheme.headlineFont)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
+
+            VStack(spacing: DromeTheme.Space.lg) {
+                ForEach(items) { item in
+                    newEpisodeCard(item)
+                }
+            }
+            .padding(.horizontal, DromeTheme.Space.screen)
+        }
+    }
+
+    private func newEpisodeCard(_ item: NewEpisode) -> some View {
+        let episode = item.episode
+        // Show art first: the subscriptions grid has usually cached it.
+        let artURL = item.show.imageURL ?? episode.imageURL
+        let isCurrent = podcastPlayer.currentEpisode.map(PodcastDownloadManager.key(for:)) == item.id
+        let playing = isCurrent && podcastPlayer.isPlaying
+        let started = episode.playbackPosition > ListenPicks.startedAfter && !episode.isFullyPlayed
+        let action = playing ? "Pause" : (started || isCurrent ? "Resume" : "Play")
+        return CoverTintedCard(
+            title: episode.title,
+            meta: ListenText.episodeMeta(
+                show: item.show.title,
+                published: episode.pubDate,
+                duration: episode.duration),
+            description: ListenText.cardText(episode.description, memoKey: item.id),
+            coverURL: artURL,
+            cacheKey: artURL?.absoluteString ?? item.show.feedURL,
+            placeholderSymbol: "headphones",
+            progress: started ? episode.progressFraction : nil,
+            progressNote: started ? episode.remainingText : nil,
+            primary: CoverCardAction(
+                title: action,
+                systemImage: playing ? "pause.fill" : "play.fill",
+                accessibilityLabel: "\(action) \(episode.title)",
+                perform: {
+                    if isCurrent {
+                        podcastPlayer.playPause()
+                    } else {
+                        podcastPlayer.play(episode, resumeFromSaved: true)
+                    }
+                }),
+            onOpen: { openedShow = item.show },
+            openHint: "Opens \(item.show.title)",
+            menuItems: {
+                Button {
+                    _ = podcastManager.toggleStar(episode)
+                } label: {
+                    Label(
+                        episode.isStarred ? "Remove Star" : "Star Episode",
+                        systemImage: episode.isStarred ? "star.slash" : "star")
+                }
+                PodcastDownloadMenuButtons(episode: episode, show: item.show)
+                Button {
+                    markPlayed(episode)
+                } label: {
+                    Label("Mark as Played", systemImage: "checkmark.circle")
+                }
+                Button {
+                    if let target = BoopShareTarget.episode(episode, show: item.show) {
+                        BoopShare.present(target)
+                    }
+                } label: {
+                    Label("Share Episode", systemImage: "square.and.arrow.up")
+                }
+            },
+            trailing: {
+                PodcastEpisodeDownloadButton(episode: episode, show: item.show)
+            })
+    }
+
+    private func markPlayed(_ episode: PodcastEpisode) {
+        podcastManager.savePlaybackPosition(
+            for: episode,
+            position: episode.duration ?? episode.playbackPosition,
+            completed: true)
+        playedRevision &+= 1
     }
 
     // MARK: - Starred
@@ -249,6 +400,87 @@ struct PodcastsView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - Downloaded
+
+    private func downloadedSection(_ items: [PodcastDownload]) -> some View {
+        VStack(alignment: .leading, spacing: DromeTheme.Space.md) {
+            Text("Downloaded")
+                .font(DromeTheme.headlineFont)
+                .padding(.horizontal, DromeTheme.Space.screen)
+                .padding(.top, DromeTheme.Space.lg)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: DromeTheme.Space.rail) {
+                    ForEach(items) { item in
+                        downloadedCard(item)
+                    }
+                }
+                .padding(.horizontal, DromeTheme.Space.screen)
+            }
+            .dromeIgnoreMiniPlayerScrollMargin()
+        }
+    }
+
+    private func downloadedCard(_ item: PodcastDownload) -> some View {
+        let show = podcastManager.subscribedShows.first(where: { $0.feedURL == item.episode.showID })
+        return Button {
+            podcastPlayer.play(item.episode, resumeFromSaved: true)
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack(alignment: .topTrailing) {
+                    RemoteImage(
+                        url: podcastDownloads.artURL(for: item),
+                        placeholderSymbol: "headphones",
+                        holdImageWhileLoading: true)
+                        .frame(width: 148, height: 148)
+                        .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+
+                    Group {
+                        if item.isDone {
+                            Image(systemName: "arrow.down")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.black)
+                                .padding(6)
+                                .background(DromeTheme.accent, in: Circle())
+                        } else if item.failed {
+                            Image(systemName: "exclamationmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.black)
+                                .padding(6)
+                                .background(Color.orange, in: Circle())
+                        } else {
+                            PodcastDownloadRing(
+                                key: item.key,
+                                progress: podcastDownloads.progress,
+                                tint: DromeTheme.accent,
+                                side: 24)
+                                .padding(3)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                    }
+                    .padding(8)
+                }
+                .frame(width: 148, height: 148)
+
+                Text(item.episode.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .frame(width: 148, height: 32, alignment: .topLeading)
+
+                Text(item.showTitle ?? show?.title ?? " ")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: 148, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            PodcastDownloadMenuButtons(episode: item.episode, show: show)
+        }
     }
 
     // MARK: - Subscriptions

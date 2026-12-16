@@ -128,6 +128,10 @@ func (s *server) handleCreateTrackShare(w http.ResponseWriter, r *http.Request) 
 		Album:  strings.TrimSpace(body.Album),
 		Accent: strings.TrimSpace(body.Accent),
 	}
+	if !hexColor.MatchString(sh.Accent) {
+		// It's written into the page's <style>; only a colour gets there.
+		sh.Accent = ""
+	}
 	if raw := strings.TrimSpace(body.CoverBase64); raw != "" {
 		// Accept raw base64 or data-URL.
 		if i := strings.Index(raw, ","); i >= 0 && strings.Contains(raw[:i], "base64") {
@@ -163,7 +167,10 @@ func (s *server) handleTrackSharePage(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	sh, err := s.store.trackShare(token)
 	if err != nil {
-		http.NotFound(w, r)
+		// Albums, playlists, stations, challenges… share the same /s/ pages.
+		if !s.serveLinkSharePage(w, r, token) {
+			http.NotFound(w, r)
+		}
 		return
 	}
 	if wantsJSON(r) {
@@ -185,7 +192,7 @@ func (s *server) handleTrackSharePage(w http.ResponseWriter, r *http.Request) {
 		headline = sh.Title + " — " + sh.Artist
 	}
 	accent := sh.Accent
-	if accent == "" {
+	if !hexColor.MatchString(accent) {
 		accent = "#3D7EFF"
 	}
 	desc := sh.Artist
@@ -217,17 +224,23 @@ func (s *server) handleTrackShareCover(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	data, ctype, err := s.store.trackShareCoverBytes(token)
 	if err != nil || len(data) == 0 {
+		data, ctype, err = s.store.linkShareCoverBytes(token)
+	}
+	if err != nil || len(data) == 0 {
 		http.NotFound(w, r)
 		return
 	}
 	if ctype == "" {
 		ctype = "image/jpeg"
 	}
+	etag := `"` + token + `-` + fmt.Sprintf("%d", len(data)) + `"`
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	w.Header().Set("ETag", `"`+token+`-`+fmt.Sprintf("%d", len(data))+`"`)
-	if match := r.Header.Get("If-None-Match"); match != "" && strings.Contains(match, token) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// A re-share can replace the bytes behind this URL: a day, then revalidate.
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("ETag", etag)
+	if match := r.Header.Get("If-None-Match"); match != "" && strings.Contains(match, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

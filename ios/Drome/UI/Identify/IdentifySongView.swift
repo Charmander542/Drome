@@ -36,6 +36,14 @@ struct IdentifySongView: View {
     @State private var actionBusy = false
     @State private var actionMessage: String?
     @State private var queuedNext = false
+    /// The wishlist button that's working, and the ones that are done: each
+    /// turns into "Added to Wishlist" with a check.
+    @State private var addingToWishlist: WishlistAdd?
+    @State private var addedToWishlist: Set<WishlistAdd> = []
+
+    private enum WishlistAdd: Hashable {
+        case song, album
+    }
 
     private var accent: Color { DromeTheme.accent }
 
@@ -306,21 +314,27 @@ struct IdentifySongView: View {
                 statusPill("Not in your library", symbol: "circle.dashed", tint: DromeTheme.muted)
                 if let wishlist = session.wishlist {
                     if let hit {
+                        let songAdded = addedToWishlist.contains(.song)
                         Button {
-                            runAction { try await SongIdentifyService.wishlistTrack(hit, wishlist: wishlist) }
+                            addToWishlist(.song) { try await SongIdentifyService.wishlistTrack(hit, wishlist: wishlist) }
                         } label: {
-                            Label("Add to Wishlist", systemImage: "text.badge.plus")
+                            wishlistLabel(.song, title: "Add to Wishlist", doneTitle: "Added to Wishlist",
+                                          systemImage: "text.badge.plus", spinnerTint: .black)
                         }
-                        .buttonStyle(IdentifyPrimaryButtonStyle(accent: accent))
-                        .disabled(actionBusy)
+                        .buttonStyle(IdentifyPrimaryButtonStyle(accent: accent, isDone: songAdded))
+                        .disabled(actionBusy || songAdded)
+                        .accessibilityLabel(songAdded ? "Added to wishlist" : "Add to wishlist")
                         if !hit.album.trimmingCharacters(in: .whitespaces).isEmpty {
+                            let albumAdded = addedToWishlist.contains(.album)
                             Button {
-                                runAction { try await SongIdentifyService.wishlistAlbum(of: hit, wishlist: wishlist) }
+                                addToWishlist(.album) { try await SongIdentifyService.wishlistAlbum(of: hit, wishlist: wishlist) }
                             } label: {
-                                Label("Add Whole Album", systemImage: "rectangle.stack.badge.plus")
+                                wishlistLabel(.album, title: "Add Whole Album", doneTitle: "Album Added",
+                                              systemImage: "rectangle.stack.badge.plus", spinnerTint: .white)
                             }
-                            .buttonStyle(IdentifySecondaryButtonStyle())
-                            .disabled(actionBusy)
+                            .buttonStyle(IdentifySecondaryButtonStyle(isDone: albumAdded, accent: accent))
+                            .disabled(actionBusy || albumAdded)
+                            .accessibilityLabel(albumAdded ? "Album added to wishlist" : "Add whole album to wishlist")
                         }
                     } else {
                         Text("Couldn’t find this song on Spotify to add it.")
@@ -435,6 +449,7 @@ struct IdentifySongView: View {
         lookup = nil
         actionMessage = nil
         queuedNext = false
+        addedToWishlist = []
         phase = .listening
         // Drome's own music would be what Shazam hears.
         if player.isPlaying {
@@ -494,6 +509,7 @@ struct IdentifySongView: View {
         if save { history = IdentifiedSongHistory.add(song) }
         actionMessage = nil
         queuedNext = false
+        addedToWishlist = []
         phase = .found(song)
         runLookup(song)
     }
@@ -515,44 +531,87 @@ struct IdentifySongView: View {
         }
     }
 
-    private func runAction(_ work: @escaping @MainActor () async throws -> String) {
+    /// Adds to the wishlist; on success the button flips to its "Added"
+    /// state with a success tap, and any detail (song counts) shows below.
+    private func addToWishlist(
+        _ kind: WishlistAdd,
+        _ work: @escaping @MainActor () async throws -> SongIdentifyService.WishlistOutcome
+    ) {
         guard !actionBusy else { return }
         actionBusy = true
+        addingToWishlist = kind
+        withAnimation { actionMessage = nil }
         Task { @MainActor in
-            defer { actionBusy = false }
+            defer {
+                actionBusy = false
+                addingToWishlist = nil
+            }
             do {
-                let message = try await work()
-                withAnimation { actionMessage = message }
+                let outcome = try await work()
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    if outcome.isOnWishlist { addedToWishlist.insert(kind) }
+                    actionMessage = outcome.detail
+                }
+                UINotificationFeedbackGenerator().notificationOccurred(outcome.isOnWishlist ? .success : .warning)
             } catch {
                 withAnimation { actionMessage = CompanionNetworkError.shortReason(for: error) }
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
+        }
+    }
+
+    private func wishlistLabel(_ kind: WishlistAdd, title: String, doneTitle: String,
+                               systemImage: String, spinnerTint: Color) -> some View {
+        let done = addedToWishlist.contains(kind)
+        return HStack(spacing: 8) {
+            if addingToWishlist == kind {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(spinnerTint)
+            } else {
+                Image(systemName: done ? "checkmark.circle.fill" : systemImage)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            Text(done ? doneTitle : title)
+                .contentTransition(.interpolate)
         }
     }
 }
 
 private struct IdentifyPrimaryButtonStyle: ButtonStyle {
     var accent: Color
+    /// Done ("Added to Wishlist"): the solid pill becomes an accent outline.
+    var isDone = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
-            .foregroundStyle(.black)
+            .foregroundStyle(isDone ? accent : .black)
             .frame(maxWidth: 280)
             .padding(.vertical, 14)
-            .background(accent, in: Capsule())
+            .background {
+                Capsule()
+                    .fill(isDone ? accent.opacity(0.16) : accent)
+                    .overlay(Capsule().strokeBorder(accent.opacity(isDone ? 0.55 : 0), lineWidth: 1.5))
+            }
             .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isDone)
     }
 }
 
 private struct IdentifySecondaryButtonStyle: ButtonStyle {
+    var isDone = false
+    var accent: Color = DromeTheme.accent
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(isDone ? accent : .white)
             .padding(.horizontal, 18)
             .padding(.vertical, 11)
-            .background(DromeTheme.elevated2, in: Capsule())
+            .background(isDone ? accent.opacity(0.16) : DromeTheme.elevated2, in: Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isDone)
     }
 }
 #endif

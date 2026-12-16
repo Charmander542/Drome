@@ -19,7 +19,14 @@ struct ArtistDetailView: View {
     @State private var showFullBio = false
     @State private var mixBusy = false
     @State private var error: String?
-    @State private var isLoading = true
+    /// When the page last finished loading. Coming back to it soon after
+    /// (from an album, another tab) doesn't ask the server again.
+    @State private var loadedAt: Date?
+
+    private static let freshFor: TimeInterval = 10 * 60
+    /// Seconds a stalled request may hang before the page gives up on it.
+    private static let artistTimeout: TimeInterval = 10
+    private static let sectionTimeout: TimeInterval = 8
 
     private var playPool: [Song] {
         topSongs.isEmpty ? ownedSongs : topSongs
@@ -46,14 +53,20 @@ struct ArtistDetailView: View {
         Self.windowSafeAreaInsets.top + 44
     }
 
+    /// What the page knows before the server answers: the name it was opened
+    /// with. The page draws from this at once instead of a loading spinner.
+    private var stub: ArtistWithAlbums {
+        ArtistWithAlbums(
+            id: artistID, name: placeholderName, coverArt: nil,
+            artistImageUrl: nil, albumCount: nil, album: nil)
+    }
+
     var body: some View {
         Group {
-            if isLoading && artist == nil {
-                LoadingStateView()
-            } else if let error, artist == nil {
+            if let error, artist == nil {
                 ErrorStateView(message: error) { Task { await load() } }
-            } else if let artist {
-                content(artist)
+            } else {
+                content(artist ?? stub)
             }
         }
         // Name lives on the full-bleed hero; navigationTitle still labels the back
@@ -91,6 +104,14 @@ struct ArtistDetailView: View {
                         albums: sortedAlbums(artist.albums),
                         showsReleaseMeta: false,
                         cardWidth: 140)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 12, trailing: 0))
+                        .listRowSeparator(.hidden)
+                }
+            } else if self.artist == nil {
+                // Holds the albums' place until the server answers.
+                Section {
+                    AlbumRailPlaceholder(cardWidth: 140)
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 12, trailing: 0))
                         .listRowSeparator(.hidden)
@@ -210,7 +231,7 @@ struct ArtistDetailView: View {
         return ZStack(alignment: .bottomLeading) {
             // Face-aware framing keeps heads below the island; falls back to a
             // mild top bias when Vision finds no face.
-            ArtistHeroArt(url: heroImageURL, topInset: bleed)
+            ArtistHeroArt(url: heroImageURL, topInset: bleed, waiting: self.artist == nil)
 
             LinearGradient(
                 colors: [
@@ -270,6 +291,15 @@ struct ArtistDetailView: View {
                 disabled: mixBusy
             ) {
                 Task { await startArtistRadio(artist) }
+            }
+
+            actionIconButton(
+                systemImage: "square.and.arrow.up",
+                label: "Share artist"
+            ) {
+                BoopShare.present(.artist(
+                    id: artist.id, name: artist.name, coverArt: artist.coverArt,
+                    photo: heroImageURL))
             }
 
             Spacer(minLength: 8)
@@ -393,137 +423,256 @@ struct ArtistDetailView: View {
 
     // MARK: - Load
 
+    /// One answer from the lookups an artist page makes at once.
+    private enum Piece {
+        /// The page as saved on the phone at an earlier visit.
+        case saved(ArtistPageSnapshot?)
+        case artist(ArtistWithAlbums)
+        case artistFailed(String)
+        /// `nil` songs: no answer (failed, timed out or left), not "none".
+        case top([Song]?, name: String)
+        case info(ArtistInfo2?)
+        case similar([Song]?)
+        case onPhone([Song], indexComplete: Bool, name: String)
+        case missing([Song])
+        case related([Artist])
+    }
+
+    /// Every lookup starts together and each section paints the moment its
+    /// answer lands: albums from `getArtist`, Top Songs, the bio and "Fans also
+    /// like" from `getArtistInfo2`, All Songs from the phone's library copy
+    /// (plus whatever the copy lacks). A lookup that fails keeps what's shown.
     private func load() async {
-        if let cached = LibraryDetailCache.artist(artistID) {
-            apply(
-                artist: cached.artist,
-                topSongs: cached.topSongs,
-                owned: cached.owned,
-                related: relatedArtists,
-                bio: biography,
-                hero: session.artistImages.memoryURL(artistId: cached.artist.id))
-            isLoading = false
-            warmImages(artist: cached.artist, songs: cached.topSongs + cached.owned)
-        } else {
-            isLoading = true
+        if artist != nil, let loadedAt, Date().timeIntervalSince(loadedAt) < Self.freshFor {
+            return
         }
         error = nil
-        defer { isLoading = false }
 
-        do {
-            // Albums + cover art are enough to paint. Biography, top songs, and
-            // search used to block the hero and every album thumbnail.
-            let loaded = try await session.client.artist(id: artistID)
-            // Paint once and keep it — no Spotify swap after first art.
-            let hero = provisionalHeroURL(loaded)
-            apply(
-                artist: loaded,
-                topSongs: topSongs,
-                owned: ownedSongs,
-                related: relatedArtists,
-                bio: biography,
-                hero: hero)
-            isLoading = false
-            if let hero {
-                ImageLoader.shared.prefetch([hero], limit: 1, priority: .userInitiated)
-            }
-            // Warm portrait store for *next* open without changing this hero.
-            Task {
-                _ = await session.artistImages.resolve(
-                    artistId: loaded.id, name: loaded.name, wishlist: session.wishlist)
-            }
-            warmImages(artist: loaded, songs: topSongs + ownedSongs)
+        let id = artistID
+        let client = session.client
+        let library = session.library
+        let serverKey = session.account.serverKey
 
-            let songsIndexed = await session.songsIndexComplete()
-            async let topTask = session.client.topSongs(artistName: loaded.name, count: 10)
-            async let ownedTask = ArtistCatalog.collectOwned(
-                artist: loaded,
-                client: session.client,
-                library: session.library,
-                serverKey: session.account.serverKey,
-                songsIndexComplete: songsIndexed)
-            async let infoTask = session.client.artistInfo2(id: loaded.id, count: 12)
+        // Paint what's already known: a page held in memory, the portrait.
+        let firstLoad = artist == nil
+        let held = firstLoad ? LibraryDetailCache.artistPage(id) : nil
+        if let held { paint(held) }
+        if heroImageURL == nil {
+            heroImageURL = session.artistImages.memoryURL(artistId: id) ?? held?.hero
+        }
 
-            let fetchedTop = (try? await topTask) ?? []
-            // Paint Top Songs as soon as they arrive; owned catalog can take longer
-            // when it fans out getAlbum over a large discography.
-            session.ratings.ingest(fetchedTop)
-            apply(
-                artist: loaded,
-                topSongs: fetchedTop,
-                owned: ownedSongs,
-                related: relatedArtists,
-                bio: biography,
-                hero: nil)
-            warmImages(artist: loaded, songs: fetchedTop + ownedSongs)
+        let openedAs = artist?.name ?? placeholderName
+        var topName = openedAs
+        var ownedName = openedAs
+        var loaded: ArtistWithAlbums?
+        var onPhone: (songs: [Song], indexComplete: Bool)?
+        var extra: [Song] = []
+        var top: [Song]?
+        var related: [Artist]?
+        var bio: String??
+        var artistFailed = false
 
-            var owned = await ownedTask
-            if owned.isEmpty, !fetchedTop.isEmpty {
-                owned = ArtistCatalog.sortedForAllSongs(fetchedTop)
-            } else if !fetchedTop.isEmpty {
-                // Keep top songs in the owned set so download / missing-tracks
-                // filters stay consistent with the Top Songs rail.
-                var byID: [String: Song] = [:]
-                for song in owned { byID[song.id] = song }
-                for song in fetchedTop { byID[song.id] = song }
-                owned = ArtistCatalog.sortedForAllSongs(Array(byID.values))
-            }
+        func refreshOwned() {
+            guard let onPhone else { return }
+            var byID: [String: Song] = [:]
+            for song in onPhone.songs + extra { byID[song.id] = song }
+            // Top Songs stay in the set so download / missing-track filters
+            // agree with the Top Songs rail.
+            for song in top ?? topSongs { byID[song.id] = song }
+            let owned = ArtistCatalog.sortedForAllSongs(Array(byID.values))
+            ownedSongs = owned
             session.ratings.ingest(owned)
-            LibraryDetailCache.store(artist: loaded, topSongs: fetchedTop, owned: owned)
-            apply(
-                artist: loaded,
-                topSongs: fetchedTop,
-                owned: owned,
-                related: relatedArtists,
-                bio: biography,
-                hero: nil)
-            warmImages(artist: loaded, songs: fetchedTop + owned)
+        }
 
-            let info = try? await infoTask
-            var related = (info?.similarArtists ?? []).filter { $0.id != loaded.id && !$0.id.isEmpty }
-            if related.isEmpty {
-                let similar = (try? await session.client.similarSongs(artistId: loaded.id, count: 24)) ?? []
-                related = Self.relatedArtists(from: similar, excluding: loaded.id)
+        await withTaskGroup(of: Piece.self) { group in
+            // Nothing held, or only the albums Home fetched: the copy saved
+            // at an earlier visit has the rest.
+            if firstLoad, held?.topSongs == nil {
+                group.addTask { .saved(await ArtistPageDisk.load(id, serverKey: serverKey)) }
             }
-            let bio = info?.plainBiography.flatMap { $0.isEmpty ? nil : $0 }
-            let relatedFinal = Array(related.prefix(12))
-            session.artistImages.warmFromDisk(artistIds: relatedFinal.map(\.id))
-            await warmRelatedPortraits(relatedFinal)
-            apply(
-                artist: loaded,
-                topSongs: fetchedTop,
-                owned: owned,
-                related: relatedFinal,
-                bio: bio,
-                hero: nil)
-        } catch {
-            if artist == nil {
-                self.error = error.localizedDescription
+            group.addTask { await Self.fetchArtist(id, client: client) }
+            group.addTask { await Self.fetchTop(openedAs, client: client) }
+            group.addTask {
+                .info(try? await client.artistInfo2(id: id, count: 12, timeout: Self.sectionTimeout))
+            }
+            group.addTask { await Self.findOnPhone(id, openedAs, library: library, serverKey: serverKey) }
+
+            func findMissing(_ artist: ArtistWithAlbums, _ found: (songs: [Song], indexComplete: Bool)) {
+                group.addTask {
+                    .missing(await ArtistCatalog.missingOwned(
+                        artist: artist, onPhone: found.songs,
+                        indexComplete: found.indexComplete, client: client,
+                        library: library, serverKey: serverKey))
+                }
+            }
+
+            @MainActor func showRelated(_ artists: [Artist]) {
+                let picked = Array(artists.prefix(12))
+                session.artistImages.warmFromDisk(artistIds: picked.map(\.id))
+                // Give the photos a moment so each circle paints once; any
+                // still out show the server's art and arrive for next time.
+                group.addTask { @MainActor in
+                    _ = await PlaybackResilience.withDeadline(seconds: 0.3) {
+                        await warmRelatedPortraits(picked)
+                    }
+                    return .related(picked)
+                }
+            }
+
+            while let piece = await group.next() {
+                switch piece {
+                case .saved(let page):
+                    // Fills only what this visit hasn't heard yet.
+                    guard let page else { break }
+                    if loaded == nil, artist == nil { artist = page.artist }
+                    if top == nil, let saved = page.topSongs { topSongs = saved }
+                    if related == nil, let saved = page.related { relatedArtists = saved }
+                    if bio == nil { biography = page.biography }
+                    if heroImageURL == nil, let hero = provisionalHeroURL(page.artist) {
+                        heroImageURL = hero
+                        ImageLoader.shared.prefetch([hero], limit: 1, priority: .userInitiated)
+                    }
+                    warmImages(artist: page.artist, songs: page.topSongs ?? [])
+
+                case .artist(let fetched):
+                    loaded = fetched
+                    artist = fetched
+                    if heroImageURL == nil, let hero = provisionalHeroURL(fetched) {
+                        heroImageURL = hero
+                        ImageLoader.shared.prefetch([hero], limit: 1, priority: .userInitiated)
+                    }
+                    // Warm the portrait for the *next* visit; this hero stays.
+                    Task {
+                        _ = await session.artistImages.resolve(
+                            artistId: fetched.id, name: fetched.name, wishlist: session.wishlist)
+                    }
+                    warmImages(artist: fetched, songs: top ?? [])
+                    // The page was opened with another spelling: ask again.
+                    if !Self.sameName(fetched.name, topName) {
+                        topName = fetched.name
+                        group.addTask { await Self.fetchTop(fetched.name, client: client) }
+                    }
+                    if !Self.sameName(fetched.name, ownedName) {
+                        ownedName = fetched.name
+                        onPhone = nil
+                        group.addTask {
+                            await Self.findOnPhone(id, fetched.name, library: library, serverKey: serverKey)
+                        }
+                    } else if let onPhone {
+                        findMissing(fetched, onPhone)
+                    }
+
+                case .artistFailed(let message):
+                    artistFailed = true
+                    if artist == nil, !Task.isCancelled { error = message }
+
+                case .top(let songs, let name):
+                    guard Self.sameName(name, topName), let songs else { break }
+                    top = songs
+                    topSongs = songs
+                    session.ratings.ingest(songs)
+                    if let shown = loaded ?? artist { warmImages(artist: shown, songs: songs) }
+                    refreshOwned()
+
+                case .info(let info):
+                    if let info {
+                        let text = info.plainBiography.flatMap { $0.isEmpty ? nil : $0 }
+                        bio = .some(text)
+                        biography = text
+                    }
+                    let similar = (info?.similarArtists ?? []).filter { $0.id != id && !$0.id.isEmpty }
+                    if !similar.isEmpty {
+                        showRelated(similar)
+                    } else if !Task.isCancelled {
+                        // No Last.fm agent: build the row from similar songs.
+                        group.addTask {
+                            .similar(try? await client.similarSongs(
+                                artistId: id, count: 24, timeout: Self.sectionTimeout))
+                        }
+                    }
+
+                case .similar(let songs):
+                    guard let songs else { break }
+                    showRelated(Self.relatedArtists(from: songs, excluding: id))
+
+                case .related(let artists):
+                    related = artists
+                    relatedArtists = artists
+
+                case .onPhone(let songs, let indexComplete, let name):
+                    guard Self.sameName(name, ownedName) else { break }
+                    onPhone = (songs, indexComplete)
+                    refreshOwned()
+                    if let loaded { findMissing(loaded, (songs, indexComplete)) }
+
+                case .missing(let songs):
+                    extra = songs
+                    refreshOwned()
+                }
             }
         }
+
+        // Keep what this visit learned, never a failure as "nothing".
+        if let loaded {
+            var page = LibraryDetailCache.artistPage(id) ?? ArtistPageSnapshot(artist: loaded)
+            page.artist = loaded
+            if let top { page.topSongs = top }
+            if onPhone != nil { page.owned = ownedSongs }
+            if let related { page.related = related }
+            if let bio { page.biography = bio }
+            page.hero = heroImageURL ?? page.hero
+            LibraryDetailCache.store(artistPage: page)
+            ArtistPageDisk.save(page, serverKey: serverKey)
+        }
+        // Left for an album mid-load: finish the job on return.
+        if !Task.isCancelled, !artistFailed { loadedAt = Date() }
+    }
+
+    nonisolated private static func fetchArtist(_ id: String, client: SubsonicClient) async -> Piece {
+        do {
+            return .artist(try await client.artist(id: id, timeout: artistTimeout))
+        } catch {
+            return .artistFailed(error.localizedDescription)
+        }
+    }
+
+    nonisolated private static func fetchTop(_ name: String, client: SubsonicClient) async -> Piece {
+        .top(try? await client.topSongs(artistName: name, count: 10, timeout: sectionTimeout), name: name)
+    }
+
+    nonisolated private static func findOnPhone(
+        _ id: String, _ name: String, library: LibraryIndex, serverKey: String
+    ) async -> Piece {
+        let found = await ArtistCatalog.localOwned(
+            artistId: id, name: name, library: library, serverKey: serverKey)
+        return .onPhone(found.songs, indexComplete: found.indexComplete, name: name)
+    }
+
+    nonisolated private static func sameName(_ a: String, _ b: String) -> Bool {
+        a.trimmingCharacters(in: .whitespacesAndNewlines)
+            .localizedCaseInsensitiveCompare(b.trimmingCharacters(in: .whitespacesAndNewlines))
+            == .orderedSame
     }
 
     /// Prefetch Spotify/wishlist portraits for the related rail so each avatar
     /// paints once instead of cover → face.
     private func warmRelatedPortraits(_ artists: [Artist]) async {
         guard !artists.isEmpty else { return }
-        await withTaskGroup(of: URL?.self) { group in
+        await withTaskGroup(of: Void.self) { group in
             for artist in artists.prefix(12) {
                 group.addTask { @MainActor in
-                    if let cached = session.artistImages.memoryURL(artistId: artist.id) {
-                        return cached
+                    var url = session.artistImages.memoryURL(artistId: artist.id)
+                    if url == nil {
+                        url = await session.artistImages.resolve(
+                            artistId: artist.id,
+                            name: artist.name,
+                            wishlist: session.wishlist)
                     }
-                    return await session.artistImages.resolve(
-                        artistId: artist.id,
-                        name: artist.name,
-                        wishlist: session.wishlist)
+                    if let url {
+                        ImageLoader.shared.prefetch([url], limit: 1, priority: .utility)
+                    }
                 }
             }
-            var urls: [URL] = []
-            for await url in group {
-                if let url { urls.append(url) }
-            }
-            ImageLoader.shared.prefetch(urls, limit: 12, priority: .utility)
         }
     }
 
@@ -543,22 +692,14 @@ struct ArtistDetailView: View {
         ImageLoader.shared.prefetch(urls, limit: 28, priority: .userInitiated)
     }
 
-    private func apply(
-        artist: ArtistWithAlbums,
-        topSongs: [Song],
-        owned: [Song],
-        related: [Artist],
-        bio: String?,
-        hero: URL?
-    ) {
-        self.artist = artist
-        self.topSongs = topSongs
-        self.ownedSongs = owned
-        self.relatedArtists = related
-        self.biography = bio
-        if let hero {
-            self.heroImageURL = hero
-        }
+    /// Everything a held page knows, at once.
+    private func paint(_ page: ArtistPageSnapshot) {
+        artist = page.artist
+        if let saved = page.topSongs { topSongs = saved }
+        if let saved = page.owned { ownedSongs = saved }
+        if let saved = page.related { relatedArtists = saved }
+        biography = page.biography
+        warmImages(artist: page.artist, songs: page.topSongs ?? [])
     }
 
     /// Fallback “Fans also like” when Last.fm / agents aren’t configured.
@@ -585,6 +726,33 @@ struct ArtistDetailView: View {
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)?
             .safeAreaInsets ?? .zero
+    }
+}
+
+/// Grey album cards standing in for the discography while it loads.
+private struct AlbumRailPlaceholder: View {
+    let cardWidth: CGFloat
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(0..<3, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 8) {
+                    RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                        .fill(DromeTheme.elevated2)
+                        .frame(width: cardWidth, height: cardWidth)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(DromeTheme.elevated2)
+                        .frame(width: cardWidth * 0.7, height: 12)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(DromeTheme.elevated2)
+                        .frame(width: cardWidth * 0.45, height: 10)
+                }
+            }
+        }
+        .padding(.horizontal, DromeTheme.Space.screen)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .accessibilityHidden(true)
     }
 }
 
@@ -622,7 +790,9 @@ private struct ArtistSongPagesRail: View {
             let pageSpacing: CGFloat = 12
             let pageWidth = max(geo.size.width - leadingInset - peek, 280)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: pageSpacing) {
+                // Lazy: All Songs can run to hundreds of rows, and an eager
+                // stack built every page and fetched every cover on open.
+                LazyHStack(alignment: .top, spacing: pageSpacing) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { _, page in
                         VStack(spacing: 0) {
                             ForEach(page, id: \.song.id) { item in

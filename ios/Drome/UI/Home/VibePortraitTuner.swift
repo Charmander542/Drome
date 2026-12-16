@@ -4,14 +4,18 @@ import WidgetKit
 
 // MARK: - Who opens each station
 
-/// The artist each tuner station opens with: this listener's strongest artist
-/// for the vibe whose photo shows a person (Vision finds a face in it). One
-/// person never fronts two stations; a station with nobody left shows its art.
+/// The artist each tuner station opens with: one of this listener's strongest
+/// artists for the vibe whose photo shows a person (Vision finds a face in it).
+/// A station takes turns through its strongest few, moving on after every
+/// Play, whoever hasn't opened a mix yet first. One person never fronts two
+/// stations; a station with nobody left shows its art.
 @MainActor
 final class VibeLeadStore: ObservableObject {
     static let shared = VibeLeadStore()
 
     struct Lead {
+        /// The seed artist's key (`VibeEngine.artistKey`), for taking turns.
+        let key: String
         let artist: ArtistRef
         let portrait: CoverPortrait
         /// The photo's fingerprint, to tell the same picture under two names.
@@ -23,12 +27,19 @@ final class VibeLeadStore: ObservableObject {
 
     @Published private(set) var leads: [MoodVibe: Lead] = [:]
 
+    /// The artists each station takes turns with: the strongest few this
+    /// listener plays for it.
+    private var circles: [MoodVibe: [VibeEngine.SeedArtist]] = [:]
+    /// Other artists in the library in each station's genres, for when nobody
+    /// in its circle can take a turn. Looked up the first time they're needed.
+    private var backups: [MoodVibe: [VibeEngine.SeedArtist]] = [:]
     private var loadedKey: String?
     private var loadedAt = Date.distantPast
     private var loading = false
     private static let freshFor: TimeInterval = 6 * 3600
-    /// Seed artists tried per station before it goes without a face.
-    private static let triesPerStation = 8
+    /// Artists a station takes turns with; those whose photo shows nobody
+    /// are passed over.
+    private static let circleSize = 10
 
     func load(session: AppSession, first: MoodVibe) async {
         let key = session.account.userKey
@@ -41,46 +52,109 @@ final class VibeLeadStore: ObservableObject {
         // Focus has its own photo instead of a person.
         let stations = MoodVibe.tunerStations.filter { $0.fixedPhoto == nil }
         let seeds = await VibeMixBuilder.leadSeeds(for: stations, session: session)
+        circles = seeds.mapValues { Array($0.prefix(Self.circleSize)) }
+        backups = [:]
+        let opened = Dictionary(uniqueKeysWithValues: stations.map {
+            ($0, VibeLeadRotation.opened($0, userKey: key))
+        })
         // The station on screen first, then the thinnest, so an artist two
         // stations share goes where it's needed most.
         let order = stations.filter { $0 == first } + stations.filter { $0 != first }
             .sorted { (seeds[$0]?.count ?? 0) < (seeds[$1]?.count ?? 0) }
         var found: [MoodVibe: Lead] = [:]
         var pictured = Pictured()
-        checked = [:]
+        var checked: [String: Photo?] = [:]
 
-        func assign(_ candidates: [MoodVibe: [VibeEngine.SeedArtist]]) async {
+        /// Each station still without a face gets the first of its
+        /// `candidates` whose photo shows someone no other station has.
+        func assign(_ candidates: (MoodVibe) async -> [VibeEngine.SeedArtist]) async {
             for vibe in order where found[vibe] == nil {
-                let pool = (candidates[vibe] ?? []).filter { !pictured.names($0) }
+                let pool = await candidates(vibe).filter { !pictured.names($0) }
                 guard let (seed, photo) = await firstPerson(
-                    in: Array(pool.prefix(Self.triesPerStation)), besides: pictured) else {
+                    in: pool, besides: pictured, checked: &checked) else {
                     continue
                 }
                 pictured.add(seed, print: photo.print)
-                let taste = VibeEngine.taste(for: vibe)
-                let songs = seed.songs
-                    .map { ($0, VibeEngine.songFit($0, spec: taste)) }
-                    .filter { $0.1 > 0 }
-                    .sorted { $0.1 > $1.1 }
-                    .map(\.0)
-                let lead = Lead(artist: seed.ref, portrait: photo.portrait, print: photo.print, songs: songs)
+                let lead = Self.lead(for: seed, photo: photo, on: vibe)
                 found[vibe] = lead
                 publish(lead, for: vibe)
             }
         }
 
-        // Someone they play, a different person per station.
-        await assign(seeds)
-        // Nobody left with a photo? Someone from the library in the vibe's genres.
-        var fromLibrary: [MoodVibe: [VibeEngine.SeedArtist]] = [:]
-        for vibe in order where found[vibe] == nil {
-            fromLibrary[vibe] = await VibeMixBuilder.librarySeeds(for: vibe, session: session)
+        // Whose turn it is: someone they play, a different person per
+        // station, and not whoever opened its last mix.
+        await assign { VibeEngine.nextLeads(self.circles[$0] ?? [], opened: opened[$0] ?? []) }
+        // Nobody? Someone else from the library in the vibe's genres.
+        await assign { await self.backupTurns($0, opened: opened[$0] ?? [], session: session) }
+        // Still nobody? Whoever opened the last mix after all.
+        await assign { vibe in
+            ((self.circles[vibe] ?? []) + (self.backups[vibe] ?? []))
+                .filter { $0.key == opened[vibe]?.last }
         }
-        await assign(fromLibrary)
         for vibe in MoodVibe.tunerStations where found[vibe] == nil { leads[vibe] = nil }
-        checked = [:]
         loadedKey = key
         loadedAt = Date()
+    }
+
+    /// Who opens `vibe`'s next mix once one has opened with `lead`: the next
+    /// whose turn it is, with a photo of someone no other station shows. Nil
+    /// when there's nobody else, or the station has moved on already.
+    func next(after lead: Lead, on vibe: MoodVibe, session: AppSession) async -> Lead? {
+        // A load under way may still hand its people to other stations.
+        while loading, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        guard leads[vibe]?.key == lead.key, let circle = circles[vibe] else { return nil }
+        var pictured = Pictured()
+        for (other, shown) in leads where other != vibe { pictured.add(shown) }
+        // Nor the same face again under another name.
+        pictured.add(lead)
+        let opened = VibeLeadRotation.noting(
+            lead.key, in: VibeLeadRotation.opened(vibe, userKey: session.account.userKey))
+        var checked: [String: Photo?] = [:]
+        let own = VibeEngine.nextLeads(circle, opened: opened).filter { !pictured.names($0) }
+        if let (seed, photo) = await firstPerson(in: own, besides: pictured, checked: &checked) {
+            return Self.lead(for: seed, photo: photo, on: vibe)
+        }
+        let backup = await backupTurns(vibe, opened: opened, session: session)
+            .filter { !pictured.names($0) }
+        if let (seed, photo) = await firstPerson(in: backup, besides: pictured, checked: &checked) {
+            return Self.lead(for: seed, photo: photo, on: vibe)
+        }
+        return nil
+    }
+
+    /// `vibe`'s backups in turn order: library artists in its genres who
+    /// aren't in its circle.
+    private func backupTurns(
+        _ vibe: MoodVibe, opened: [String], session: AppSession
+    ) async -> [VibeEngine.SeedArtist] {
+        if backups[vibe] == nil {
+            let library = await VibeMixBuilder.librarySeeds(for: vibe, session: session)
+            let own = Set((circles[vibe] ?? []).map(\.key))
+            backups[vibe] = Array(library.filter { !own.contains($0.key) }.prefix(Self.circleSize))
+        }
+        return VibeEngine.nextLeads(backups[vibe] ?? [], opened: opened)
+    }
+
+    /// A mix on `vibe` has just opened with `lead`: it's `next`'s turn now.
+    func opened(_ lead: Lead, on vibe: MoodVibe, next: Lead?, userKey: String) {
+        VibeLeadRotation.noteOpened(lead.key, vibe: vibe, userKey: userKey)
+        guard let next, leads[vibe]?.key == lead.key else { return }
+        publish(next, for: vibe)
+    }
+
+    private static func lead(
+        for seed: VibeEngine.SeedArtist, photo: Photo, on vibe: MoodVibe
+    ) -> Lead {
+        let taste = VibeEngine.taste(for: vibe)
+        let songs = seed.songs
+            .map { ($0, VibeEngine.songFit($0, spec: taste)) }
+            .filter { $0.1 > 0 }
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
+        return Lead(key: seed.key, artist: seed.ref, portrait: photo.portrait,
+                    print: photo.print, songs: songs)
     }
 
     /// Shows `lead` on `vibe`. A station still showing the last load's pick
@@ -98,13 +172,12 @@ final class VibeLeadStore: ObservableObject {
         let print: UInt64?
     }
 
-    /// Artists already looked at in this load: their photo if it shows a person.
-    private var checked: [String: Photo?] = [:]
-
-    /// The strongest of `seeds` whose photo shows a person no other station
-    /// pictures, three looked up at once.
+    /// The first of `seeds` whose photo shows a person no other station
+    /// pictures, three looked up at once. `checked` holds the artists already
+    /// looked at: their photo if it shows a person.
     private func firstPerson(
-        in seeds: [VibeEngine.SeedArtist], besides pictured: Pictured
+        in seeds: [VibeEngine.SeedArtist], besides pictured: Pictured,
+        checked: inout [String: Photo?]
     ) async -> (VibeEngine.SeedArtist, Photo)? {
         var start = 0
         while start < seeds.count {
@@ -169,6 +242,12 @@ private struct Pictured {
         people.formUnion(PersonMatch.people(in: seed.name))
         if let print { prints.append(print) }
     }
+
+    mutating func add(_ lead: VibeLeadStore.Lead) {
+        keys.insert(lead.key)
+        people.formUnion(PersonMatch.people(in: lead.artist.name))
+        if let print = lead.print { prints.append(print) }
+    }
 }
 
 private extension VibeEngine.SeedArtist {
@@ -226,8 +305,8 @@ private struct PullMask: View {
 
 /// The Vibe Tuner as the top of Home: each station is a black-and-white photo
 /// of the artist its mix opens with, washed in the vibe's colour, running edge
-/// to edge and up under the status bar. Swipe the photo or the circles to
-/// change station.
+/// to edge and up under the status bar. Swipe the photo or the circles, or tap
+/// a circle or its name, to change station.
 struct VibePortraitTuner: View {
     /// The status bar's height: the photos run up under it.
     let topInset: CGFloat
@@ -278,7 +357,7 @@ struct VibePortraitTuner: View {
         }
         .onChange(of: selected) { _, vibe in
             if page != vibe {
-                withAnimation(.smooth(duration: 0.5)) { page = vibe }
+                withAnimation(.smooth(duration: 0.3)) { page = vibe }
             }
             WidgetVibeStore.selectedVibe = vibe
             WidgetCenter.shared.reloadTimelines(ofKind: "VibeTunerWidget")
@@ -321,8 +400,11 @@ struct VibePortraitTuner: View {
                 if vibes[index] != selected { selected = vibes[index] }
             }
 
+            // Checked against the photos, not `selected`: a circle tapped while
+            // they coast away from it after a swipe still brings them back.
             TunerDial(vibes: vibes, selected: selected, scroll: scroll) { vibe in
-                guard spinning == nil else { return }
+                guard spinning == nil, vibe != page else { return }
+                withAnimation(.smooth(duration: 0.3)) { page = vibe }
                 selected = vibe
             }
             .padding(.horizontal, DromeTheme.Space.screen)
@@ -341,12 +423,27 @@ struct VibePortraitTuner: View {
     private func play(_ vibe: MoodVibe) async {
         error = nil
         spinning = vibe
-        defer { spinning = nil }
-        let opener = store.leads[vibe].map {
+        let store = store
+        let session = session
+        let lead = store.leads[vibe]
+        let userKey = session.account.userKey
+        // Who opens the next one, found while this one builds: the station
+        // moves on to them as soon as this mix starts.
+        let upNext = lead.map { lead in
+            Task { await store.next(after: lead, on: vibe, session: session) }
+        }
+        let opener = lead.map {
             MoodPlayer.Opener(artistId: $0.artist.artistId, name: $0.artist.name, songs: $0.songs)
         }
-        if !(await MoodPlayer.play(vibe, session: session, opener: opener)) {
+        let started = await MoodPlayer.play(vibe, session: session, opener: opener)
+        spinning = nil
+        guard started else {
+            upNext?.cancel()
             error = "Couldn't find tracks for that vibe — try another, or add more music."
+            return
+        }
+        if let lead, let upNext {
+            store.opened(lead, on: vibe, next: await upNext.value, userKey: userKey)
         }
     }
 }
@@ -363,6 +460,25 @@ private struct PosterPage: View {
     let topInset: CGFloat
     let gearRow: CGFloat
     let onPlay: () -> Void
+
+    /// Who the photo shows: follows `lead`, fading from one person to the next.
+    @State private var shown: VibeLeadStore.Lead?
+    /// The person before, held under the new photo until it has faded in.
+    /// (A photo fading out shows the vibe's colour through both instead.)
+    @State private var under: VibeLeadStore.Lead?
+
+    init(
+        vibe: MoodVibe, lead: VibeLeadStore.Lead?, busy: Bool,
+        topInset: CGFloat, gearRow: CGFloat, onPlay: @escaping () -> Void
+    ) {
+        self.vibe = vibe
+        self.lead = lead
+        self.busy = busy
+        self.topInset = topInset
+        self.gearRow = gearRow
+        self.onPlay = onPlay
+        _shown = State(initialValue: lead)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -398,6 +514,15 @@ private struct PosterPage: View {
         // Clipping doesn't stop taps: without this the next station's photo,
         // wider than its page, lies over this page's Play button and eats it.
         .contentShape(Rectangle())
+        .onChange(of: lead?.key) {
+            let before = shown
+            under = before
+            withAnimation(.easeInOut(duration: 0.45)) {
+                shown = lead
+            } completion: {
+                if under?.key == before?.key { under = nil }
+            }
+        }
     }
 
     /// Wider than the page so it can lag behind a swipe.
@@ -407,18 +532,32 @@ private struct PosterPage: View {
             if let name = vibe.fixedPhoto {
                 FixedPhoto(name: name, width: size.width * 1.45,
                            pageHeight: size.height, centerY: size.height * 0.42)
-            } else if let lead {
-                MonoPortrait(
-                    portrait: lead.portrait,
-                    box: CGSize(width: size.width * 1.3, height: size.height),
-                    target: CGPoint(x: 0.5, y: 0.34))
-                .transition(.opacity)
+            } else {
+                ZStack {
+                    if let under {
+                        portrait(under, size)
+                    }
+                    if let shown {
+                        portrait(shown, size)
+                            // A new person is a new picture, fading in over
+                            // the last rather than sliding into its framing.
+                            .id(shown.key)
+                            .transition(.opacity)
+                    }
+                }
             }
         }
         .frame(width: size.width, height: size.height)
         .scrollTransition(axis: .horizontal) { content, phase in
             content.offset(x: -phase.value * size.width * 0.15)
         }
+    }
+
+    private func portrait(_ lead: VibeLeadStore.Lead, _ size: CGSize) -> some View {
+        MonoPortrait(
+            portrait: lead.portrait,
+            box: CGSize(width: size.width * 1.3, height: size.height),
+            target: CGPoint(x: 0.5, y: 0.34))
     }
 
     /// Dark under the clock and the gear, easing into the photo; then the
@@ -578,53 +717,83 @@ private struct TunerDial: View {
     static let bottomInset: CGFloat = 6
 
     var body: some View {
-        VStack(spacing: 6) {
-            GeometryReader { geo in
-                let width = geo.size.width
-                let slot = width / CGFloat(max(vibes.count, 1))
-                let (i, j, t) = scroll.between(vibes.count)
-                let position = CGFloat(i) + CGFloat(t)
+        GeometryReader { geo in
+            let width = geo.size.width
+            let slot = width / CGFloat(max(vibes.count, 1))
+            let (i, j, t) = scroll.between(vibes.count)
+            let glide = Self.glide(t)
+            let position = Double(i) + glide
+            VStack(spacing: 6) {
                 ZStack(alignment: .leading) {
                     Circle()
-                        .stroke(vibes[i].ink.mix(with: vibes[j].ink, by: t), lineWidth: 2.5)
+                        .stroke(vibes[i].ink.mix(with: vibes[j].ink, by: glide), lineWidth: 2.5)
                         .frame(width: Self.ring, height: Self.ring)
-                        .offset(x: slot * position + (slot - Self.ring) / 2)
+                        .offset(x: slot * CGFloat(position) + (slot - Self.ring) / 2)
                     HStack(spacing: 0) {
-                        ForEach(vibes) { vibe in
-                            station(vibe)
+                        ForEach(Array(vibes.enumerated()), id: \.element) { index, vibe in
+                            station(vibe, lit: Self.lit(index, at: position))
                                 .frame(width: slot, height: Self.ring)
                         }
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(scrub(width: width))
-            }
-            .frame(height: Self.ring)
-            HStack(spacing: 0) {
-                ForEach(vibes) { vibe in
-                    Text(vibe.shortLabel)
-                        .font(.caption.weight(vibe == selected ? .bold : .medium))
-                        .foregroundStyle(vibe == selected ? vibe.ink : Color.white.opacity(0.5))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity)
+                .frame(height: Self.ring)
+                HStack(spacing: 0) {
+                    ForEach(Array(vibes.enumerated()), id: \.element) { index, vibe in
+                        let lit = Self.lit(index, at: position)
+                        Text(vibe.shortLabel)
+                            .font(.caption.weight(lit > 0.5 ? .bold : .medium))
+                            .foregroundStyle(Color.white.opacity(0.5).mix(with: vibe.ink, by: lit))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
+                .frame(height: Self.label)
+                .accessibilityHidden(true)
             }
-            .frame(height: Self.label)
-            .accessibilityHidden(true)
+            // The whole column answers a tap, the name under a circle too, and
+            // a drag along it. A drag up or down is left to Home's scroll.
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { location in
+                select(atX: location.x, width: width)
+            }
+            .gesture(SidewaysDrag { x in select(atX: x, width: width) })
         }
-        .animation(.easeOut(duration: 0.2), value: selected)
+        .frame(height: Self.height)
     }
 
-    private func station(_ vibe: MoodVibe) -> some View {
+    /// How far the ring has got from one station to the next when the photos
+    /// are `t` of the way: it lingers at a circle, crosses the gap quickly,
+    /// and is all but there while the photo is still settling.
+    static func glide(_ t: Double) -> Double {
+        t - 0.6 * sin(2 * .pi * t) / (2 * .pi)
+    }
+
+    /// How lit a station is with the ring at `position`: fully under it,
+    /// fading out as it moves to a neighbour.
+    static func lit(_ index: Int, at position: Double) -> Double {
+        max(0, 1 - abs(position - Double(index)))
+    }
+
+    /// The circle's colour follows the ring as it moves, not the station
+    /// picked once the photos come to rest.
+    private func station(_ vibe: MoodVibe, lit: Double) -> some View {
         let on = vibe == selected
         return Image(systemName: vibe.symbol)
             .font(.system(size: 19, weight: .semibold))
-            .foregroundStyle(on ? vibe.ink : Color.white.opacity(0.7))
+            .foregroundStyle(Color.white.opacity(0.7).mix(with: vibe.ink, by: lit))
             .frame(width: Self.dot, height: Self.dot)
-            .background(on ? vibe.ink.opacity(0.16) : Color.white.opacity(0.07), in: Circle())
+            .background {
+                ZStack {
+                    Circle().fill(Color.white.opacity(0.07)).opacity(1 - lit)
+                    Circle().fill(vibe.ink.opacity(0.16)).opacity(lit)
+                }
+            }
             .overlay {
-                Circle().stroke(on ? vibe.ink.opacity(0.45) : Color.white.opacity(0.12), lineWidth: 1)
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 1).opacity(1 - lit)
+                    Circle().stroke(vibe.ink.opacity(0.45), lineWidth: 1).opacity(lit)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -634,22 +803,41 @@ private struct TunerDial: View {
             .accessibilityAction { onSelect(vibe) }
     }
 
-    private func scrub(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                guard hypot(value.translation.width, value.translation.height) >= 6 else { return }
-                select(atX: value.location.x, width: width)
-            }
-            .onEnded { value in
-                if hypot(value.translation.width, value.translation.height) < 6 {
-                    select(atX: value.location.x, width: width)
-                }
-            }
-    }
-
+    /// Hands on the station under `x` every time; the tuner skips the one it
+    /// is already on. Mid-drag, `selected` here can be a station behind.
     private func select(atX x: CGFloat, width: CGFloat) {
         guard width > 0, !vibes.isEmpty else { return }
         let index = min(max(Int(x / width * CGFloat(vibes.count)), 0), vibes.count - 1)
-        if vibes[index] != selected { onSelect(vibes[index]) }
+        onSelect(vibes[index])
+    }
+}
+
+/// A drag along the dial that only starts sideways. A SwiftUI drag here would
+/// take any finger put down on the circles, so Home couldn't be scrolled from
+/// them; this one gives up straight away on a drag up or down.
+private struct SidewaysDrag: UIGestureRecognizerRepresentable {
+    let onMove: (CGFloat) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        guard recognizer.state == .began || recognizer.state == .changed else { return }
+        onMove(context.converter.localLocation.x)
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
     }
 }

@@ -130,6 +130,11 @@ struct MainTabView: View {
             // Hide Home / tabs from the accessibility tree while NP is up.
             .accessibilityHidden(isNowPlayingPresented)
             .allowsHitTesting(!isNowPlayingPresented)
+            // The mini player's spring stays on the tabs. On the outer stack it
+            // also caught a full player that was closing as its book stopped,
+            // and animated that player's emptied cover and titles on the way out.
+            // No keyboard-driven layout animation — height collapse is instant above.
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: activeMiniPlayer)
 
             if showNowPlaying {
                 // Offset lives on the stack inside NowPlayingView so the whole
@@ -211,8 +216,6 @@ struct MainTabView: View {
             }
         }
         .onAppear { identify.consumePendingRequest() }
-        // No keyboard-driven layout animation — height collapse is instant above.
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: activeMiniPlayer)
         .alert(
             "Switch playback?",
             isPresented: switchPromptBinding
@@ -274,6 +277,33 @@ struct MainTabView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
             router.selectTab(.library)
+        }
+        // A challenge link was opened: show the Arcade, which starts it.
+        .onReceive(ArcadeStore.shared.$pendingOpen.compactMap { $0 }) { _ in
+            var txn = Transaction()
+            txn.disablesAnimations = true
+            withTransaction(txn) {
+                showNowPlaying = false
+                showPodcastNowPlaying = false
+                showAudiobookNowPlaying = false
+            }
+            UserDefaults.standard.set(ListenView.Section.arcade.rawValue, forKey: "listen.section")
+            NotificationCenter.default.post(name: .dromeOpenListenSection, object: ListenView.Section.arcade.rawValue)
+            router.selectTab(.podcasts)
+        }
+        .task(id: session.account.userKey) {
+            ArcadeStore.shared.bind(userKey: session.account.userKey)
+        }
+        // A shared show, book or station was opened.
+        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenItem)) { _ in
+            var txn = Transaction()
+            txn.disablesAnimations = true
+            withTransaction(txn) {
+                showNowPlaying = false
+                showPodcastNowPlaying = false
+                showAudiobookNowPlaying = false
+            }
+            router.selectTab(.podcasts)
         }
         // Do not auto-present Now Playing on foreground — `isPlaying` races with
         // AVPlayer restore, so the sheet either never appeared or slid in after

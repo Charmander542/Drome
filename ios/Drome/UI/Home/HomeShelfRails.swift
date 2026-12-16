@@ -169,6 +169,8 @@ final class HomeShelves: ObservableObject {
                     let fetched = await PlaybackResilience.withDeadline(seconds: 8) {
                         try? await client.artist(id: id)
                     } ?? nil
+                    // Their page then opens with its albums already drawn.
+                    if let fetched { LibraryDetailCache.seed(artist: fetched) }
                     return fetched.map { (id, $0.name, $0.coverArt) }
                 }
             }
@@ -238,13 +240,14 @@ struct FavoriteArtistsRail: View {
     let title: String
     let artists: [FavoriteArtist]
 
-    private static let size: CGFloat = 104
+    /// As wide as the covers on the other Home shelves.
+    private static let size: CGFloat = 150
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HomeSectionHeader(title: title, showsChevron: false)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(artists) { artist in
                         NavigationLink {
                             ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
@@ -258,6 +261,10 @@ struct FavoriteArtistsRail: View {
                                     .multilineTextAlignment(.center)
                                     .frame(width: Self.size)
                             }
+                            // The whole cell answers: a plain-style link only
+                            // takes taps on what's drawn, so the gap under the
+                            // circle, its corners and around a short name missed.
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .hoverEffectDisabled()
