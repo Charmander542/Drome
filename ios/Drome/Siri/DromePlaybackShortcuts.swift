@@ -208,8 +208,10 @@ struct PlayRandomIntent: AudioPlaybackIntent {
     }
 }
 
+/// Lift (the `hype` station; the type keeps its old name so saved shortcuts
+/// still find it).
 struct PlayHypeIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "Play Hype"
+    static var title: LocalizedStringResource = "Play Lift"
     static var openAppWhenRun = true
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let result = await DromePlaybackCommands.play(vibe: .hype)

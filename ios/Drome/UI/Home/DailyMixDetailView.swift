@@ -87,6 +87,12 @@ struct DailyMixDetailView: View {
                         .dromeHideListSeparators()
                 }
 
+                if MixMoment.shelf(of: mix.id) == .weather {
+                    WeatherAttributionView()
+                        .listRowBackground(Color.clear)
+                        .dromeHideListSeparators()
+                }
+
                 if let savesAs, !allSongs.isEmpty {
                     saveRow(mix, name: savesAs)
                         .listRowBackground(Color.clear)

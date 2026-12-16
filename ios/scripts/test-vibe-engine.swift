@@ -431,7 +431,7 @@ func testFeedbackMemory() {
 @MainActor
 func testStationsAndLabels() {
     check(MoodVibe.tunerStations == [.hype, .feelGood, .chill, .heartbreak, .focus],
-          "the in-app dial is Hype, Happy, Chill, Hurt, Focus")
+          "the in-app dial is Lift, Happy, Chill, Hurt, Focus")
     check(!MoodVibe.tunerStations.contains(.lucky) && !MoodVibe.tunerStations.contains(.lateNight),
           "Lucky and Late Night are off the in-app dial")
     check(MoodVibe.spectrum.count == MoodVibe.allCases.count, "the widget keeps every station")
@@ -442,7 +442,11 @@ func testStationsAndLabels() {
     }
     check(!MoodVibe.focus.blurb.contains("clasical"), "Focus blurb typo is fixed")
 
-    check(VibeFeedbackStore.vibe(forMixLabel: "Hype") == .hype, "tuner label → vibe")
+    check(VibeFeedbackStore.vibe(forMixLabel: "Lift") == .hype, "tuner label → vibe")
+    check(VibeFeedbackStore.vibe(forMixLabel: "Hype") == .hype,
+          "mixes played as Hype still count toward Lift")
+    check(VibeFeedbackStore.mixLabels(for: .hype).contains("Hype"),
+          "Lift reads plays logged under its old name")
     check(VibeFeedbackStore.vibe(forMixLabel: "Lucky") == nil, "Lucky never learns")
     check(VibeFeedbackStore.vibe(forMixLabel: "Morning Mix") == .feelGood, "time-of-day card → its vibe")
     check(VibeFeedbackStore.vibe(forMixLabel: "Instant Mix") == nil, "other mixes don't count")
@@ -501,6 +505,66 @@ func testAnalyzerMoodTags() {
     }
 }
 
+/// A library drome-audio-tag has been through: tempo, loudness and moods on
+/// nearly every song at once.
+func testTaggedLibrary() {
+    let focus = VibeEngine.taste(for: .focus)
+    let jazzRG: [String: Any] = ["trackGain": -1.0, "trackPeak": 0.7]
+    // Heard by the tagger, not called instrumental: a singer, so not Focus.
+    let vocalJazz = song("v1", "Blue Moon", artist: "Rowan", genre: "Jazz",
+                         extra: ["bpm": 100, "replayGain": jazzRG, "moods": ["relaxed", "acoustic"]])
+    check(!VibeEngine.passesHardGate(vocalJazz, spec: focus), "vocal jazz the tagger heard stays out of Focus")
+    let trio = song("v2", "Blue Moon", artist: "Rowan", genre: "Jazz",
+                    extra: ["bpm": 100, "replayGain": jazzRG, "moods": ["instrumental", "relaxed"]])
+    check(VibeEngine.passesHardGate(trio, spec: focus), "tagged instrumental jazz plays on Focus")
+    let untagged = song("v3", "Blue Moon", artist: "Rowan", genre: "Jazz")
+    check(VibeEngine.passesHardGate(untagged, spec: focus), "an untagged library still gets jazz on Focus")
+    let version = song("v4", "Blue Moon (Instrumental)", artist: "Rowan", genre: "Jazz",
+                       extra: ["moods": ["relaxed"]])
+    check(VibeEngine.passesHardGate(version, spec: focus), "an instrumental version plays on Focus")
+    let violin = song("v5", "Partita No. 2", artist: "Rowan", genre: "Classical",
+                      extra: ["moods": ["relaxed", "acoustic"]])
+    check(VibeEngine.passesHardGate(violin, spec: focus),
+          "classical stays instrumental when the tagger hesitates (strings can sound like a voice)")
+
+    // Loud masters are the norm: loudness only lowers the energy guess.
+    let loud: [String: Any] = ["trackGain": -9.5, "trackPeak": 0.99]
+    let quiet: [String: Any] = ["trackGain": -2.0, "trackPeak": 0.6]
+    let bare = song("c1", "Gravel Road", artist: "Wren", genre: "Country", extra: ["bpm": 100])
+    let mastered = song("c2", "Gravel Road", artist: "Wren", genre: "Country",
+                        extra: ["bpm": 100, "replayGain": loud])
+    let soft = song("c3", "Gravel Road", artist: "Wren", genre: "Country",
+                    extra: ["bpm": 100, "replayGain": quiet])
+    let eBare = VibeEngine.estimatedEnergy(bare, genre: "Country")
+    check(near(VibeEngine.estimatedEnergy(mastered, genre: "Country"), eBare),
+          "a loud master doesn't raise the energy guess")
+    check(VibeEngine.estimatedEnergy(soft, genre: "Country") < eBare - 0.05, "a quiet master lowers it")
+    check(VibeEngine.passesHardGate(mastered, spec: VibeEngine.taste(for: .chill)),
+          "a loud mid-tempo country song still plays on Chill")
+    let banger = song("p1", "Neon", artist: "Kit", genre: "Pop",
+                      extra: ["bpm": 122, "replayGain": ["trackGain": -11.0, "trackPeak": 0.99],
+                              "moods": ["party", "danceable", "happy"]])
+    let lift = VibeEngine.taste(for: .hype)
+    check(lift.energy.contains(VibeEngine.estimatedEnergy(banger, genre: "Pop")),
+          "a tagged party banger sits in Lift's band")
+
+    // Reggae: happy, relaxed and danceable — the moods cancel, so Happy keeps it.
+    check(near(VibeEngine.moodEnergyNudge(["danceable"]), 0.12), "danceable nudges energy up")
+    let reggae = song("r1", "Island Morning", artist: "Moss", genre: "Reggae",
+                      extra: ["bpm": 76, "replayGain": ["trackGain": -8.0, "trackPeak": 0.99],
+                              "moods": ["happy", "relaxed", "danceable"]])
+    check(VibeEngine.passesHardGate(reggae, spec: VibeEngine.taste(for: .feelGood)), "happy reggae plays on Happy")
+    check(VibeEngine.passesHardGate(reggae, spec: VibeEngine.taste(for: .chill)), "and on Chill")
+
+    // Aggressive isn't feel-good; relaxed is late-night.
+    let angry = song("a1", "Iron", artist: "Flint", genre: "Hip-Hop", extra: ["moods": ["aggressive"]])
+    check(VibeEngine.cueMultiplier(angry, spec: VibeEngine.taste(for: .feelGood)) < 1,
+          "Happy leans away from aggressive songs")
+    let mellow = song("n1", "Porchlight", artist: "Fern", genre: "Soul", extra: ["moods": ["relaxed"]])
+    check(VibeEngine.cueMultiplier(mellow, spec: VibeEngine.taste(for: .lateNight)) > 1,
+          "relaxed is a Late Night cue")
+}
+
 @main
 struct VibeEngineTests {
     @MainActor
@@ -514,6 +578,7 @@ struct VibeEngineTests {
         testFeedbackMemory()
         testStationsAndLabels()
         testAnalyzerMoodTags()
+        testTaggedLibrary()
         if failures > 0 {
             fputs("\(failures) vibe engine check(s) failed\n", stderr)
             exit(1)

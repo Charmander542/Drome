@@ -24,8 +24,10 @@ struct HomeView: View {
     @State private var scrollToTopToken = 0
     @State private var showTunePrompt = false
     @State private var showTuneSheet = false
+    @State private var screen = ScreenMetrics.window
     @StateObject private var handoffs = HandoffInbox()
     @StateObject private var housemates = HousematesShelf()
+    @StateObject private var shelves = HomeShelves()
     @Environment(\.scenePhase) private var scenePhase
     /// Home stays mounted behind the other tabs (MainTabView's ZStack), so
     /// `.task` runs once per login. Aura's TabView reloads Home each time
@@ -42,21 +44,18 @@ struct HomeView: View {
     private var visibleMixes: [DailyMix] {
         hasCompanion ? dailyMixes : dailyMixes.filter { $0.id != "mfy.newpicks" }
     }
-    private var onPublicDemo: Bool { session.account.isPublicDemo }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: DromeTheme.Space.stack) {
-                    // No wordmark: Vibe Tuner is the first thing on Home, sitting just
-                    // under the sticky Settings gear.
-                    Color.clear.frame(height: gearClearance).id("home-top")
-
-                    if onPublicDemo && !hasCompanion {
-                        streamingOnlyBanner
-                    }
-
-                    VibeTuner()
+                    // No wordmark: the Vibe Tuner is the top of Home, its photo
+                    // running up under the status bar and the sticky Settings gear.
+                    VibePortraitTuner(
+                        topInset: screen.top,
+                        gearRow: settingsGearSize + 8,
+                        height: min(max(screen.height * 0.66, 460), 590))
+                    .id("home-top")
 
                     if showTunePrompt {
                         tunePromptCard
@@ -110,6 +109,18 @@ struct HomeView: View {
                         HomeRailPlaceholder(title: "New in your library")
                     }
 
+                    if shelves.favoriteArtists.count >= FavoriteArtists.minimum {
+                        FavoriteArtistsRail(
+                            title: "Your favorite artists",
+                            artists: shelves.favoriteArtists)
+                    }
+
+                    if !shelves.randomAlbums.isEmpty {
+                        HorizontalAlbumRail(title: "Random albums", albums: shelves.randomAlbums)
+                    } else if shelves.dealingRandom {
+                        HomeRailPlaceholder(title: "Random albums")
+                    }
+
                     if let error, recentEntries.isEmpty && newest.isEmpty {
                         if dynamicTypeSize.isAccessibilitySize {
                             ErrorStateView(message: error, expandsToFill: false) {
@@ -141,6 +152,8 @@ struct HomeView: View {
                 .animation(nil, value: homePlaylists.count)
                 .animation(nil, value: newest.count)
                 .animation(nil, value: dailyMixes.count)
+                .animation(nil, value: shelves.favoriteArtists.count)
+                .animation(nil, value: shelves.randomAlbums.count)
             }
             .onChange(of: scrollToTopToken) { _, _ in
                 withAnimation(.easeOut(duration: 0.25)) {
@@ -148,11 +161,21 @@ struct HomeView: View {
                 }
             }
         }
+        .onGeometryChange(for: ScreenMetrics.self) { proxy in
+            ScreenMetrics(
+                top: proxy.safeAreaInsets.top,
+                height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom)
+        } action: { screen = $0 }
         .overlay(alignment: .topTrailing) {
             stickySettingsButton
         }
         .task(id: session.id) { await loadAll(force: false) }
-        .refreshable { await loadAll(force: true) }
+        .refreshable {
+            // Its own task: SwiftUI cancels the refresh's task when a rail
+            // changes mid-refresh (a new Random albums deal), which silently
+            // dropped whatever was still loading.
+            await Task { await loadAll(force: true) }.value
+        }
         .onChange(of: scenePhase) { _, phase in
             // Pick up songs sent while the app was in the background.
             guard phase == .active else { return }
@@ -162,11 +185,17 @@ struct HomeView: View {
             // while the app stayed alive never showed up. The 60s cache
             // throttle in loadHome keeps this cheap.
             Task { await loadHome(force: false) }
+            // Swap the time-of-day / season / weather card if the clock, the
+            // calendar or the sky moved on while the app sat in the background
+            // (a no-op when nothing did; weather is read at most hourly).
+            Task { await loadMixes(force: false) }
+            Task { await shelves.refreshFavorites(session) }
         }
         .onChange(of: isSelected) { _, selected in
             // Back on Home: pick up albums added since (60 s throttle in loadHome).
             guard selected else { return }
             Task { await loadHome(force: false) }
+            Task { await shelves.refreshFavorites(session) }
         }
         .task(id: isSelected && scenePhase == .active) {
             // Sitting on Home with the app open: check now and then, so new
@@ -185,6 +214,7 @@ struct HomeView: View {
             let listen = NonMusicCatalog.shared
             newest = listen.music(newest)
             dailyMixes = listen.music(dailyMixes)
+            shelves.dropListen()
             recentEntries = recentEntries.filter { entry in
                 switch entry {
                 case .song(let song): return !listen.contains(song)
@@ -193,6 +223,13 @@ struct HomeView: View {
                 }
             }
             Task { await loadMixes(force: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeMadeForYouRebuilt)) { note in
+            // Settings changed what the shelf holds (weather on, packs off…):
+            // show the rebuilt shelf as it is, even if it has fewer packs.
+            guard note.userInfo?["userKey"] as? String == session.account.userKey,
+                  let built = note.userInfo?["mixes"] as? [DailyMix] else { return }
+            applySettingsShelf(built)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeLibraryIndexUpdated)) { note in
             // Navidrome finished a scan with new music — refetch newest now.
@@ -256,26 +293,19 @@ struct HomeView: View {
         .accessibilityLabel("Settings")
     }
 
-    /// Height of the top spacer so the first card starts just below the gear
-    /// (gear + its padding + an 8pt gap), after the stack's own spacing.
-    private var gearClearance: CGFloat {
-        max(0, settingsGearSize + 8 + 8 - DromeTheme.Space.stack)
-    }
+    /// The status bar's height and the whole screen's, which size the tuner.
+    private struct ScreenMetrics: Equatable {
+        var top: CGFloat
+        var height: CGFloat
 
-    private var streamingOnlyBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .foregroundStyle(DromeTheme.accent)
-            Text("Demo mode — streaming only. Wishlist and Spotify search stay off without a companion.")
-                .font(.caption)
-                .foregroundStyle(DromeTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
+        /// The key window's, until Home's first layout reports its own.
+        static var window: ScreenMetrics {
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+                .first
+            return ScreenMetrics(top: window?.safeAreaInsets.top ?? 59,
+                                 height: window?.bounds.height ?? 852)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DromeTheme.elevated.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.horizontal, 16)
-        .accessibilityIdentifier("drome.home.demo-banner")
     }
 
     private func dismissHomeSheets() {
@@ -290,10 +320,12 @@ struct HomeView: View {
         async let mixes: Void = loadMixes(force: force)
         async let inbox: Void = handoffs.refresh(session.wishlist, sessionKey: session.account.userKey)
         async let shelf: Void = housemates.refresh(session)
+        async let library: Void = shelves.load(session, force: force)
         await home
         await mixes
         await inbox
         await shelf
+        await library
         refreshTunePrompt()
     }
 
@@ -468,11 +500,7 @@ struct HomeView: View {
             let disk = HomeRailCache.mixes(userKey: userKey)
             // Prefer current shelf ids; skip legacy vibe/genre/Nonstop cards.
             let usable: ([DailyMix]) -> [DailyMix] = { mixes in
-                mixes.filter {
-                    $0.id.hasPrefix("daily-")
-                        || $0.id.hasPrefix("mfy.daypart.")
-                        || $0.id == "mfy.newpicks"
-                }
+                mixes.filter { MadeForYouStore.isShelfCard($0.id) }
             }
             let seedLocal = usable(local)
             let seedDisk = usable(disk?.mixes ?? [])
@@ -495,11 +523,12 @@ struct HomeView: View {
         // Stick with the painted shelf unless pull-to-refresh or the MFY cache is stale.
         if !force, !dailyMixes.isEmpty,
            dailyMixes.contains(where: {
-               $0.id.hasPrefix("daily-") || $0.id.hasPrefix("mfy.daypart.")
+               MadeForYouStore.isShelfCard($0.id) && $0.id != "mfy.newpicks"
            }),
            MadeForYouStore.generatedAt(userKey: userKey) != nil,
            !(MadeForYouStore.cached(userKey: userKey).isEmpty) {
-            // Still allow a quiet daypart / New Picks patch without reshuffling packs.
+            // Still allow a quiet time-of-day / season / weather / New Picks patch
+            // without reshuffling packs.
             let built = await MadeForYouStore.refreshIfNeeded(session: session)
             applyMixesIfStable(built)
             return
@@ -526,11 +555,7 @@ struct HomeView: View {
     /// Update the rail only when the shelf identity is meaningfully better — never
     /// flash away Daily Mix packs because OOR / network flake shrunk the list.
     private func applyMixesIfStable(_ built: [DailyMix]) {
-        let next = built.filter {
-            $0.id.hasPrefix("daily-")
-                || $0.id.hasPrefix("mfy.daypart.")
-                || $0.id == "mfy.newpicks"
-        }
+        let next = built.filter { MadeForYouStore.isShelfCard($0.id) }
         guard !next.isEmpty else { return }
 
         let previousPacks = dailyMixes.filter { $0.id.hasPrefix("daily-") }.count
@@ -540,16 +565,11 @@ struct HomeView: View {
         let listen = NonMusicCatalog.shared
         let oldHadListen = dailyMixes.contains { $0.songs.contains(where: listen.contains) }
         if !dailyMixes.isEmpty, nextPacks < previousPacks, previousPacks > 0, !oldHadListen {
-            // Allow daypart / New Picks patches while keeping existing packs.
-            var merged = dailyMixes.filter { $0.id.hasPrefix("daily-") }
-            if let daypart = next.first(where: { $0.id.hasPrefix("mfy.daypart.") }) {
-                merged.removeAll { $0.id.hasPrefix("mfy.daypart.") }
-                merged.insert(daypart, at: 0)
-            }
-            if let picks = next.first(where: { $0.id == "mfy.newpicks" }) {
-                merged.removeAll { $0.id == "mfy.newpicks" }
-                merged.append(picks)
-            }
+            // Take the new time-of-day / season / weather / New Picks cards
+            // while keeping the existing packs.
+            let merged = MadeForYouStore.shelfOrder(
+                dailyMixes.filter { $0.id.hasPrefix("daily-") }
+                    + next.filter { !$0.id.hasPrefix("daily-") })
             if merged.map(\.id) != dailyMixes.map(\.id)
                 || merged.map(\.contentSignature) != dailyMixes.map(\.contentSignature) {
                 dailyMixes = merged
@@ -569,6 +589,21 @@ struct HomeView: View {
         dailyMixes = next
         dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
         mixesError = nil
+        warmMixCovers(next)
+    }
+
+    /// A shelf rebuilt for a settings change. A failed rebuild hands back the
+    /// old shelf, so an empty one means every card is off.
+    private func applySettingsShelf(_ built: [DailyMix]) {
+        let next = built.filter { MadeForYouStore.isShelfCard($0.id) }
+        guard next.map(\.id) != dailyMixes.map(\.id)
+            || next.map(\.contentSignature) != dailyMixes.map(\.contentSignature) else { return }
+        dailyMixes = next
+        dailyMixesDate = MadeForYouStore.Daypart.current.rawValue
+        mixesError = next.isEmpty
+            ? (MadeForYouPreferences.anyShelfEnabled
+                ? "No mixes yet" : "Turn on mixes in Settings → Made for you")
+            : nil
         warmMixCovers(next)
     }
 

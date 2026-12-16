@@ -99,7 +99,7 @@ enum VibeEngine {
                 titleBoost: ["night", "midnight", "moon", "sleep", "dream*", "quiet",
                              "stars", "lullaby", "slow", "rain", "blue", "late"],
                 titleAvoid: partyCues + ["remix"],
-                moods: ["calm", "romantic", "sensual", "dreamy", "mellow", "melancholic"],
+                moods: ["calm", "relaxed", "romantic", "sensual", "dreamy", "mellow", "melancholic"],
                 moodAvoid: ["aggressive", "party", "energetic"],
                 durationBias: .none)
         case .chill:
@@ -155,7 +155,7 @@ enum VibeEngine {
                 titleAvoid: sadCues + ["dead", "die"],
                 moods: ["happy", "upbeat", "joyful", "cheerful", "uplifting", "fun", "party",
                         "danceable"],
-                moodAvoid: ["sad", "melancholic", "melancholy", "dark", "angry"],
+                moodAvoid: ["sad", "melancholic", "melancholy", "dark", "angry", "aggressive"],
                 durationBias: .none,
                 cueWeight: 2.0)
         case .hype:
@@ -166,9 +166,12 @@ enum VibeEngine {
                         "Electronic", "Rock", "Punk", "Metal"],
                 energy: 0.62...1.0,
                 vocals: .either,
+                // Lift: a workout station, so gym words count as much as loud ones.
                 titleBoost: ["fire", "run", "go", "up", "power", "wild", "loud", "hype",
                              "rage", "jump", "bounce", "turn up", "energy", "beast",
-                             "fight", "war", "boss", "riot", "party"],
+                             "fight", "war", "boss", "riot", "party", "workout", "gym",
+                             "lift", "pump", "stronger", "harder", "sweat", "grind",
+                             "champion", "unstoppable", "warrior", "go hard"],
                 titleAvoid: ["lullaby", "nocturne", "adagio", "sleep", "acoustic",
                              "ballad", "unplugged", "piano version", "stripped"],
                 moods: ["energetic", "aggressive", "party", "intense", "powerful", "angry",
@@ -271,8 +274,21 @@ enum VibeEngine {
         limit: Int = 24
     ) -> [SeedArtist] {
         guard vibe != .lucky else { return [] }
-        let spec = taste(for: vibe)
+        return seedArtists(
+            spec: taste(for: vibe), plays: plays, memory: memory, feedback: feedback,
+            now: now, limit: limit)
+    }
 
+    /// This listener's artists that fit `spec` (a station's taste, or a Made
+    /// for you season / weather card's), strongest first.
+    static func seedArtists(
+        spec: Taste,
+        plays: [Play],
+        memory: ListenerMemory = .empty,
+        feedback: VibeFeedback = .empty,
+        now: TimeInterval = Date().timeIntervalSince1970,
+        limit: Int = 24
+    ) -> [SeedArtist] {
         struct Tally {
             var id: String?
             var name: String
@@ -332,8 +348,21 @@ enum VibeEngine {
         expandNeighbors: Int = 2,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> Lanes? {
+        chooseLanes(
+            seeds, prefer: taste(for: vibe).prefer, expandPrimary: expandPrimary,
+            expandNeighbors: expandNeighbors, random: random)
+    }
+
+    /// `chooseLanes(_:vibe:)` for any taste: the room is one of `prefer`'s
+    /// genres when the listener plays one.
+    static func chooseLanes(
+        _ seeds: [SeedArtist],
+        prefer: Set<String>,
+        expandPrimary: Int = 5,
+        expandNeighbors: Int = 2,
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> Lanes? {
         guard !seeds.isEmpty else { return nil }
-        let prefer = taste(for: vibe).prefer
         var laneWeight: [String: Double] = [:]
         for seed in seeds { laneWeight[seed.genre, default: 0] += seed.strength }
         let ranked = laneWeight.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
@@ -370,8 +399,23 @@ enum VibeEngine {
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Song] {
         guard vibe != .lucky else { return [] }
-        let spec = taste(for: vibe)
+        return pickConnected(
+            spec: taste(for: vibe), candidates: candidates, lanes: lanes, excluded: excluded,
+            memory: memory, feedback: feedback, count: count, now: now, random: random)
+    }
 
+    /// `pickConnected(vibe:…)` held to any taste.
+    static func pickConnected(
+        spec: Taste,
+        candidates: [Candidate],
+        lanes: Lanes?,
+        excluded: Set<String>,
+        memory: ListenerMemory = .empty,
+        feedback: VibeFeedback = .empty,
+        count: Int = mixLength,
+        now: TimeInterval = Date().timeIntervalSince1970,
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Song] {
         // Same song from two sources: the closer source wins. Then one version
         // per song, so a remaster and the original don't both turn up.
         var best: [String: Candidate] = [:]
@@ -411,7 +455,7 @@ enum VibeEngine {
 
         let sampled = weightedSample(scored, count: count, perArtist: max(2, count / 13), random: random)
         let weights = Dictionary(scored.map { ($0.0.id, $0.1) }, uniquingKeysWith: { a, _ in a })
-        return sequence(sampled, vibe: vibe, weights: weights)
+        return sequence(sampled, strictGenre: true, weights: weights)
     }
 
     /// In the lane: full weight. Next door: most of it. Elsewhere: a little,
@@ -437,13 +481,29 @@ enum VibeEngine {
         feedback: VibeFeedback = .empty,
         count: Int = mixLength
     ) -> [Song] {
+        if vibe == .lucky {
+            let pool = songs.filter { !excluded.contains($0.id) }.uniquedByID()
+            return Array(pool.shuffled().prefix(max(1, count)))
+        }
+        return pick(
+            spec: taste(for: vibe), strict: vibe == .focus, from: songs, excluded: excluded,
+            memory: memory, feedback: feedback, count: count)
+    }
+
+    /// `pick(vibe:…)` held to any taste. `strict` never falls back to loose
+    /// genre matches (Focus: untagged pop breaks an instrumental mix).
+    static func pick(
+        spec: Taste,
+        strict: Bool = false,
+        from songs: [Song],
+        excluded: Set<String>,
+        memory: ListenerMemory = .empty,
+        feedback: VibeFeedback = .empty,
+        count: Int = mixLength
+    ) -> [Song] {
         let limit = max(1, count)
         let pool = songs.filter { !excluded.contains($0.id) }.uniquedByID()
         guard !pool.isEmpty else { return [] }
-        if vibe == .lucky {
-            return Array(pool.shuffled().prefix(limit))
-        }
-        let spec = taste(for: vibe)
 
         // Prefer hard-gated fits. Never fall back to the full pool (that used to
         // re-admit avoid-genre tracks from untagged random pulls).
@@ -468,7 +528,7 @@ enum VibeEngine {
             candidatePool = hard
         } else if !preferred.isEmpty {
             candidatePool = preferred
-        } else if vibe == .focus {
+        } else if strict {
             // Focus stays strict — soft untagged junk breaks the instrumental vibe.
             candidatePool = hard.isEmpty ? preferred : hard
         } else {
@@ -500,7 +560,7 @@ enum VibeEngine {
         }
         // Weighted random sample — not "always the same top band shuffled".
         let sampled = weightedSample(scored, count: limit, perArtist: max(3, limit / 10))
-        return sequence(sampled, vibe: vibe, weights: Dictionary(scored.map { ($0.0.id, $0.1) }, uniquingKeysWith: { a, _ in a }))
+        return sequence(sampled, strictGenre: true, weights: Dictionary(scored.map { ($0.0.id, $0.1) }, uniquingKeysWith: { a, _ in a }))
     }
 
     /// Inside a vibe, lean toward artists and genres this listener actually plays.
@@ -517,6 +577,12 @@ enum VibeEngine {
 
     /// Walk the chosen set so energy and genre don't lurch between songs.
     static func sequence(_ songs: [Song], vibe: MoodVibe, weights: [String: Double]) -> [Song] {
+        sequence(songs, strictGenre: vibe != .lucky, weights: weights)
+    }
+
+    /// `strictGenre`: keep neighbours in one genre room. Off for Lucky, and
+    /// for holiday cards that run across every genre.
+    static func sequence(_ songs: [Song], strictGenre: Bool, weights: [String: Double]) -> [Song] {
         let tracks = songs.map { song -> FlowTrack in
             let genre = normalizedGenre(song) ?? ""
             let energy = estimatedEnergy(song, genre: genre.isEmpty ? nil : genre)
@@ -529,7 +595,7 @@ enum VibeEngine {
                 year: song.year ?? 0,
                 weight: weights[song.id] ?? 0.4)
         }
-        let ordered = SessionFlow.arrange(tracks, strictGenre: vibe != .lucky)
+        let ordered = SessionFlow.arrange(tracks, strictGenre: strictGenre)
         var byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let sequenced = ordered.compactMap { byID.removeValue(forKey: $0.id) }
         if sequenced.count == songs.count { return sequenced }
@@ -723,7 +789,10 @@ enum VibeEngine {
             e = (e + keyed) / 2
         }
         if let tempo = tempoEnergy(song.bpm) { e = e * 0.7 + tempo * 0.3 }
-        if let loud = loudnessEnergy(song.replayGain) { e = e * 0.75 + loud * 0.25 }
+        // Loudness only ever brings the guess down. Nearly everything mastered
+        // since the 2000s is loud whatever it feels like — a gentle country
+        // song reads like a banger — while a quiet master really is a calm one.
+        if let loud = loudnessEnergy(song.replayGain), loud < e { e = e * 0.75 + loud * 0.25 }
         e += moodEnergyNudge(song.moods)
         return min(1, max(0, e))
     }
@@ -749,16 +818,20 @@ enum VibeEngine {
     /// (~2 dB for quiet acoustic, ~10 dB for a brickwalled banger). Navidrome
     /// sends 0 dB / peak 1 for untagged files — treated as unknown.
     static func loudnessEnergy(_ gain: ReplayGainInfo?) -> Double? {
-        guard let trackGain = gain?.trackGain else { return nil }
-        if trackGain == 0, (gain?.trackPeak ?? 1) == 1 { return nil }
+        guard let trackGain = gain?.measuredTrackGain else { return nil }
         return min(1, max(0, (Double(-trackGain) - 1) / 10))
     }
 
     private static let energeticMoods = ["energetic", "aggressive", "party", "upbeat",
-                                         "intense", "powerful", "excited", "angry"]
+                                         "intense", "powerful", "excited", "angry",
+                                         "danceable"]
     private static let calmMoods = ["calm", "relaxed", "mellow", "peaceful", "sad",
                                     "melanchol", "dreamy", "chill", "soft", "sleepy",
                                     "meditative"]
+    /// The words drome-audio-tag writes besides "instrumental": any of them
+    /// means the song went through its models.
+    static let analyzerMoods: Set<String> = ["happy", "sad", "relaxed", "aggressive", "party",
+                                             "danceable", "acoustic", "electronic"]
 
     static func moodEnergyNudge(_ moods: [String]?) -> Double {
         guard let moods, !moods.isEmpty else { return 0 }
@@ -772,11 +845,23 @@ enum VibeEngine {
     static func looksInstrumental(_ song: Song, hay: Haystack, genre: String?) -> Bool {
         // The companion's audio tagger hears it directly (Essentia's
         // voice/instrumental model) and writes it as a mood.
-        if song.moods?.contains(where: { $0.lowercased() == "instrumental" }) == true {
+        let moods = song.moods?.map { $0.lowercased() } ?? []
+        if moods.contains("instrumental") {
             return true
         }
+        // Kept even when the tagger hesitated: its voice model can take a
+        // solo violin or cello for a singer.
         if genre == "Classical" || genre == "Ambient" || genre == "Soundtrack" {
             return true
+        }
+        if hay.has("instrumental") {
+            return true
+        }
+        // The tagger listened and didn't call it instrumental (it needs to be
+        // 75% sure): most likely there's a voice, so the guesses below would
+        // let vocal jazz into Focus.
+        if moods.contains(where: analyzerMoods.contains) {
+            return false
         }
         // Jazz/Blues are often instrumental; treat as such unless clearly vocal.
         if genre == "Jazz" || genre == "Blues" {
@@ -793,9 +878,14 @@ enum VibeEngine {
         let words: Set<String>
 
         init(_ song: Song) {
-            text = [song.title, song.album, song.artist, song.genre]
-                .compactMap { $0?.lowercased() }
-                .joined(separator: " ")
+            self.init(text: [song.title, song.album, song.artist, song.genre]
+                .compactMap { $0 }
+                .joined(separator: " "))
+        }
+
+        /// Any text, such as a title alone.
+        init(text raw: String) {
+            text = raw.lowercased()
             words = Set(text
                 .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") })
                 .map(String.init))

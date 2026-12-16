@@ -1,7 +1,8 @@
 import Foundation
 
-/// On-device Made for you shelf — time-of-day mix, numbered Daily Mix packs,
-/// and (with wishlist companion) New Picks from the discover inbox.
+/// On-device Made for you shelf — time-of-day mix, a season (or holiday) mix,
+/// a weather mix when that's turned on, numbered Daily Mix packs, and (with
+/// wishlist companion) New Picks from the discover inbox.
 /// Vibes stay on the Vibe Tuner dial; genre cards are not part of this rail.
 @MainActor
 enum MadeForYouStore {
@@ -154,6 +155,43 @@ enum MadeForYouStore {
             changed = true
         }
 
+        // Season / holiday card: swap in place when the calendar moves on
+        // (Christmas starts, Halloween ends). A season card standing in for a
+        // holiday the library couldn't fill stays until the next full rebuild.
+        if MadeForYouPreferences.seasonalEnabled {
+            let cards = MixMoments.seasonCards(on: Date(), place: currentPlace)
+            let shown = mixes.first { MixMoment.shelf(of: $0.id) == .season }
+            if !cards.contains(where: { $0.id == shown?.id }),
+               shouldTryMoment(.season, cards, userKey: userKey) {
+                let next = await replaceMomentCard(.season, with: cards, in: mixes, session: session)
+                if next.map(\.id) != mixes.map(\.id) {
+                    mixes = next
+                    changed = true
+                }
+            }
+        } else if mixes.contains(where: { MixMoment.shelf(of: $0.id) == .season }) {
+            mixes.removeAll { MixMoment.shelf(of: $0.id) == .season }
+            changed = true
+        }
+
+        // Weather card: swap in place when the weather turns (read at most
+        // hourly). No reading (offline, location off): leave the shelf be.
+        if MadeForYouPreferences.weatherEnabled {
+            if let moment = await WeatherNow.currentMoment() {
+                let shown = mixes.first { MixMoment.shelf(of: $0.id) == .weather }
+                if shown?.id != moment.id, shouldTryMoment(.weather, [moment], userKey: userKey) {
+                    let next = await replaceMomentCard(.weather, with: [moment], in: mixes, session: session)
+                    if next.map(\.id) != mixes.map(\.id) {
+                        mixes = next
+                        changed = true
+                    }
+                }
+            }
+        } else if mixes.contains(where: { MixMoment.shelf(of: $0.id) == .weather }) {
+            mixes.removeAll { MixMoment.shelf(of: $0.id) == .weather }
+            changed = true
+        }
+
         // Companion New Picks: try once per day when missing; never drop packs.
         if session.wishlist != nil,
            !mixes.contains(where: { $0.id == "mfy.newpicks" }),
@@ -169,11 +207,24 @@ enum MadeForYouStore {
         }
 
         if changed {
-            // Don't reset the 8h pack clock — only the daypart / New Picks patch changed.
+            // Don't reset the 8h pack clock — only a card patch changed.
+            mixes = shelfOrder(mixes)
             save(mixes, userKey: userKey, bucket: Daypart.current.rawValue, touchGeneratedAt: false)
             HomeRailCache.storeMixes(mixes, date: Daypart.current.rawValue, userKey: userKey)
         }
         return mixes
+    }
+
+    /// Settings changed what the shelf holds (weather turned on, packs off,
+    /// taste tuned): rebuild, then hand Home the new shelf to show as it is.
+    @discardableResult
+    static func rebuildForSettings(session: AppSession) async -> [DailyMix] {
+        let built = await regenerate(session: session)
+        NotificationCenter.default.post(
+            name: .dromeMadeForYouRebuilt,
+            object: nil,
+            userInfo: ["userKey": session.account.userKey, "mixes": built])
+        return built
     }
 
     static func regenerate(session: AppSession) async -> [DailyMix] {
@@ -239,6 +290,25 @@ enum MadeForYouStore {
                 subtitle: daypart.subtitle,
                 colors: daypart.colors,
                 songs: songs)
+        }
+
+        // Today's holiday when the library can fill it, else the season.
+        if MadeForYouPreferences.seasonalEnabled {
+            for moment in MixMoments.seasonCards(on: Date(), place: currentPlace) {
+                let songs = await buildMoment(
+                    moment, session: session, length: length, used: used, served: served)
+                if append(id: moment.id, index: 0, title: moment.title, subtitle: moment.subtitle,
+                          colors: moment.colors, songs: songs, coverTitle: moment.coverTitle) {
+                    break
+                }
+            }
+        }
+
+        if MadeForYouPreferences.weatherEnabled, let moment = await WeatherNow.currentMoment() {
+            let songs = await buildMoment(
+                moment, session: session, length: length, used: used, served: served)
+            _ = append(id: moment.id, index: 0, title: moment.title, subtitle: moment.subtitle,
+                       colors: moment.colors, songs: songs, coverTitle: moment.coverTitle)
         }
 
         if MadeForYouPreferences.dailyMixesEnabled {
@@ -343,11 +413,36 @@ enum MadeForYouStore {
     }
 
     private static func usable(_ mixes: [DailyMix]) -> [DailyMix] {
-        mixes.filter {
-            $0.id.hasPrefix("daily-")
-                || $0.id.hasPrefix("mfy.daypart.")
-                || $0.id == "mfy.newpicks"
+        mixes.filter { isShelfCard($0.id) }
+    }
+
+    /// Cards that belong on today's shelf (Home filters cached shelves with this).
+    static func isShelfCard(_ id: String) -> Bool {
+        id.hasPrefix("daily-")
+            || id.hasPrefix("mfy.daypart.")
+            || id == "mfy.newpicks"
+            || MixMoment.shelf(of: id) != nil
+    }
+
+    /// Time of day, season, weather, then the Daily Mixes, then New Picks.
+    static func shelfOrder(_ mixes: [DailyMix]) -> [DailyMix] {
+        func rank(_ mix: DailyMix) -> Int {
+            if mix.id.hasPrefix("mfy.daypart.") { return 0 }
+            switch MixMoment.shelf(of: mix.id) {
+            case .season: return 1
+            case .weather: return 2
+            case nil: break
+            }
+            if mix.id.hasPrefix("daily-") { return 10 + mix.index }
+            if mix.id == "mfy.newpicks" { return 10_000 }
+            return 5_000
         }
+        return mixes.enumerated()
+            .sorted { a, b in
+                let (ra, rb) = (rank(a.element), rank(b.element))
+                return ra != rb ? ra < rb : a.offset < b.offset
+            }
+            .map(\.element)
     }
 
     private static func replaceDaypartCard(
@@ -355,9 +450,9 @@ enum MadeForYouStore {
         session: AppSession,
         daypart: Daypart
     ) async -> [DailyMix] {
-        // Keep Daily Mix / New Picks song IDs reserved so packs don't lose their covers.
+        // Keep the other cards' song IDs reserved so packs don't lose their covers.
         var reserved = Set<String>()
-        for mix in mixes where mix.id.hasPrefix("daily-") || mix.id == "mfy.newpicks" {
+        for mix in mixes where !mix.id.hasPrefix("mfy.daypart.") {
             reserved.formUnion(mix.songs.map(\.id))
         }
         let songs = await buildVibe(
@@ -383,6 +478,63 @@ enum MadeForYouStore {
         var next = mixes.filter { !$0.id.hasPrefix("mfy.daypart.") }
         next.insert(card, at: 0)
         return next
+    }
+
+    /// Swap the season or weather card for the first of `candidates` that
+    /// fills a card; the other cards keep their songs. Nothing fits: the old
+    /// card still goes (it's out of date).
+    private static func replaceMomentCard(
+        _ shelf: MixMoment.Shelf,
+        with candidates: [MixMoment],
+        in mixes: [DailyMix],
+        session: AppSession
+    ) async -> [DailyMix] {
+        let others = mixes.filter { MixMoment.shelf(of: $0.id) != shelf }
+        let reserved = Set(others.flatMap { $0.songs.map(\.id) })
+        let takenCovers = Set(others.flatMap(\.coverArtIds))
+        for moment in candidates {
+            let songs = await buildMoment(
+                moment, session: session, length: MadeForYouPreferences.length,
+                used: reserved, served: [])
+            guard songs.count >= minSongs else { continue }
+            let card = DailyMix(
+                id: moment.id,
+                index: 0,
+                title: moment.title,
+                subtitle: moment.subtitle,
+                colors: moment.colors,
+                coverArtIds: coverIDs(from: songs, excluding: takenCovers),
+                songs: songs,
+                coverTitle: moment.coverTitle)
+            return shelfOrder(others + [card])
+        }
+        return others
+    }
+
+    /// One try per half hour at the same season / weather cards when they
+    /// won't fill (a small library), not one per Home visit.
+    private static func shouldTryMoment(
+        _ shelf: MixMoment.Shelf,
+        _ candidates: [MixMoment],
+        userKey: String
+    ) -> Bool {
+        let key = "drome.mfy.momentTry.\(shelf.rawValue).\(userKey)"
+        let ids = candidates.map(\.id).joined(separator: ",")
+        let now = Date().timeIntervalSince1970
+        if let last = UserDefaults.standard.string(forKey: key) {
+            let parts = last.split(separator: "|", maxSplits: 1).map(String.init)
+            if parts.count == 2, parts[0] == ids, let at = Double(parts[1]), now - at < 30 * 60 {
+                return false
+            }
+        }
+        UserDefaults.standard.set("\(ids)|\(now)", forKey: key)
+        return true
+    }
+
+    /// Where the listener is for the calendar: the last weather reading's
+    /// hemisphere when weather mixes are on, else the time zone.
+    private static var currentPlace: MixMoments.Place {
+        .current(latitude: WeatherNow.lastLatitude)
     }
 
     private static func appendNewPicksIfPossible(
@@ -415,7 +567,8 @@ enum MadeForYouStore {
         return hash == 0 ? 1 : hash
     }
 
-    private static var maxCards: Int { 1 + maxDailyMixes + 1 }
+    /// Time of day + season + weather, the Daily Mixes, New Picks.
+    private static var maxCards: Int { 3 + maxDailyMixes + 1 }
 
     /// Descriptive Daily Mix name, unique within the shelf; "Daily Mix N" when tags are too thin.
     private static func dailyMixName(
@@ -597,7 +750,7 @@ enum MadeForYouStore {
         if pool.count < length {
             pool += (try? await client.randomSongs(size: 60)) ?? []
         }
-        pool = applyGenreExclusions(pool)
+        pool = pool.filter { allows($0) }
         pool = steered(pool, memory: session.ratings.memory, keepAtLeast: length)
         return rested(pool, used: used, served: served, length: length, seed: seed)
     }
@@ -623,6 +776,81 @@ enum MadeForYouStore {
             relaxedExcluded: rotation.union(used),
             minimum: minSongs,
             allows: { allowsGenre($0) })
+    }
+
+    /// A season or weather card's songs. Holidays come only from songs about
+    /// them; the rest are built like the time-of-day card, with songs whose
+    /// titles fit pulled in from the whole library.
+    private static func buildMoment(
+        _ moment: MixMoment,
+        session: AppSession,
+        length: Int,
+        used: Set<String>,
+        served: Set<String>
+    ) async -> [Song] {
+        let rotation = session.rotation.excludedIDs
+        switch moment.recipe {
+        case .taste(let taste, let station):
+            return await VibeMixBuilder.build(
+                VibeMixBuilder.Recipe(taste: taste, station: station, titleCueSongs: true),
+                session: session,
+                length: length,
+                excluded: rotation.union(used).union(served),
+                relaxedExcluded: rotation.union(used),
+                minimum: minSongs,
+                allows: { allowsGenre($0) })
+        case .holiday(let cues):
+            let listen = NonMusicCatalog.shared
+            let pool = await holidaySongs(cues, session: session)
+                .filter { allowsGenre($0) && !listen.contains($0) }
+            let memory = session.ratings.memory
+            // Songs the last shelves served sit out unless the card runs short.
+            let fresh = MixMoments.pickHoliday(
+                pool, excluded: rotation.union(used).union(served), memory: memory, count: length)
+            guard fresh.count < length else { return fresh }
+            let more = MixMoments.pickHoliday(
+                pool, excluded: rotation.union(used).union(fresh.map(\.id)), memory: memory,
+                count: length - fresh.count)
+            guard !more.isEmpty else { return fresh }
+            return VibeEngine.sequence(fresh + more, strictGenre: false, weights: [:])
+        }
+    }
+
+    /// Every song in the library about the holiday: from the phone's library
+    /// index once it holds the whole library, otherwise from server searches.
+    private static func holidaySongs(_ cues: HolidayCues, session: AppSession) async -> [Song] {
+        let library = session.library
+        let serverKey = session.account.serverKey
+        let local: [Song]? = await Task.detached(priority: .userInitiated) {
+            guard (try? library.isComplete(kind: .songs, serverKey: serverKey)) == true else {
+                return nil
+            }
+            return (try? library.songs(serverKey: serverKey) { title, album, genre in
+                cues.matches(title: title, album: album, genre: genre)
+            }) ?? []
+        }.value
+        if let local { return local }
+        return await serverHolidaySongs(cues, client: session.client)
+    }
+
+    private static func serverHolidaySongs(_ cues: HolidayCues, client: SubsonicClient) async -> [Song] {
+        let tags = ((try? await client.genres()) ?? [])
+            .map(\.value)
+            .filter { cues.isHolidayGenre($0) }
+        var found: [Song] = []
+        await withTaskGroup(of: [Song].self) { group in
+            for term in cues.searchTerms {
+                group.addTask {
+                    (try? await client.search(
+                        term, artistCount: 0, albumCount: 0, songCount: 300))?.songs ?? []
+                }
+            }
+            for tag in tags.prefix(6) {
+                group.addTask { (try? await client.songsByGenre(tag, count: 500)) ?? [] }
+            }
+            for await batch in group { found += batch }
+        }
+        return found.uniquedByID().filter { cues.matches($0) }
     }
 
     /// Companion discover inbox → Deezer preview songs for the New Picks card.
@@ -707,7 +935,7 @@ enum MadeForYouStore {
         for song in seededShuffle(songs, seed: seed) {
             guard seen.insert(song.id).inserted else { continue }
             if used.contains(song.id) { continue }
-            if !allowsGenre(song) { continue }
+            if !allows(song) { continue }
             if served.contains(song.id) {
                 recycle.append(song)
             } else {
@@ -762,9 +990,19 @@ enum MadeForYouStore {
         return kept.count >= keepAtLeast ? kept : songs
     }
 
-    private static func applyGenreExclusions(_ songs: [Song]) -> [Song] {
-        guard !MadeForYouPreferences.excludedGenres.isEmpty else { return songs }
-        return songs.filter { allowsGenre($0) }
+    /// Left-out genres, and Christmas songs out of season, never land on a card.
+    private static func allows(_ song: Song) -> Bool {
+        allowsGenre(song) && !MixMoments.sitsOut(song, christmasInSeason: christmasInSeason)
+    }
+
+    private static var seasonCheck: (at: Date, inSeason: Bool)?
+
+    /// Whether Christmas songs belong in mixes today (worked out once a minute).
+    private static var christmasInSeason: Bool {
+        if let check = seasonCheck, -check.at.timeIntervalSinceNow < 60 { return check.inSeason }
+        let inSeason = MixMoments.christmasInSeason(on: Date(), place: currentPlace)
+        seasonCheck = (Date(), inSeason)
+        return inSeason
     }
 
     private static func allowsGenre(_ song: Song) -> Bool {

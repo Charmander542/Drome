@@ -75,6 +75,10 @@
 	</array>
 	<key>UIDesignRequiresCompatibility</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Boop uses your approximate location to pick mixes for the weather where you are.</string>
+	<key>NSLocationDefaultAccuracyReduced</key>
+	<true/>
 	<key>UIAppFonts</key>
 	<array>
 		<string>ArchivoXCondBlack.ttf</string>

@@ -84,9 +84,10 @@ enum CoverArtists {
             if let idx = songs.firstIndex(where: { CoverArtists.lead(of: $0)?.id == preferredId }), idx > 0 {
                 let song = songs.remove(at: idx)
                 songs.insert(song, at: 0)
-                return DailyMix(
-                    id: mix.id, index: mix.index, title: mix.title, subtitle: mix.subtitle,
-                    colors: mix.colors, coverArtIds: mix.coverArtIds, songs: songs)
+                // Everything else (cover headline included) stays as it was.
+                var reordered = mix
+                reordered.songs = songs
+                return reordered
             }
             return mix
         }

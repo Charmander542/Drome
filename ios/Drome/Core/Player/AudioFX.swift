@@ -142,8 +142,11 @@ enum AudioFXPreferences {
 
 /// Volume curves + beat grid helpers for soft / beat-aligned mix transitions.
 enum MixTransition {
-    /// Estimated BPM from library energy (no real BPM tags in Subsonic).
+    /// The song's tempo: its BPM tag (drome-audio-tag writes one) when it's
+    /// plausible, else a guess from its energy. Navidrome reports 0 for a
+    /// file without the tag.
     static func estimatedBPM(for song: Song?) -> Double {
+        if let bpm = song?.bpm, (40...240).contains(bpm) { return Double(bpm) }
         let energy = song.map { Energy.score($0) } ?? 0.5
         // Calm ~72 BPM … high-energy ~138 BPM.
         return 72 + energy * 66
@@ -456,11 +459,40 @@ extension AudioFXPreferences {
 
 /// Computes a linear volume multiplier from ReplayGain tags.
 enum ReplayGain {
-    /// Prefer track gain, then album, then fallback.
-    static func gainDB(for song: Song) -> Float {
-        if let track = song.replayGain?.trackGain { return track }
-        if let album = song.replayGain?.albumGain { return album }
-        return -6
+    /// The gain to play `song` at. `albumRun` holds the songs from its album
+    /// around it in the queue when it plays as part of that album in order,
+    /// and nil when it plays among other music. An album run is levelled as
+    /// a whole: with the files' album gain when they carry one, otherwise one
+    /// gain worked out from the run's track gains. Songs on their own get
+    /// track gain. Navidrome's 0 dB placeholders count as no tag at all.
+    static func gainDB(for song: Song, albumRun: [Song]? = nil, fallback: Float = -6) -> Float {
+        let tags = song.replayGain
+        if let albumRun {
+            if let album = tags?.measuredAlbumGain { return album }
+            if let album = albumGain(of: albumRun) { return album }
+        }
+        if let track = tags?.measuredTrackGain { return track }
+        if let album = tags?.measuredAlbumGain { return album }
+        return fallback
+    }
+
+    /// One gain for songs from one album, from their track gains. An album's
+    /// loudness is the duration-weighted energy mean of its songs' loudness
+    /// (what an album scan measures, less its gating), so the loud songs set
+    /// the level and a quiet interlude stays quieter than they are. Each song
+    /// counts once, so the whole run works out the same gain, song to song.
+    static func albumGain(of songs: [Song]) -> Float? {
+        var seen = Set<String>()
+        var energy = 0.0
+        var seconds = 0.0
+        for song in songs where seen.insert(song.id).inserted {
+            guard let gain = song.replayGain?.measuredTrackGain else { continue }
+            let weight = Double(max(song.duration ?? 0, 1))
+            energy += weight * pow(10, Double(-gain) / 10)
+            seconds += weight
+        }
+        guard seconds > 0 else { return nil }
+        return Float(-10 * log10(energy / seconds))
     }
 
     static func linearGain(db: Float) -> Float {
@@ -479,21 +511,13 @@ enum ReplayGain {
 final class AudioFXController {
     static let shared = AudioFXController()
 
-    /// - Parameter preferAlbumGain: the song plays next to others from its
-    ///   album (an album in order), so the album is levelled as a whole.
-    func volume(for song: Song?, preferAlbumGain: Bool = false) -> Float {
+    /// - Parameter albumRun: the songs from its album around it in the queue
+    ///   when it plays as part of that album in order (see `ReplayGain.gainDB`).
+    func volume(for song: Song?, albumRun: [Song]? = nil) -> Float {
         guard let song else { return 1 }
         guard AudioFXPreferences.replayGainEnabled else { return 1 }
-        let gain: Float
-        if preferAlbumGain, let album = song.replayGain?.albumGain {
-            gain = album
-        } else if let track = song.replayGain?.trackGain {
-            gain = track
-        } else if let album = song.replayGain?.albumGain {
-            gain = album
-        } else {
-            gain = AudioFXPreferences.replayGainFallbackDB
-        }
+        let gain = ReplayGain.gainDB(for: song, albumRun: albumRun,
+                                     fallback: AudioFXPreferences.replayGainFallbackDB)
         return ReplayGain.clampedVolume(gainDB: gain)
     }
 }

@@ -132,7 +132,7 @@ extension DromeVibeEntityQuery: EntityStringQuery {
 struct PlayVibeIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "Play a Vibe"
     static var description = IntentDescription(
-        "Start a Boop vibe station — Hype, Chill, Feel-Good, Late Night, Focus, Heartbreak, or Lucky.")
+        "Start a Boop vibe station — Lift, Chill, Feel-Good, Late Night, Focus, Heartbreak, or Lucky.")
     static var openAppWhenRun = true
 
     @Parameter(title: "Vibe", requestValueDialog: "Which vibe?")

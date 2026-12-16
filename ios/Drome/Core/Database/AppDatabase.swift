@@ -971,6 +971,37 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Plays per artist and album in this listener's retained history, for
+    /// Home's "Your favorite artists". Previews and podcast episodes don't count.
+    func playHistoryArtistAlbums(userKey: String) throws -> [FavoriteArtists.Plays] {
+        try pool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT json_extract(song_json, '$.artistId') AS artist_id,
+                       json_extract(song_json, '$.artist') AS artist,
+                       json_extract(song_json, '$.albumId') AS album_id,
+                       MAX(json_extract(song_json, '$.album')) AS album,
+                       MAX(json_extract(song_json, '$.genre')) AS genre,
+                       MAX(json_extract(song_json, '$.coverArt')) AS cover,
+                       COUNT(*) AS plays
+                FROM play_history
+                WHERE user_key = ?
+                  AND COALESCE(context_kind, '') != 'podcast'
+                  AND json_extract(song_json, '$.preview') IS NULL
+                GROUP BY artist_id, artist, album_id
+                """, arguments: [userKey])
+            return rows.map { row in
+                FavoriteArtists.Plays(
+                    artistId: row["artist_id"],
+                    artist: row["artist"],
+                    albumId: row["album_id"],
+                    album: row["album"],
+                    genre: row["genre"],
+                    cover: row["cover"],
+                    count: row["plays"])
+            }
+        }
+    }
+
     /// Unique songs started from mixes with one of these queue labels since
     /// `since` (seconds since 1970), newest first. Vibe Tuner's "played here
     /// before" pool.

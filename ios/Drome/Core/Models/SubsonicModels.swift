@@ -133,6 +133,23 @@ struct ReplayGainInfo: Codable, Hashable {
     var trackPeak: Float?
     var albumGain: Float?
     var albumPeak: Float?
+
+    /// Track gain the file really carries. Navidrome reports a file without
+    /// ReplayGain tags as gain 0 dB with peak 1, a placeholder read as nil.
+    var measuredTrackGain: Float? {
+        Self.measured(trackGain, peak: trackPeak)
+    }
+
+    /// Album gain the file really carries. drome-audio-tag writes track gain
+    /// only, so its files show Navidrome's album placeholder, read as nil.
+    var measuredAlbumGain: Float? {
+        Self.measured(albumGain, peak: albumPeak)
+    }
+
+    private static func measured(_ gain: Float?, peak: Float?) -> Float? {
+        guard let gain, !(gain == 0 && (peak ?? 1) == 1) else { return nil }
+        return gain
+    }
 }
 
 struct ArtistRef: Codable, Hashable, Identifiable {

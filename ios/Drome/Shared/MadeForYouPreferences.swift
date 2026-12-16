@@ -2,13 +2,16 @@ import Foundation
 
 /// Settings for the on-device Made for you shelf (Home).
 ///
-/// Defaults: time-of-day mix + numbered Daily Mix packs.
+/// Defaults: time-of-day mix, season mix, numbered Daily Mix packs.
+/// The weather mix waits to be turned on (it needs location).
 /// New Picks appears automatically when the wishlist companion is attached.
 /// Vibe Tuner stays a separate Home control — not shelf cards.
 enum MadeForYouPreferences {
     private static let prefix = "drome.mfy."
 
     static let daypartKey = prefix + "daypart"
+    static let seasonalKey = prefix + "seasonal"
+    static let weatherKey = prefix + "weather"
     static let dailyMixesKey = prefix + "dailyMixes"
     static let lengthKey = prefix + "length"
     static let excludedGenresKey = prefix + "excludedGenres"
@@ -27,6 +30,19 @@ enum MadeForYouPreferences {
     static var daypartEnabled: Bool {
         get { flag(daypartKey, default: true) }
         set { UserDefaults.standard.set(newValue, forKey: daypartKey) }
+    }
+
+    /// Christmas, Halloween… when one's near; otherwise the season.
+    static var seasonalEnabled: Bool {
+        get { flag(seasonalKey, default: true) }
+        set { UserDefaults.standard.set(newValue, forKey: seasonalKey) }
+    }
+
+    /// Rainy Day, Snow Day, Heat Wave… from approximate location and Apple
+    /// Weather. Off until turned on in Settings (that's when location is asked for).
+    static var weatherEnabled: Bool {
+        get { flag(weatherKey, default: false) }
+        set { UserDefaults.standard.set(newValue, forKey: weatherKey) }
     }
 
     /// Numbered Daily Mix 1…N from listening clusters.
@@ -64,12 +80,15 @@ enum MadeForYouPreferences {
     }
 
     static var anyShelfEnabled: Bool {
-        daypartEnabled || dailyMixesEnabled
+        daypartEnabled || dailyMixesEnabled || seasonalEnabled || weatherEnabled
     }
 
     /// Fingerprint so Settings can rebuild when the user leaves the page.
     static var signature: String {
         let excluded = excludedGenres.sorted().joined(separator: ",")
-        return "\(daypartEnabled ? 1 : 0)\(dailyMixesEnabled ? 1 : 0)|\(length)|\(excluded)|mfy-v3"
+        let cards = [daypartEnabled, dailyMixesEnabled, seasonalEnabled, weatherEnabled]
+            .map { $0 ? "1" : "0" }
+            .joined()
+        return "\(cards)|\(length)|\(excluded)|mfy-v3"
     }
 }

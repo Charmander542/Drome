@@ -30,7 +30,7 @@ final class MeditationLibrary: ObservableObject {
     private var lastRefresh: Date?
     private var sessionsTask: Task<Void, Never>?
 
-    static let genreWords = ["meditat", "mindful", "sleep", "relax", "breath", "yoga nidra", "hypno", "guided"]
+    static let genreWords = NonMusicCatalog.meditationGenreWords
 
     init(client: SubsonicClient, serverKey: String) {
         self.client = client

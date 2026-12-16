@@ -114,11 +114,7 @@ final class AudiobookLibrary: ObservableObject {
         } catch {
             genres = []
         }
-        let bookGenres = genres.map(\.value).filter { name in
-            let lower = name.lowercased()
-            return lower.contains("audiobook") || lower.contains("audio book")
-                || lower == "spoken word" || lower == "spoken"
-        }
+        let bookGenres = genres.map(\.value).filter(NonMusicCatalog.isBookGenre)
         guard !bookGenres.isEmpty else {
             source = .none
             return []

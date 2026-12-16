@@ -137,6 +137,54 @@ final class NonMusicCatalog: @unchecked Sendable {
         }
     }
 
+    /// Stricter than `music(_:)`, for shelves that must never show a
+    /// meditation or a book, even before the Listen libraries have loaded or
+    /// when a pack sits in the music library with no Listen genre: also
+    /// drops albums whose genre or title reads like one, and albums by
+    /// someone only known from Listen albums.
+    func clearlyMusic(_ albums: [Album]) -> [Album] {
+        albums.filter { album in
+            !contains(album)
+                && !isListenArtistName(album.artist)
+                && !Self.looksLikeListen(genre: album.genre, title: album.name)
+        }
+    }
+
+    // MARK: Words
+
+    /// Genres the Listen tab files under meditation (see `MeditationLibrary`).
+    static let meditationGenreWords = [
+        "meditat", "mindful", "sleep", "relax", "breath", "yoga nidra", "hypno", "guided",
+    ]
+
+    /// Titles only a meditation or a book would carry. Narrow on purpose:
+    /// "Sleep Well Beast" and "Relaxer" are music.
+    static let listenTitleWords = [
+        "meditat", "mindfulness", "yoga nidra", "guided sleep", "guided relax",
+        "body scan", "breathwork", "sleep stor", "audiobook", "unabridged",
+    ]
+
+    static func isMeditationGenre(_ genre: String) -> Bool {
+        let lower = genre.lowercased()
+        return meditationGenreWords.contains { lower.contains($0) }
+    }
+
+    /// Genres the Listen tab files under books (see `AudiobookLibrary`).
+    static func isBookGenre(_ genre: String) -> Bool {
+        let lower = genre.lowercased()
+        return lower.contains("audiobook") || lower.contains("audio book")
+            || lower == "spoken word" || lower == "spoken"
+    }
+
+    /// A genre or title that says meditation or audiobook.
+    static func looksLikeListen(genre: String?, title: String?) -> Bool {
+        if let genre, !genre.isEmpty, isMeditationGenre(genre) || isBookGenre(genre) {
+            return true
+        }
+        guard let title = title?.lowercased(), !title.isEmpty else { return false }
+        return listenTitleWords.contains { title.contains($0) }
+    }
+
     // MARK: Helpers
 
     private static func artistKey(_ name: String?) -> String? {

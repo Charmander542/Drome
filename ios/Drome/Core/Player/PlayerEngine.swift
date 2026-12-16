@@ -148,8 +148,9 @@ final class PlayerEngine: ObservableObject {
     /// Insert dry (no EQ tap) for the rest of this track — a late step of the
     /// paused-wanting ladder, in case the tap is what AVPlayer rejects.
     private var skipEqualizerForTrack = false
-    /// Album vs track ReplayGain for the playing song (see currentReplayGainVolume).
-    private var albumGainDecision: (itemID: UUID, useAlbum: Bool)?
+    /// Album vs track ReplayGain for the playing song (see currentReplayGainVolume):
+    /// the album's songs around it when it plays as part of that album, else nil.
+    private var albumGainDecision: (itemID: UUID, albumRun: [Song]?)?
     /// Last `setActive` failure, so a stuck loop logs it once, not every tick.
     private var lastAudioSessionActivationError: String?
     /// Last "forceEngage refused" detail, so repeats don't flood the report.
@@ -507,7 +508,7 @@ final class PlayerEngine: ObservableObject {
             "  format suffix=\(song?.suffix ?? "?") contentType=\(song?.contentType ?? "?") duration=\(song?.duration.map(String.init) ?? "?")s bitRate=\(song?.bitRate.map(String.init) ?? "?")",
             "  playhead elapsed=\(String(format: "%.2f", elapsed)) accurate=\(String(format: "%.2f", accurateElapsed())) duration=\(String(format: "%.2f", duration))",
             "  intent wantsToPlay=\(wantsToPlay) isPlaying=\(isPlaying) rate=\(String(format: "%.2f", player.rate)) tcs=\(player.timeControlStatus.rawValue)",
-            "  volume player=\(String(format: "%.3f", player.volume)) fadeIn=\(String(format: "%.3f", fadeInGain)) replayGain=\(String(format: "%.3f", currentReplayGainVolume())) albumGain=\(albumGainDecision?.useAlbum ?? false)",
+            "  volume player=\(String(format: "%.3f", player.volume)) fadeIn=\(String(format: "%.3f", fadeInGain)) replayGain=\(String(format: "%.3f", currentReplayGainVolume())) albumGain=\(albumGainDecision?.albumRun != nil)",
             "  queues user=\(userQueue.count) context=\(contextQueue.count) history=\(history.count) window=\(window.count) contextLabel=\(context?.label ?? "nil")",
             "  transport rebuild=\(isRebuilding) depth=\(rebuildDepth) handlingEnd=\(isHandlingTrackEnd) pendingNext=\(pendingNextCount) pendingAdvance=\(pendingAdvanceAfterRebuild)",
             "  seek epoch=\(seekEpoch)/applied=\(appliedSeekEpoch)",
@@ -4546,20 +4547,29 @@ final class PlayerEngine: ObservableObject {
     /// album gain: the songs keep their relative loudness, and a gapless join
     /// between two of them has no level jump (the player's volume only
     /// catches up with the new song a moment after AVQueuePlayer moves on).
-    /// Decided once per song, so a queue edit can't change its level mid-song.
+    /// When the files carry track gain only (drome-audio-tag writes no album
+    /// gain), the album's songs in history and the queues stand in for the
+    /// album; that set doesn't change as the album plays on, so neither does
+    /// the gain. Decided once per song, so a queue edit can't change its
+    /// level mid-song.
     private func currentReplayGainVolume() -> Float {
         guard let current else { return 1 }
-        let useAlbum: Bool
+        let albumRun: [Song]?
         if let decided = albumGainDecision, decided.itemID == current.id {
-            useAlbum = decided.useAlbum
+            albumRun = decided.albumRun
         } else {
             let album = current.song.albumId ?? ""
             let previous = history.last?.song.albumId
             let next = peekUpcoming(limit: 1).first?.song.albumId
-            useAlbum = !album.isEmpty && (previous == album || next == album)
-            albumGainDecision = (current.id, useAlbum)
+            if !album.isEmpty && (previous == album || next == album) {
+                albumRun = [history, [current], userQueue, contextQueue].joined()
+                    .compactMap { $0.song.albumId == album ? $0.song : nil }
+            } else {
+                albumRun = nil
+            }
+            albumGainDecision = (current.id, albumRun)
         }
-        return AudioFXController.shared.volume(for: current.song, preferAlbumGain: useAlbum)
+        return AudioFXController.shared.volume(for: current.song, albumRun: albumRun)
     }
 
     private func applyAudioFXVolume(animated: Bool = false) {

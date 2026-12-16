@@ -93,9 +93,9 @@ enum CoverPortraits {
             let task = Task<CoverPortrait?, Never> {
                 guard let picture = await image() else { return nil }
                 if let cg = picture.cgImage, CoverImaging.looksBlank(cg) { return nil }
-                let portrait = await Task.detached(priority: .utility) {
+                let portrait = await VisionQueue.run {
                     analyse(picture, artistId: key, subject: subject)
-                }.value
+                }
                 if let portrait { cache.setObject(portrait, forKey: key as NSString) }
                 return portrait
             }

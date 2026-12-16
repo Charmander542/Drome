@@ -6,20 +6,37 @@ enum MoodPlayer {
     private static var recentVibeSongIDs: [String] = []
     private static let recentCap = 160
 
+    /// The artist a Play opens with: the one pictured on the Vibe Tuner.
+    struct Opener {
+        var artistId: String?
+        var name: String
+        /// Their songs that fit the vibe, best first, for when the mix has
+        /// none of theirs.
+        var songs: [Song]
+
+        func wrote(_ song: Song) -> Bool {
+            if let artistId, song.artistId == artistId { return true }
+            return song.artist?.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
     @discardableResult
-    static func play(_ vibe: MoodVibe, session: AppSession) async -> Bool {
+    static func play(_ vibe: MoodVibe, session: AppSession, opener: Opener? = nil) async -> Bool {
         let player = session.player
         let rotation = session.rotation.excludedIDs
         // Prefer not to open on the track already under the playhead.
         let current: Set<String> = player.current.map { [$0.song.id] } ?? []
         // Tiny libraries: if recent exclusions empty the mix, the builder
         // retries without them.
-        let picked = await VibeMixBuilder.build(
+        var picked = await VibeMixBuilder.build(
             vibe,
             session: session,
             excluded: rotation.union(recentVibeSongIDs).union(current),
             relaxedExcluded: rotation.union(current))
         guard !picked.isEmpty else { return false }
+        if let opener {
+            picked = opening(picked, with: opener, avoiding: rotation.union(current))
+        }
 
         remember(picked)
         session.ratings.ingest(picked)
@@ -31,6 +48,18 @@ enum MoodPlayer {
             startAt: 0,
             context: PlaybackContext(label: vibe.title, kind: .mix))
         return true
+    }
+
+    /// `mix` opening on the opener's first song in it, or on one of their own
+    /// songs when the mix left them out.
+    static func opening(_ mix: [Song], with opener: Opener, avoiding: Set<String>) -> [Song] {
+        var mix = mix
+        if let i = mix.firstIndex(where: opener.wrote) {
+            mix.insert(mix.remove(at: i), at: 0)
+        } else if let song = opener.songs.first(where: { !avoiding.contains($0.id) }) {
+            mix.insert(song, at: 0)
+        }
+        return mix
     }
 
     private static func remember(_ songs: [Song]) {
@@ -52,7 +81,13 @@ enum MoodPlayer {
             return (await a + b).uniquedByID()
         }
 
-        let taste = VibeEngine.taste(for: vibe)
+        return await gatherPool(taste: VibeEngine.taste(for: vibe), session: session)
+    }
+
+    /// Genre pulls for any taste (a station's, or a Made for you season /
+    /// weather card's): the library's own tags for its genres first.
+    static func gatherPool(taste: VibeEngine.Taste, session: AppSession) async -> [Song] {
+        let client = session.client
         let tags = await resolvedFetchTags(for: taste, client: client)
         var pool: [Song] = []
 

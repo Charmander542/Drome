@@ -125,16 +125,18 @@ enum VibeFeedbackStore {
     /// any Made for you time-of-day card built from it.
     static func mixLabels(for vibe: MoodVibe) -> [String] {
         guard vibe != .lucky else { return [] }
-        return [vibe.title] + MadeForYouStore.Daypart.allCases
+        let dayparts = MadeForYouStore.Daypart.allCases
             .filter { $0.vibe == vibe }
             .map(\.title)
+        return [vibe.title] + vibe.formerTitles + dayparts
     }
 
     /// The vibe a playing mix was built from, by its queue label: the tuner's
-    /// stations ("Hype") and Made for you's time-of-day cards ("Morning Mix").
+    /// stations ("Lift", or "Hype" from before the rename) and Made for you's
+    /// time-of-day cards ("Morning Mix").
     static func vibe(forMixLabel label: String?) -> MoodVibe? {
         guard let label, !label.isEmpty else { return nil }
-        if let vibe = MoodVibe.allCases.first(where: { $0.title == label }) {
+        if let vibe = MoodVibe.allCases.first(where: { $0.title == label || $0.formerTitles.contains(label) }) {
             return vibe == .lucky ? nil : vibe
         }
         return MadeForYouStore.Daypart.allCases.first(where: { $0.title == label })?.vibe

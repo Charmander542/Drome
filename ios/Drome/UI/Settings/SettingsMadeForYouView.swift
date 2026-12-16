@@ -1,10 +1,17 @@
 import SwiftUI
 
-/// Settings ▸ Made for you — time-of-day + Daily Mix packs, length, left-out genres.
+/// Settings ▸ Made for you — time of day, seasons, weather, Daily Mix packs,
+/// length, left-out genres.
 struct SettingsMadeForYouView: View {
     @EnvironmentObject private var session: AppSession
+    @Environment(\.openURL) private var openURL
 
     @State private var daypart = MadeForYouPreferences.daypartEnabled
+    @State private var seasonal = MadeForYouPreferences.seasonalEnabled
+    @State private var weather = MadeForYouPreferences.weatherEnabled
+    /// The location prompt is up.
+    @State private var askingLocation = false
+    @State private var locationDenied = false
     @State private var dailyMixes = MadeForYouPreferences.dailyMixesEnabled
     @State private var length = MadeForYouPreferences.length
     @State private var excluded: [String] = []
@@ -46,6 +53,26 @@ struct SettingsMadeForYouView: View {
                     .onChange(of: daypart) { _, on in
                         MadeForYouPreferences.daypartEnabled = on
                     }
+                Toggle("Seasons & holidays", isOn: $seasonal)
+                    .tint(DromeTheme.accent)
+                    .onChange(of: seasonal) { _, on in
+                        MadeForYouPreferences.seasonalEnabled = on
+                    }
+                #if os(iOS)
+                Toggle("Weather", isOn: $weather)
+                    .tint(DromeTheme.accent)
+                    .disabled(askingLocation)
+                    .onChange(of: weather) { _, on in setWeather(on) }
+                if locationDenied {
+                    Button("Allow location for Boop in Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                    .foregroundStyle(DromeTheme.accent)
+                }
+                if weather {
+                    WeatherAttributionView()
+                }
+                #endif
                 Toggle("Daily Mix packs", isOn: $dailyMixes)
                     .tint(DromeTheme.accent)
                     .onChange(of: dailyMixes) { _, on in
@@ -54,9 +81,7 @@ struct SettingsMadeForYouView: View {
             } header: {
                 Text("Mixes")
             } footer: {
-                Text(session.wishlist != nil
-                    ? "Morning through late night follow the clock. Daily Mixes group artists you play. New Picks shows up automatically from your wishlist companion."
-                    : "Morning through late night follow the clock. Daily Mixes group artists you play.")
+                Text(mixesFooter)
             }
             .listRowBackground(DromeTheme.elevated)
 
@@ -122,7 +147,7 @@ struct SettingsMadeForYouView: View {
                 }
                 .disabled(isRebuilding || !MadeForYouPreferences.anyShelfEnabled)
             } footer: {
-                Text("Mixes rebuild about every eight hours, and when the time of day changes.")
+                Text("Mixes rebuild about every eight hours, and when the time of day, the season or the weather changes.")
             }
             .listRowBackground(DromeTheme.elevated)
         }
@@ -148,14 +173,55 @@ struct SettingsMadeForYouView: View {
         .onDisappear {
             persist()
             guard MadeForYouPreferences.signature != signatureOnAppear else { return }
-            Task { _ = await MadeForYouStore.regenerate(session: session) }
+            Task { await MadeForYouStore.rebuildForSettings(session: session) }
         }
     }
+
+    private var mixesFooter: String {
+        var lines = [
+            "Morning through late night follow the clock. Seasons bring a holiday mix when one's near — Christmas, Halloween, Valentine's — and a mix for the time of year otherwise.",
+        ]
+        #if os(iOS)
+        lines.append("Weather picks a mix for the sky where you are — rain, snow, sun — using your approximate location and Apple Weather.")
+        #endif
+        lines.append("Daily Mixes group artists you play.")
+        if session.wishlist != nil {
+            lines.append("New Picks shows up automatically from your wishlist companion.")
+        }
+        return lines.joined(separator: " ")
+    }
+
+    #if os(iOS)
+    /// Turning weather on asks for approximate location (the system prompt,
+    /// the first time); turned down, the switch goes back off.
+    private func setWeather(_ on: Bool) {
+        guard on else {
+            MadeForYouPreferences.weatherEnabled = false
+            WeatherNow.forget()
+            return
+        }
+        guard !MadeForYouPreferences.weatherEnabled else { return }
+        askingLocation = true
+        Task {
+            let allowed = await WeatherNow.requestAccess()
+            askingLocation = false
+            locationDenied = !allowed
+            if allowed {
+                MadeForYouPreferences.weatherEnabled = true
+            } else {
+                weather = false
+            }
+        }
+    }
+    #endif
 
     private func hydrate() {
         learnsFromSkips = TastePreferences.learnsFromSkips
         skipArtists = session.ratings.activeSkipArtists
         daypart = MadeForYouPreferences.daypartEnabled
+        seasonal = MadeForYouPreferences.seasonalEnabled
+        weather = MadeForYouPreferences.weatherEnabled
+        locationDenied = weather && WeatherNow.accessDenied
         dailyMixes = MadeForYouPreferences.dailyMixesEnabled
         length = MadeForYouPreferences.length
         excluded = MadeForYouPreferences.excludedGenres.sorted()
@@ -163,6 +229,9 @@ struct SettingsMadeForYouView: View {
 
     private func persist() {
         MadeForYouPreferences.daypartEnabled = daypart
+        MadeForYouPreferences.seasonalEnabled = seasonal
+        // Mid-prompt, the answer sets it.
+        if !askingLocation { MadeForYouPreferences.weatherEnabled = weather }
         MadeForYouPreferences.dailyMixesEnabled = dailyMixes
         MadeForYouPreferences.length = length
         MadeForYouPreferences.excludedGenres = Set(excluded.map { $0.lowercased() })
@@ -193,7 +262,7 @@ struct SettingsMadeForYouView: View {
         isRebuilding = true
         defer { isRebuilding = false }
         persist()
-        _ = await MadeForYouStore.regenerate(session: session)
+        await MadeForYouStore.rebuildForSettings(session: session)
         signatureOnAppear = MadeForYouPreferences.signature
     }
 }

@@ -77,6 +77,18 @@ ios/scripts/run-non-music-catalog-tests.sh
 # Vibe Tuner engine (listener seeds, genre lanes, energy, per-vibe skips)
 ios/scripts/run-vibe-engine-tests.sh
 
+# Vibe Tuner: one person per station (credit names, photo fingerprints)
+ios/scripts/run-person-match-tests.sh
+
+# Season / holiday / weather Made for you cards (MixMoments)
+ios/scripts/run-mix-moments-tests.sh
+
+# Home: Your favorite artists ranking + Random albums (never meditation)
+ios/scripts/run-home-shelves-tests.sh
+
+# ReplayGain levelling (Navidrome placeholders, album gain from track gains) + tagged BPM crossfades
+ios/scripts/run-replay-gain-tests.sh
+
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```

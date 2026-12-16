@@ -5,6 +5,7 @@ import UIKit
 import AppKit
 #endif
 import Vision
+import CoreML
 
 /// Frames an artist's photograph on the face instead of on the middle of the picture.
 ///
@@ -71,7 +72,7 @@ enum FaceFraming {
     /// Analyses once per image key; Vision runs off the main thread.
     static func analyse(_ image: UIImage, key: String) async -> Analysis {
         if let hit = cached(key) { return hit }
-        let analysis = await Task.detached(priority: .userInitiated) { detect(in: image) }.value
+        let analysis = await VisionQueue.run(onScreen: true) { detect(in: image) }
         cache.setObject(analysis, forKey: key as NSString)
         return analysis
     }
@@ -95,10 +96,23 @@ enum FaceFraming {
         return (0.2126 * CGFloat(pixel[0]) + 0.7152 * CGFloat(pixel[1]) + 0.0722 * CGFloat(pixel[2])) / 255
     }
 
+    /// In the simulator, face detection on Vision's default device quietly finds no
+    /// faces at all; on the CPU it finds them. (Devices are unaffected.)
+    static func onSimulatorCPU(_ request: VNRequest) {
+        #if targetEnvironment(simulator)
+        let cpu = MLComputeDevice.allComputeDevices.first {
+            if case .cpu = $0 { return true }
+            return false
+        }
+        if let cpu { request.setComputeDevice(cpu, for: .main) }
+        #endif
+    }
+
     /// All the faces in an upright picture together, normalised with a top-left origin;
     /// people far smaller than the biggest face are left out as background.
     static func faces(in cg: CGImage) -> CGRect? {
         let request = VNDetectFaceRectanglesRequest()
+        onSimulatorCPU(request)
         do {
             try VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
         } catch {
@@ -151,6 +165,27 @@ enum FaceFraming {
         let x = min(0, max(box.width - size.width, box.width / 2 - face.midX * size.width))
         let y = min(0, max(box.height - size.height, target.faceCenterY - face.midY * size.height))
         return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+}
+
+/// Where Vision runs. Its `perform` holds the thread until the answer comes
+/// back from the Neural Engine, which on a busy or throttled phone takes
+/// seconds. Swift's shared threads number only as many as the phone has cores,
+/// so a shelf of covers read at once could hold all of them and stall every
+/// other `await` in the app (a TestFlight build 26 crash report caught all six
+/// stuck in Vision). These queues take one picture at a time each instead.
+enum VisionQueue {
+    /// Covers and the Vibe Tuner's photos.
+    private static let covers = DispatchQueue(label: "drome.vision.covers", qos: .utility)
+    /// A photo already on screen, such as an artist page's header.
+    private static let onScreen = DispatchQueue(label: "drome.vision.on-screen", qos: .userInitiated)
+
+    static func run<T: Sendable>(onScreen: Bool = false, _ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            (onScreen ? Self.onScreen : covers).async {
+                continuation.resume(returning: work())
+            }
+        }
     }
 }
 

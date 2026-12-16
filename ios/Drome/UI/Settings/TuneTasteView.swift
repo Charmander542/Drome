@@ -296,7 +296,7 @@ struct TuneTasteView: View {
         let session = session
         Task {
             await session.ratings.saveTuning(rows)
-            _ = await MadeForYouStore.regenerate(session: session)
+            await MadeForYouStore.rebuildForSettings(session: session)
         }
     }
 

@@ -33,7 +33,7 @@ enum MoodVibe: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .chill: return "Chill"
-        case .hype: return "Hype"
+        case .hype: return "Lift"
         case .lateNight: return "Late Night"
         case .feelGood: return "Feel-Good"
         case .focus: return "Focus"
@@ -49,9 +49,15 @@ enum MoodVibe: String, CaseIterable, Identifiable {
         case .chill: return "Laid-back songs with words, nothing heavy"
         case .heartbreak: return "The sad ones, on purpose"
         case .feelGood: return "Sun coming through the windows"
-        case .hype: return "High-energy hip-hop, dance, and loud"
+        case .hype: return "Fast, loud songs to work out to"
         case .lucky: return "A random slice of the library"
         }
+    }
+
+    /// Names a station went by before, so mixes, plays and skips recorded
+    /// under them still count toward it. (`hype` stays the id.)
+    var formerTitles: [String] {
+        self == .hype ? ["Hype"] : []
     }
 
     var shortLabel: String {
@@ -70,7 +76,7 @@ enum MoodVibe: String, CaseIterable, Identifiable {
         case .chill: return "Laid back"
         case .heartbreak: return "Sad songs"
         case .feelGood: return "Upbeat"
-        case .hype: return "High energy"
+        case .hype: return "Workout"
         case .lucky: return "Random"
         }
     }
@@ -78,7 +84,7 @@ enum MoodVibe: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .chill: return "leaf"
-        case .hype: return "bolt.fill"
+        case .hype: return "dumbbell.fill"
         case .lateNight: return "moon.stars.fill"
         case .feelGood: return "sun.max.fill"
         case .focus: return "metronome.fill"

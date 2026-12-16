@@ -28,9 +28,7 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
     func activate() {
         guard WCSession.isSupported() else { return }
         installObserversIfNeeded()
-        let session = WCSession.default
-        session.delegate = self
-        session.activate()
+        WatchOutbox.shared.activate(delegate: self)
     }
 
     func broadcast(
@@ -46,19 +44,15 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         // The Watch extrapolates the scrubber itself — a playhead tick only
         // needs to travel when the snapshot moved (seek, stall, keep-alive).
         if priority == .playhead, !snapshotChanged { return }
-        guard WCSession.isSupported() else { return }
-        let wcSession = WCSession.default
-        guard wcSession.activationState == .activated,
-              wcSession.isPaired,
-              wcSession.isWatchAppInstalled
-        else { return }
+        // The Watch as last seen off the main thread: asking WatchConnectivity
+        // here can block (see WatchOutbox).
+        guard WCSession.isSupported(), WatchOutbox.shared.watchReady else { return }
         guard let message = outboundMessage(
             session: session,
             database: database,
             priority: priority)
         else { return }
-        pushLive(message, priority: priority)
-        pushContext(message, priority: priority)
+        WatchOutbox.shared.post(message, live: wantsLive(message, priority: priority))
     }
 
     func pushFromStoredSnapshot() {
@@ -99,40 +93,18 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         return message
     }
 
-    private func pushContext(_ message: [String: Any], priority: BroadcastPriority) {
-        var context = message
-        if priority != .full {
-            context.removeValue(forKey: WatchBridgeKey.artworkJPEG)
-            context.removeValue(forKey: WatchBridgeKey.artworkSongId)
-        }
-        do {
-            try WCSession.default.updateApplicationContext(context)
-        } catch {
-            DromeDiagnostics.log("watch context failed: \(error.localizedDescription)")
-        }
-    }
-
-    private func pushLive(_ message: [String: Any], priority: BroadcastPriority) {
-        let wcSession = WCSession.default
-        guard wcSession.isReachable else { return }
-
-        if priority == .playhead {
-            let signature = playheadSignature(in: message)
-            let now = Date().timeIntervalSince1970
-            if signature == lastPlayheadSignature, now - lastPlayheadLiveAt < 0.85 { return }
-            lastPlayheadSignature = signature
-            lastPlayheadLiveAt = now
-        }
-
-        var live = message
-        if priority != .full {
-            live.removeValue(forKey: WatchBridgeKey.artworkJPEG)
-            live.removeValue(forKey: WatchBridgeKey.artworkSongId)
-        }
-
-        wcSession.sendMessage(live, replyHandler: nil) { error in
-            DromeDiagnostics.log("watch live message failed: \(error.localizedDescription)")
-        }
+    /// Whether the update should also go as a live message, which only reaches
+    /// the Watch app while it's open. A playhead tick repeating the last one
+    /// waits 0.85 s.
+    private func wantsLive(_ message: [String: Any], priority: BroadcastPriority) -> Bool {
+        guard WatchOutbox.shared.watchReachable else { return false }
+        guard priority == .playhead else { return true }
+        let signature = playheadSignature(in: message)
+        let now = Date().timeIntervalSince1970
+        if signature == lastPlayheadSignature, now - lastPlayheadLiveAt < 0.85 { return false }
+        lastPlayheadSignature = signature
+        lastPlayheadLiveAt = now
+        return true
     }
 
     private func playheadSignature(in message: [String: Any]) -> String {
@@ -312,32 +284,40 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
 
     // MARK: - WCSessionDelegate
 
+    // Called off the main thread, so each reads the session's state here.
+
     nonisolated func session(
         _ session: WCSession,
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: Error?
     ) {
+        WatchOutbox.shared.noteState(of: session)
         guard activationState == .activated else { return }
         DispatchQueue.main.async {
             PhoneWatchSession.shared.pushFromStoredSnapshot()
         }
     }
 
-    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {
+        WatchOutbox.shared.noteState(of: session)
+    }
 
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
+        WatchOutbox.shared.noteState(of: session)
         session.activate()
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        guard session.isReachable else { return }
+        let state = WatchOutbox.shared.noteState(of: session)
+        guard state.reachable else { return }
         DispatchQueue.main.async {
             PhoneWatchSession.shared.pushFromStoredSnapshot()
         }
     }
 
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
-        guard session.isWatchAppInstalled else { return }
+        let state = WatchOutbox.shared.noteState(of: session)
+        guard state.ready else { return }
         DispatchQueue.main.async {
             PhoneWatchSession.shared.pushFromStoredSnapshot()
         }
@@ -354,8 +334,13 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        // The reply travels back through WatchConnectivity, which can block —
+        // answered from the main thread, it goes out from a background queue.
+        let reply: ([String: Any]) -> Void = { payload in
+            DispatchQueue.global(qos: .userInitiated).async { replyHandler(payload) }
+        }
         DispatchQueue.main.async {
-            _ = PhoneWatchSession.shared.handleIncomingMessage(message, replyHandler: replyHandler)
+            _ = PhoneWatchSession.shared.handleIncomingMessage(message, replyHandler: reply)
         }
     }
 
@@ -393,6 +378,114 @@ final class PhoneWatchSession: NSObject, WCSessionDelegate {
         case .toggleLike, .toggleOutOfRotation, .setRating, .requestSync:
             return false
         }
+    }
+}
+
+/// Everything that talks to WatchConnectivity, kept off the main thread.
+///
+/// Its calls can block: `updateApplicationContext` waits on the session's own
+/// queue, and that waits on the system's Watch daemon. On a phone where the
+/// daemon got stuck, a play/pause tap froze the app inside that call until iOS
+/// killed it (TestFlight build 26). Updates go out from a serial queue
+/// instead, and a newer one replaces one still waiting, so a stuck daemon
+/// holds back a single update rather than a growing pile.
+private final class WatchOutbox: @unchecked Sendable {
+    static let shared = WatchOutbox()
+
+    private let queue = DispatchQueue(label: "drome.watch-outbox", qos: .utility)
+    private let lock = NSLock()
+    private var pending: [String: Any]?
+    private var pendingLive = false
+    private var draining = false
+    private var ready = false
+    private var reachable = false
+
+    /// Activated, paired and with the Watch app installed, as last seen.
+    var watchReady: Bool { lock.withLock { ready } }
+    /// The Watch app open and listening, as last seen.
+    var watchReachable: Bool { lock.withLock { reachable } }
+
+    func activate(delegate: WCSessionDelegate) {
+        queue.async {
+            let session = WCSession.default
+            session.delegate = delegate
+            session.activate()
+        }
+    }
+
+    /// Reads the session's state. Never call it on the main thread.
+    @discardableResult
+    func noteState(of session: WCSession) -> (ready: Bool, reachable: Bool) {
+        let ready = session.activationState == .activated
+            && session.isPaired
+            && session.isWatchAppInstalled
+        let reachable = ready && session.isReachable
+        lock.withLock {
+            self.ready = ready
+            self.reachable = reachable
+        }
+        return (ready, reachable)
+    }
+
+    /// Queues `update` as the application context, and as a live message too
+    /// when `live`.
+    func post(_ update: [String: Any], live: Bool) {
+        lock.lock()
+        pending = Self.keepingArtwork(of: pending, in: update)
+        pendingLive = pendingLive || live
+        let start = !draining
+        draining = true
+        lock.unlock()
+        if start {
+            queue.async { self.drain() }
+        }
+    }
+
+    private func drain() {
+        while let next = take() {
+            let session = WCSession.default
+            let state = noteState(of: session)
+            guard state.ready else { continue }
+            if next.live, state.reachable {
+                session.sendMessage(next.update, replyHandler: nil) { error in
+                    DromeDiagnostics.log("watch live message failed: \(error.localizedDescription)")
+                }
+            }
+            do {
+                try session.updateApplicationContext(next.update)
+            } catch {
+                DromeDiagnostics.log("watch context failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func take() -> (update: [String: Any], live: Bool)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let update = pending else {
+            draining = false
+            return nil
+        }
+        let next = (update: update, live: pendingLive)
+        pending = nil
+        pendingLive = false
+        return next
+    }
+
+    /// `newer`, still carrying the artwork of the update it replaces before
+    /// that one went out: artwork is only sent once per song.
+    private static func keepingArtwork(
+        of older: [String: Any]?,
+        in newer: [String: Any]
+    ) -> [String: Any] {
+        guard newer[WatchBridgeKey.artworkJPEG] == nil,
+              let older,
+              let artwork = older[WatchBridgeKey.artworkJPEG]
+        else { return newer }
+        var merged = newer
+        merged[WatchBridgeKey.artworkJPEG] = artwork
+        merged[WatchBridgeKey.artworkSongId] = older[WatchBridgeKey.artworkSongId]
+        return merged
     }
 }
 

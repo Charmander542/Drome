@@ -95,6 +95,11 @@ struct LibraryIndex: Sendable {
             .compactMap { Self.decode(Artist.self, $0) }
     }
 
+    func artist(serverKey: String, id: String) throws -> Artist? {
+        try database.libraryJSON(kind: .artists, serverKey: serverKey, id: id)
+            .flatMap { Self.decode(Artist.self, $0) }
+    }
+
     /// Scans the local song/album index to see who actually owns music vs only appearing as a credit.
     func buildArtistOwnershipStats(serverKey: String) throws -> [String: ArtistOwnership] {
         var stats: [String: ArtistOwnership] = [:]
@@ -315,6 +320,35 @@ extension LibraryIndex {
                     genre: genre, albumId: row["a"] ?? "",
                     songs: row["n"] ?? 0, plays: row["p"] ?? 0)
             }
+        }
+    }
+
+    /// Songs whose title, album and genre pass `test`, read straight off the
+    /// index (Made for you's holiday and weather cards). Looks at every song,
+    /// so call it off the main thread; only the matches are decoded.
+    func songs(
+        serverKey: String,
+        where test: (_ title: String, _ album: String, _ genre: String) -> Bool
+    ) throws -> [Song] {
+        try database.pool.read { db in
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT json_extract(song_json, '$.title') AS t,
+                       json_extract(song_json, '$.album') AS a,
+                       json_extract(song_json, '$.genre') AS g,
+                       song_json
+                FROM library_songs
+                WHERE server_key = ?
+                """, arguments: [serverKey])
+            var found: [Song] = []
+            while let row = try rows.next() {
+                let title: String = row["t"] ?? ""
+                let album: String = row["a"] ?? ""
+                let genre: String = row["g"] ?? ""
+                guard test(title, album, genre) else { continue }
+                let json: String = row["song_json"]
+                if let song = Self.decode(Song.self, json) { found.append(song) }
+            }
+            return found
         }
     }
 
