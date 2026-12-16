@@ -87,8 +87,7 @@ struct AudiobookNowPlayingView: View {
                 endOfTrackTitle: "End of chapter",
                 showsBedtime: true)
                 .environmentObject(sleepTimer)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .sleepSheetPresentation()
         }
         .sheet(isPresented: $showContents) {
             AudiobookContentsSheet()

@@ -109,6 +109,7 @@ struct ConnectDevicePicker: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        .frame(minHeight: 44, alignment: .leading)
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
@@ -119,8 +120,9 @@ struct ConnectDevicePicker: View {
                     AirPlayRoutePicker(tintColor: .clear, activeTintColor: .clear)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .frame(minHeight: 52)
                 .contentShape(Rectangle())
-                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 .listRowBackground(DromeTheme.elevated)
             } header: {
                 Text("Audio output")
@@ -139,7 +141,7 @@ struct ConnectDevicePicker: View {
         .toolbar {
             if !embedded {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    DromeSheetCloseButton { dismiss() }
                         .disabled(connect.isBusy)
                 }
             }

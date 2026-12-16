@@ -32,12 +32,16 @@ struct AudioOutputSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            .frame(minHeight: 44, alignment: .leading)
                             Spacer()
                         }
                         .allowsHitTesting(false)
                         AirPlayRoutePicker(tintColor: .clear, activeTintColor: .clear)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(DromeTheme.elevated)
                 }
             }
@@ -47,8 +51,7 @@ struct AudioOutputSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(.white)
+                    DromeSheetCloseButton { dismiss() }
                 }
             }
             .tint(.white)

@@ -1186,7 +1186,19 @@ struct AddToPlaylistView: View {
         }
         .navigationTitle("Add to Playlist")
         .task(id: song.id) {
-            playlists = (try? await session.client.playlists()) ?? []
+            let serverKey = session.account.serverKey
+            // Paint the library catalog immediately. The UI-test fixture (and
+            // an offline phone) never gets a live getPlaylists response, and
+            // replacing that failure with [] hid playlists Library already shows.
+            if let cached = LibraryListCatalog.playlists(serverKey: serverKey), !cached.isEmpty {
+                playlists = cached
+            }
+            if let fresh = try? await session.client.playlists() {
+                playlists = fresh
+                if !fresh.isEmpty {
+                    LibraryListCatalog.storePlaylists(fresh, serverKey: serverKey)
+                }
+            }
             await refreshMembership()
         }
         .alert("New Playlist", isPresented: $showCreate) {

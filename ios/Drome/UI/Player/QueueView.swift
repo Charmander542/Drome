@@ -53,8 +53,7 @@ struct QueueView: View {
             .accessibilityIdentifier("drome.queue.screen")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .foregroundStyle(.white)
+                    DromeSheetCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear", role: .destructive) { player.clearQueue() }
@@ -92,10 +91,16 @@ struct QueueView: View {
                 player.jump(to: item)
             }
 
-            Image(systemName: "line.3.horizontal")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(DromeTheme.muted)
-                .frame(minWidth: 44, minHeight: 48)
+            // The glyph is ~18pt. The clear slot is the accessibility / hit
+            // frame so the reorder control reports a 44pt-wide target.
+            Color.clear
+                .frame(width: 44, height: 48)
+                .overlay {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(DromeTheme.muted)
+                        .accessibilityHidden(true)
+                }
                 .overlay {
                     QueueDragHandle(
                         onBegan: {
@@ -114,7 +119,9 @@ struct QueueView: View {
                     )
                 }
                 .contentShape(Rectangle())
-            .accessibilityLabel("Reorder")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Reorder")
+                .accessibilityAddTraits(.isButton)
         }
         .opacity(drag?.id == item.id ? 0.72 : 1)
         .listRowBackground(DromeTheme.background)
@@ -164,6 +171,7 @@ private struct QueueDragHandle: UIViewRepresentable {
         let view = AttachView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
+        view.isAccessibilityElement = false
         let pan = UIPanGestureRecognizer(target: context.coordinator,
                                          action: #selector(Coordinator.handlePan(_:)))
         pan.delegate = context.coordinator

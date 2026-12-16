@@ -533,6 +533,26 @@ struct AccessibilityCappedMetric<Content: View>: View {
     }
 }
 
+#if os(iOS)
+/// Toolbar Close control with a 44pt hit target. The nav bar otherwise sizes
+/// the button to the text (~36pt).
+struct DromeSheetCloseButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Close")
+                .font(.body)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .accessibilityLabel("Close")
+    }
+}
+#endif
+
 private struct AccessibilityCappedMetricInner<Content: View>: View {
     var base: CGFloat
     var relativeTo: Font.TextStyle

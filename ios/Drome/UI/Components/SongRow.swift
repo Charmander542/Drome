@@ -82,14 +82,19 @@ struct SongRow: View {
             Button {
                 showActions = true
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(DromeTheme.muted)
-                    .frame(minWidth: 32, minHeight: 44)
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .overlay {
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(DromeTheme.muted)
+                    }
                     .contentShape(Rectangle())
             }
             // Borderless so the List doesn't route the whole row's tap here.
             .buttonStyle(.borderless)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .accessibilityLabel("More actions")
         }
         }
@@ -126,7 +131,7 @@ struct SongRow: View {
                         .dromeSession(session)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("Close") { showAddToPlaylist = false }
+                                DromeSheetCloseButton { showAddToPlaylist = false }
                             }
                         }
                 }
