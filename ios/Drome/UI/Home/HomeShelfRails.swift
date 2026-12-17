@@ -5,9 +5,10 @@ import UIKit
 ///
 /// Favorites paint from the last ranking, then re-rank from this phone's
 /// play history and the server's play counts (at most every ten minutes
-/// unless the listener pulls to refresh). Random albums are dealt once per
-/// login and again on pull to refresh, so the rail doesn't reshuffle while
-/// someone is looking at it, even when re-tapping the Home tab rebuilds Home.
+/// unless the listener pulls to refresh). Random albums are dealt once each
+/// time the app starts and again on pull to refresh: the rail doesn't
+/// reshuffle while someone is looking at it, even when re-tapping the Home
+/// tab rebuilds Home, and a fully closed and reopened app shows a new set.
 @MainActor
 final class HomeShelves: ObservableObject {
     @Published private(set) var favoriteArtists: [FavoriteArtist] = []
@@ -19,11 +20,13 @@ final class HomeShelves: ObservableObject {
     /// When favorites last ranked with the server's counts in hand.
     private var favoritesCheckedAt: Date?
     private var rankingFavorites = false
+    /// The login the albums on screen were dealt for in this run of the app.
     private var dealtForSession: UUID?
 
     private static let favoritesTTL: TimeInterval = 10 * 60
 
-    /// What a rebuilt Home picks up from the one before it.
+    /// What a rebuilt Home picks up from the one before it. Memory only, on
+    /// purpose: a fully closed app deals new random albums when it opens again.
     private struct Kept {
         var userKey: String
         var dealtFor: UUID?
@@ -212,7 +215,7 @@ final class HomeShelves: ObservableObject {
             let fetched = try await session.client.albumList(
                 type: .random, size: RandomAlbums.fetchSize, timeout: 12)
             guard !Task.isCancelled, self.userKey == userKey else { return }
-            let dealt = RandomAlbums.pick(fetched, listen: .shared)
+            let dealt = RandomAlbums.deal(fetched, listen: .shared)
             DromeDiagnostics.logNetwork(
                 "home random: dealt \(dealt.count) of \(fetched.count)\(force ? " (forced)" : "")")
             randomAlbums = dealt

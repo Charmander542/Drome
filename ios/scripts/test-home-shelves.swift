@@ -143,6 +143,39 @@ enum HomeShelvesTests {
         let lots = (0..<50).map { Album(id: "a\($0)", name: "Album \($0)", artist: "Band") }
         let capped = RandomAlbums.pick(lots, listen: listen)
         check(capped.count == RandomAlbums.limit && capped.first?.id == "a0",
-              "random albums keep the server's order, capped")
+              "a hand on screen keeps its order when filtered again, capped")
+
+        // Each launch deals a new hand: shuffled on the phone too, so a
+        // server that repeats its "random" list still shows something new.
+        var first = SeededGenerator(seed: 1)
+        var second = SeededGenerator(seed: 2)
+        let handA = RandomAlbums.deal(lots, listen: listen, using: &first)
+        let handB = RandomAlbums.deal(lots, listen: listen, using: &second)
+        check(handA.count == RandomAlbums.limit && handB.count == RandomAlbums.limit,
+              "a dealt hand is full")
+        check(handA.map(\.id) != handB.map(\.id),
+              "the same server list deals a different hand: \(handA.prefix(3).map(\.id)) vs \(handB.prefix(3).map(\.id))")
+        check(handA.map(\.id) != capped.map(\.id), "a hand isn't just the server's first albums")
+        var third = SeededGenerator(seed: 3)
+        let shuffled = RandomAlbums.deal(albums, listen: listen, using: &third)
+        check(shuffled.count == 2 && Set(shuffled.map(\.id)) == ["r1", "r6"],
+              "a shuffled hand still drops meditation, books, repeats and nameless albums: \(shuffled.map(\.id))")
+        check(RandomAlbums.deal(lots, listen: listen).count == RandomAlbums.limit,
+              "the app's deal (system randomness) is full too")
+    }
+}
+
+/// SplitMix64: the same seed deals the same hand, so the checks repeat.
+struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

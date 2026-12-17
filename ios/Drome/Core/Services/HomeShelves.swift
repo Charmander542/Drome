@@ -120,8 +120,23 @@ enum RandomAlbums {
     /// Asked for more than shown, so the rail stays full after filtering.
     static let fetchSize = 40
 
-    /// The server's random albums, in its order, minus anything that could
-    /// be a meditation or a book, repeats and nameless albums.
+    /// A new hand from the server's random albums. The phone shuffles them
+    /// again, so a server or proxy that hands back the same "random" list
+    /// still gives a different rail each time the app starts.
+    static func deal<R: RandomNumberGenerator>(_ albums: [Album], listen: NonMusicCatalog,
+                                               limit: Int = limit,
+                                               using generator: inout R) -> [Album] {
+        pick(albums.shuffled(using: &generator), listen: listen, limit: limit)
+    }
+
+    static func deal(_ albums: [Album], listen: NonMusicCatalog, limit: Int = limit) -> [Album] {
+        var generator = SystemRandomNumberGenerator()
+        return deal(albums, listen: listen, limit: limit, using: &generator)
+    }
+
+    /// These albums in their order (a hand already on screen stays put),
+    /// minus anything that could be a meditation or a book, repeats and
+    /// nameless albums.
     static func pick(_ albums: [Album], listen: NonMusicCatalog, limit: Int = limit) -> [Album] {
         var seen = Set<String>()
         return listen.clearlyMusic(albums)
