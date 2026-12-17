@@ -161,28 +161,30 @@ struct GameChoiceButton: View {
     var subtitle: String?
     var mark: Mark
     var tint: Color
+    /// Shorter, for screens that also hold a board.
+    var compact = false
     var action: () -> Void
 
     @State private var shake: CGFloat = 0
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: compact ? 2 : 3) {
                 Text(title)
-                    .font(.headline)
+                    .font(compact ? .subheadline.weight(.semibold) : .headline)
                     .foregroundStyle(.white)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.subheadline)
+                        .font(compact ? .caption : .subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                         .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: compact ? 46 : 64, alignment: .leading)
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.vertical, compact ? 8 : 12)
             .background(
                 RoundedRectangle(cornerRadius: DromeTheme.Radius.lg, style: .continuous)
                     .fill(background)

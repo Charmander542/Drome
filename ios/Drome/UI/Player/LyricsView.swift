@@ -262,32 +262,8 @@ struct LyricsView: View {
     /// or a prior library-duration align) — never re-stretch from the raw
     /// LRCLIB length after `LyricsService` has already scaled.
     private func realignToPlayhead(_ document: LyricsDocument) -> LyricsDocument {
-        guard document.source.hasPrefix("lrclib"),
-              let fromSec = document.matchedDurationSec, fromSec > 0,
-              player.duration > 1
-        else { return document }
-        let toSec = Int((player.duration).rounded())
-        guard toSec > 0, abs(toSec - fromSec) > 0 else { return document }
-        let scaled = LRCParser.scale(
-            document.lines,
-            fromDurationMs: fromSec * 1000,
-            toDurationMs: toSec * 1000)
-        guard scaled.map(\.startMs) != document.lines.map(\.startMs) else {
-            // Within the no-op band — still remember the live duration so a
-            // later duration refine doesn’t try to scale from a stale master.
-            var copy = document
-            copy.matchedDurationSec = toSec
-            return copy
-        }
-        return LyricsDocument(
-            lines: scaled,
-            synced: document.synced,
-            source: document.source,
-            timingOffsetMs: document.timingOffsetMs,
-            matchedDurationSec: toSec,
-            wordTiming: document.wordTiming,
-            alignedMarker: document.alignedMarker,
-            lrclibId: document.lrclibId)
+        guard player.duration > 1 else { return document }
+        return document.realigned(toDurationSec: Int(player.duration.rounded()))
     }
 
     private func lyricsBody(_ document: LyricsDocument) -> some View {
@@ -482,7 +458,7 @@ struct LyricsView: View {
             }
             .onLongPressGesture {
                 userOffsetMs = 0
-                Self.saveOffset(
+                LyricsSyncOffsets.saveOffset(
                     0,
                     serverKey: session.account.serverKey,
                     songId: song.id,
@@ -554,7 +530,7 @@ struct LyricsView: View {
             lineStartMs: start,
             presentationMs: presentationMs + routeLagMs)
         userOffsetMs = next
-        Self.saveOffset(
+        LyricsSyncOffsets.saveOffset(
             next,
             serverKey: session.account.serverKey,
             songId: song.id,
@@ -586,7 +562,7 @@ struct LyricsView: View {
     private func nudgeOffset(by delta: Int) {
         // Clamp to ±8s — beyond that the match is probably wrong.
         userOffsetMs = min(8_000, max(-8_000, userOffsetMs + delta))
-        Self.saveOffset(
+        LyricsSyncOffsets.saveOffset(
             userOffsetMs,
             serverKey: session.account.serverKey,
             songId: song.id,
@@ -601,7 +577,7 @@ struct LyricsView: View {
         let key = "\(session.account.serverKey)|\(song.id)|\(document.timingStamp)"
         guard key != offsetStampKey else { return }
         offsetStampKey = key
-        userOffsetMs = Self.loadOffset(
+        userOffsetMs = LyricsSyncOffsets.loadOffset(
             serverKey: session.account.serverKey,
             songId: song.id,
             source: document.source,
@@ -757,68 +733,6 @@ struct LyricsView: View {
             }
         } else if document == nil {
             document = nil
-        }
-    }
-
-    private static func offsetKey(serverKey: String, songId: String) -> String {
-        "drome.lyricsSyncOffset.\(serverKey).\(songId)"
-    }
-
-    private static func loadOffset(
-        serverKey: String,
-        songId: String,
-        source: String?,
-        stamp: String
-    ) -> Int {
-        let key = offsetKey(serverKey: serverKey, songId: songId)
-        guard let stored = UserDefaults.standard.dictionary(forKey: key) else {
-            // Legacy unscoped Int — migrate once, then drop.
-            let legacyKey = "drome.lyricsSyncOffset.\(songId)"
-            let legacy = UserDefaults.standard.integer(forKey: legacyKey)
-            if legacy != 0 {
-                saveOffset(
-                    legacy,
-                    serverKey: serverKey,
-                    songId: songId,
-                    source: source,
-                    stamp: stamp)
-                UserDefaults.standard.removeObject(forKey: legacyKey)
-            }
-            return legacy
-        }
-        let ms = stored["ms"] as? Int ?? 0
-        guard ms != 0 else { return 0 }
-        if let savedStamp = stored["stamp"] as? String {
-            // Reset only when the stamp fingerprint changes (companion rewrite).
-            if savedStamp != stamp {
-                return 0
-            }
-            return ms
-        }
-        // Migrated {ms, source} without stamp — keep once, then persist stamp.
-        saveOffset(ms, serverKey: serverKey, songId: songId, source: source, stamp: stamp)
-        return ms
-    }
-
-    private static func saveOffset(
-        _ ms: Int,
-        serverKey: String,
-        songId: String,
-        source: String?,
-        stamp: String?
-    ) {
-        let key = offsetKey(serverKey: serverKey, songId: songId)
-        if ms == 0 {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            var payload: [String: Any] = ["ms": ms]
-            if let source {
-                payload["source"] = source
-            }
-            if let stamp, !stamp.isEmpty {
-                payload["stamp"] = stamp
-            }
-            UserDefaults.standard.set(payload, forKey: key)
         }
     }
 

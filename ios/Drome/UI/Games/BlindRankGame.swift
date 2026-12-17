@@ -11,7 +11,7 @@ enum BlindRankTheme: Hashable {
 
     var title: String {
         switch self {
-        case .daily(let number): return "Daily Five #\(number)"
+        case .daily(let number): return "Daily Five · \(GameRandom.dailyLabel(number: number))"
         case .topArtist: return "Your Top Artist"
         case .source(let source): return source.title
         }
@@ -282,7 +282,7 @@ struct BlindRankGameView: View {
                 intro
             case .finished:
                 BlindRankResultsView(model: model, accent: accent, onClose: close,
-                                     onPlayAgain: onPlayAgain.map { again -> () -> Void in { close(); again() } })
+                                     onPlayAgain: onPlayAgain.map { again -> () -> Void in { model.leave(); again() } })
             case .listening, .placed:
                 playScreen
             }

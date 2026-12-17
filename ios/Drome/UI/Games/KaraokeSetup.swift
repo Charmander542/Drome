@@ -22,6 +22,8 @@ struct KaraokeSetupSheet: View {
     @State private var names: [String] = []
     @State private var ready: [Song] = []
     @State private var readyIDs: Set<String> = []
+    /// Ready songs whose melody is traced too (the rest need a minute).
+    @State private var melodyIDs: Set<String> = []
     @State private var loadingReady = true
     @State private var query = ""
     @State private var results: [Song] = []
@@ -174,7 +176,7 @@ struct KaraokeSetupSheet: View {
                     .foregroundStyle(DromeTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                songList(title: "Ready to sing", songs: ready, empty: nil)
+                songList(title: "Ready to sing · \(ready.count)", songs: ready, empty: nil)
             }
         }
     }
@@ -189,7 +191,7 @@ struct KaraokeSetupSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(DromeTheme.muted)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(songs) { song in
                         Button {
                             ArcadeStyle.tap()
@@ -235,9 +237,16 @@ struct KaraokeSetupSheet: View {
                         .foregroundStyle(DromeTheme.muted)
                 }
             } else if isReady(song) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(tint)
-                    .accessibilityLabel("Ready")
+                if melodyIDs.contains(song.id) || KaraokeLoader.isCached(song.id) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(tint)
+                        .accessibilityLabel("Ready")
+                } else {
+                    // Track made for sing-along; the melody takes under a minute.
+                    Image(systemName: "checkmark.circle")
+                        .foregroundStyle(tint.opacity(0.7))
+                        .accessibilityLabel("Ready, needs a moment to trace the melody")
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -450,7 +459,9 @@ struct KaraokeSetupSheet: View {
                               players: players, challenge: nil))
     }
 
-    /// Songs the companion already has ready, newest first.
+    /// Every song the companion already has a karaoke track for, newest
+    /// first. Looked up in the library index on the phone (fast), asking
+    /// the server only for songs the index doesn't have yet.
     private func loadReady() async {
         guard let client = session.wishlist, ready.isEmpty else {
             loadingReady = false
@@ -458,19 +469,36 @@ struct KaraokeSetupSheet: View {
         }
         let entries = await KaraokeLoader.readySongs(client: client)
         readyIDs = Set(entries.map(\.id))
-        let ids = Array(entries.prefix(40).map(\.id))
+        melodyIDs = Set(entries.filter { $0.melody == true }.map(\.id))
+        let ids = entries.map(\.id)
+        let index = session.library
+        let serverKey = session.account.serverKey
+        let local: [String: Song] = await Task.detached(priority: .userInitiated) {
+            var found: [String: Song] = [:]
+            for id in ids {
+                if let song = try? index.song(serverKey: serverKey, id: id) { found[id] = song }
+            }
+            return found
+        }.value
+        let missing = ids.filter { local[$0] == nil }
         let library = session.client
-        let songs = await withTaskGroup(of: (Int, Song?).self) { group in
-            for (index, id) in ids.enumerated() {
-                group.addTask { (index, try? await library.song(id: id)) }
+        let fetched = await withTaskGroup(of: (String, Song?).self) { group in
+            // A few at a time, so a big list doesn't flood the server.
+            var pending = missing[...]
+            for _ in 0..<min(6, pending.count) {
+                let id = pending.removeFirst()
+                group.addTask { (id, try? await library.song(id: id)) }
             }
-            var found: [(Int, Song)] = []
-            for await (index, song) in group {
-                if let song { found.append((index, song)) }
+            var found: [String: Song] = [:]
+            for await (id, song) in group {
+                if let song { found[id] = song }
+                if let next = pending.popFirst() {
+                    group.addTask { (next, try? await library.song(id: next)) }
+                }
             }
-            return found.sorted { $0.0 < $1.0 }.map(\.1)
+            return found
         }
-        ready = songs
+        ready = ids.compactMap { local[$0] ?? fetched[$0] }
         loadingReady = false
     }
 

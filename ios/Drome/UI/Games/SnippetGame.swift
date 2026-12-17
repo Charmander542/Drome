@@ -107,7 +107,7 @@ final class SnippetGameModel: ObservableObject {
 
     var title: String {
         switch mode {
-        case .daily(let number): return "Daily #\(number)"
+        case .daily(let number): return "Daily · \(GameRandom.dailyLabel(number: number))"
         case .quick(let source): return source.title
         case .challenge(let item): return "\(item.challenge.from)’s challenge"
         case .party: return "Party"
@@ -117,7 +117,7 @@ final class SnippetGameModel: ObservableObject {
     /// What the game was, for challenge links and the inbox.
     var sourceLabel: String {
         switch mode {
-        case .daily(let number): return "Daily #\(number)"
+        case .daily(let number): return "Daily · \(GameRandom.dailyLabel(number: number))"
         case .quick(let source): return source.title
         case .challenge(let item): return item.challenge.label ?? "Snippet"
         case .party: return "Party"
@@ -274,23 +274,16 @@ final class SnippetGameModel: ObservableObject {
     func submitYear() {
         guard phase == .listening, let round = current, let year = round.track.year else { return }
         let guess = Int(yearGuess.rounded())
-        let off = abs(guess - year)
+        let verdict = YearVerdict(guess: guess, actual: year)
         let earned = SnippetScoring.yearPoints(guess: guess, actual: year, rarity: isDaily ? nil : round.track.rarity)
-        let stepValue: Int
-        switch off {
-        case 0: stepValue = 0
-        case 1...2: stepValue = 1
-        case 3...7: stepValue = 3
-        default: stepValue = -1
-        }
-        if off <= 2 {
+        if verdict.off <= SnippetScoring.yearClose {
             streak += 1
             bestStreak = max(bestStreak, streak)
         } else {
             streak = 0
         }
         ArcadeStyle.haptic(earned > 0 ? .success : .warning)
-        finishRound(correct: earned > 0, points: earned, step: stepValue, answer: "\(guess)", player: nil)
+        finishRound(correct: earned > 0, points: earned, step: verdict.step, answer: "\(guess)", player: nil)
     }
 
     // MARK: Party
@@ -472,7 +465,7 @@ struct SnippetGameView: View {
             case .unavailable(let message):
                 ArcadeUnavailable(message: message, accent: accent) { close() }
             case .finished:
-                SnippetResultsView(model: model, accent: accent, onClose: close, onPlayAgain: onPlayAgain.map { again -> () -> Void in { close(); again() } })
+                SnippetResultsView(model: model, accent: accent, onClose: close, onPlayAgain: onPlayAgain.map { again -> () -> Void in { model.leave(); again() } })
             default:
                 playScreen
             }
@@ -606,23 +599,40 @@ struct SnippetGameView: View {
         }
     }
 
+    /// The year guess, when this is a Year drop round that got one.
+    private func yearVerdict(_ round: SnippetRound) -> YearVerdict? {
+        guard round.kind == .year, let actual = round.track.year,
+              let guess = model.outcome?.answer.flatMap({ Int($0) }) else { return nil }
+        return YearVerdict(guess: guess, actual: actual)
+    }
+
     private func revealCard(_ round: SnippetRound) -> some View {
-        VStack(spacing: 14) {
+        let verdict = yearVerdict(round)
+        return VStack(spacing: 14) {
+            // Smaller on a year reveal to leave room for its timeline.
             CoverReveal(url: model.session.artworkURL(id: round.track.coverArt, size: 500),
-                        revealed: true, side: 190)
+                        revealed: true, side: verdict == nil ? 190 : 150)
             VStack(spacing: 4) {
                 Text(round.track.title)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
-                Text([round.track.artist, round.track.year.map(String.init)].compactMap { $0 }.joined(separator: " · "))
+                // The timeline shows the year big; don't repeat it here.
+                Text([round.track.artist, verdict == nil ? round.track.year.map(String.init) : nil]
+                    .compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline)
                     .foregroundStyle(DromeTheme.muted)
                     .lineLimit(1)
             }
             .padding(.horizontal, DromeTheme.Space.xl)
-            if let outcome = model.outcome {
+            if let verdict, let outcome = model.outcome {
+                YearVerdictView(verdict: verdict, points: outcome.points)
+                    .padding(.horizontal, DromeTheme.Space.screen)
+                if !model.isDaily, !model.isParty, round.track.rarity != .heavyRotation || outcome.correct {
+                    RarityTag(rarity: round.track.rarity)
+                }
+            } else if let outcome = model.outcome {
                 HStack(spacing: 10) {
                     if outcome.correct {
                         Text("+\(outcome.points.formatted())")
@@ -817,6 +827,10 @@ struct SnippetGameView: View {
                 .tint(accent)
                 .accessibilityLabel("Year")
                 .accessibilityValue(String(Int(model.yearGuess.rounded())))
+            Text("The closer, the more points. Anything within \(SnippetScoring.yearBand) years scores.")
+                .font(.caption)
+                .foregroundStyle(DromeTheme.muted)
+                .multilineTextAlignment(.center)
             HStack(spacing: 10) {
                 Button {
                     model.playClip()
@@ -864,6 +878,186 @@ struct SnippetGameView: View {
                 .foregroundStyle(.white.opacity(0.8))
             }
         }
+    }
+}
+
+// MARK: - Year drop reveal
+
+/// How far a year guess landed: the miss in words and points, then both
+/// years on a timeline with the scoring bands, so close and far read at a
+/// glance.
+struct YearVerdictView: View {
+    let verdict: YearVerdict
+    let points: Int
+
+    @State private var drawn = false
+
+    static func color(_ tier: YearVerdict.Tier) -> Color {
+        switch tier {
+        case .exact: return StepGlyph.color(0)
+        case .close: return StepGlyph.color(1)
+        case .near: return StepGlyph.color(3)
+        case .far: return ArcadeStyle.wrong
+        }
+    }
+
+    var body: some View {
+        let color = Self.color(verdict.tier)
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verdict.headline.uppercased())
+                        .font(ArcadeStyle.display(24))
+                        .foregroundStyle(color)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(verdict.detail)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+                Text("+\(points.formatted())")
+                    .font(ArcadeStyle.numerals(32))
+                    .foregroundStyle(points > 0 ? ArcadeStyle.right : DromeTheme.muted)
+            }
+            YearTimeline(verdict: verdict, color: color, drawn: drawn)
+                .frame(height: 68)
+            legend
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .onAppear {
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.85).delay(0.2)) { drawn = true }
+        }
+    }
+
+    /// The bands, with the one this guess landed in lit up.
+    private var legend: some View {
+        HStack(spacing: 12) {
+            legendItem("Exact", tier: .exact)
+            legendItem("1–\(SnippetScoring.yearClose) off", tier: .close)
+            legendItem("\(SnippetScoring.yearClose + 1)–\(SnippetScoring.yearBand) off", tier: .near)
+            legendItem("\(SnippetScoring.yearBand + 1)+ off", tier: .far)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func legendItem(_ title: String, tier: YearVerdict.Tier) -> some View {
+        let hit = verdict.tier == tier
+        return HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Self.color(tier))
+                .frame(width: 8, height: 8)
+            Text(title)
+                .font(.caption2.weight(hit ? .heavy : .medium))
+                .foregroundStyle(hit ? .white : DromeTheme.muted)
+                .lineLimit(1)
+        }
+        .opacity(hit ? 1 : 0.7)
+    }
+
+    private var accessibilityText: String {
+        let when = verdict.off == 0 ? "" : " It came out in \(verdict.actual)."
+        return "\(verdict.headline). You said \(verdict.guess).\(when) \(points) points."
+    }
+}
+
+/// A stretch of years: the real year's ±close and ±band zones shaded on the
+/// track, a bar from the guess to the real year, and both years labelled.
+private struct YearTimeline: View {
+    let verdict: YearVerdict
+    let color: Color
+    /// Grows the bar from the guess to the real year.
+    let drawn: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let trackY: CGFloat = 34
+            let guessX = x(verdict.guess, width)
+            let actualX = x(verdict.actual, width)
+            let gap = abs(actualX - guessX) * (drawn ? 1 : 0)
+            let barX = verdict.guess <= verdict.actual ? guessX + gap / 2 : guessX - gap / 2
+            let edgeWidth: CGFloat = 30
+            let actualHalf: CGFloat = 24
+
+            ZStack(alignment: .topLeading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: width, height: 10)
+                    .position(x: width / 2, y: trackY)
+                zone(verdict.actual - SnippetScoring.yearBand, verdict.actual + SnippetScoring.yearBand,
+                     color: YearVerdictView.color(.near).opacity(0.4), width: width, y: trackY)
+                zone(verdict.actual - SnippetScoring.yearClose, verdict.actual + SnippetScoring.yearClose,
+                     color: YearVerdictView.color(.close).opacity(0.75), width: width, y: trackY)
+
+                Capsule()
+                    .fill(color)
+                    .frame(width: gap, height: 4)
+                    .position(x: barX, y: trackY)
+
+                // The window's ends, unless the real year's label is in the way.
+                if actualX - actualHalf > edgeWidth + 6 {
+                    edgeLabel(verdict.window.lowerBound)
+                        .position(x: edgeWidth / 2, y: 11)
+                }
+                if width - actualX - actualHalf > edgeWidth + 6 {
+                    edgeLabel(verdict.window.upperBound)
+                        .position(x: width - edgeWidth / 2, y: 11)
+                }
+
+                // The real year: a white stop on the track, labelled above.
+                Text(String(verdict.actual))
+                    .font(ArcadeStyle.numerals(18))
+                    .foregroundStyle(.white)
+                    .fixedSize()
+                    .position(x: clamp(actualX, half: actualHalf, width: width), y: 11)
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 2))
+                    .frame(width: 16, height: 16)
+                    .scaleEffect(drawn ? 1 : 0.2)
+                    .opacity(drawn ? 1 : 0)
+                    .position(x: actualX, y: trackY)
+
+                // The guess: a coloured pin under the track.
+                Image(systemName: "triangle.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(color)
+                    .position(x: guessX, y: trackY + 12)
+                Text("YOU \(String(verdict.guess))")
+                    .font(.caption.weight(.heavy).monospacedDigit())
+                    .foregroundStyle(color)
+                    .fixedSize()
+                    .position(x: clamp(guessX, half: 34, width: width), y: trackY + 25)
+            }
+        }
+    }
+
+    private func x(_ year: Int, _ width: CGFloat) -> CGFloat {
+        CGFloat(verdict.position(of: year)) * width
+    }
+
+    private func clamp(_ x: CGFloat, half: CGFloat, width: CGFloat) -> CGFloat {
+        min(max(x, half), max(half, width - half))
+    }
+
+    private func zone(_ from: Int, _ to: Int, color: Color, width: CGFloat, y: CGFloat) -> some View {
+        let left = x(from, width)
+        let right = x(to, width)
+        return Capsule()
+            .fill(color)
+            .frame(width: max(0, right - left), height: 10)
+            .position(x: (left + right) / 2, y: y)
+    }
+
+    private func edgeLabel(_ year: Int) -> some View {
+        Text(String(year))
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(DromeTheme.muted)
+            .fixedSize()
     }
 }
 
@@ -938,6 +1132,8 @@ struct PartyScoreRow: View {
 
 // MARK: - Results
 
+/// Fits on one screen: score, a cover grid of the rounds, then actions.
+/// Scrolls only when it can't fit (small phones, big text).
 struct SnippetResultsView: View {
     @ObservedObject var model: SnippetGameModel
     var accent: Color
@@ -947,44 +1143,72 @@ struct SnippetResultsView: View {
     @ObservedObject private var store = ArcadeStore.shared
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: DromeTheme.Space.xl) {
-                header
-                if let board = model.party {
-                    podium(board)
-                } else if let item = model.challengeItem {
-                    versus(item)
-                }
-                if !model.isParty {
-                    xpCard
-                }
-                roundList
-                actions
+        ViewThatFits(in: .vertical) {
+            content(fill: true)
+            ScrollView {
+                content(fill: false)
             }
-            .padding(.horizontal, DromeTheme.Space.screen)
-            .padding(.top, 24)
-            .padding(.bottom, 40)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
     }
 
-    private var header: some View {
-        VStack(spacing: 8) {
+    private func content(fill: Bool) -> some View {
+        VStack(spacing: 0) {
+            topBar
+            if fill { Spacer(minLength: 8) }
+            header
+                .padding(.top, fill ? 0 : 12)
+            if let board = model.party {
+                podium(board)
+                    .padding(.top, 18)
+            } else if let item = model.challengeItem {
+                versus(item)
+                    .padding(.top, 18)
+            }
+            roundGrid
+                .padding(.top, 20)
+            if fill { Spacer(minLength: 16) }
+            actions
+                .padding(.top, fill ? 0 : 20)
+        }
+        .padding(.horizontal, DromeTheme.Space.screen)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+    }
+
+    private var topBar: some View {
+        HStack {
             Text(model.title.uppercased())
                 .font(ArcadeStyle.label(12))
                 .foregroundStyle(accent)
+                .lineLimit(1)
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.white.opacity(0.1)))
+            }
+            .accessibilityLabel("Done")
+        }
+    }
+
+    private var header: some View {
+        VStack(spacing: 6) {
             if model.isParty {
                 Text("PARTY OVER")
                     .font(ArcadeStyle.display(30))
                     .foregroundStyle(.white)
             } else {
-                ArcadeScore(value: model.total, size: 72)
+                ArcadeScore(value: model.total, size: 60)
                     .foregroundStyle(.white)
                 Text(headline)
                     .font(.headline)
                     .foregroundStyle(.white.opacity(0.8))
-                StepStrip(steps: model.steps, size: 18)
-                    .padding(.top, 4)
+                    .multilineTextAlignment(.center)
+                xpLine
+                    .padding(.top, 6)
             }
         }
         .frame(maxWidth: .infinity)
@@ -1002,122 +1226,127 @@ struct SnippetResultsView: View {
         }
     }
 
+    /// XP, level and the daily streak in one slim line.
+    private var xpLine: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Text("+\(model.xpEarned) XP")
+                    .foregroundStyle(ArcadeStyle.gold)
+                Text("Level \(store.level)")
+                    .foregroundStyle(.white.opacity(0.85))
+                if model.isDaily, case .daily(let number) = model.mode, store.streak(today: number) > 1 {
+                    Label("\(store.streak(today: number))", systemImage: "flame.fill")
+                        .foregroundStyle(ArcadeStyle.gold)
+                        .accessibilityLabel("\(store.streak(today: number)) day streak")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            ProgressView(value: store.levelProgress)
+                .tint(accent)
+                .frame(maxWidth: 200)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private func versus(_ item: ArcadeStore.ReceivedChallenge) -> some View {
         let theirs = item.challenge.total
         let mine = model.total
         let verdict = mine == theirs ? "Dead even." : mine > theirs
             ? "You win by \((mine - theirs).formatted())"
             : "\(item.challenge.from) wins by \((theirs - mine).formatted())"
-        return VStack(spacing: 12) {
+        return VStack(spacing: 10) {
             Text(verdict)
-                .font(.title3.weight(.bold))
+                .font(.headline)
                 .foregroundStyle(mine >= theirs ? ArcadeStyle.right : .white)
             HStack(alignment: .top) {
                 scoreColumn("You", mine, model.steps)
-                Rectangle().fill(DromeTheme.divider).frame(width: 1, height: 60)
+                Rectangle().fill(DromeTheme.divider).frame(width: 1, height: 48)
                 scoreColumn(item.challenge.from, theirs, item.challenge.steps)
             }
         }
-        .padding(DromeTheme.Space.lg)
+        .padding(.vertical, 14)
+        .padding(.horizontal, DromeTheme.Space.lg)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: DromeTheme.Radius.xl, style: .continuous).fill(Color.white.opacity(0.06)))
     }
 
     private func scoreColumn(_ name: String, _ score: Int, _ steps: [Int]) -> some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             Text(name)
-                .font(.subheadline.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(DromeTheme.muted)
                 .lineLimit(1)
-            ArcadeScore(value: score, size: 34)
+            ArcadeScore(value: score, size: 26)
                 .foregroundStyle(.white)
-            StepStrip(steps: steps, size: 10)
+            StepStrip(steps: steps, size: 8)
         }
         .frame(maxWidth: .infinity)
     }
 
     private func podium(_ board: PartyScoreboard) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             ForEach(Array(board.standings.enumerated()), id: \.element.id) { place, player in
                 HStack(spacing: 12) {
                     Text(place == 0 ? "🏆" : "\(place + 1)")
-                        .font(place == 0 ? .title2 : ArcadeStyle.numerals(24))
+                        .font(place == 0 ? .title3 : ArcadeStyle.numerals(20))
                         .foregroundStyle(.white)
-                        .frame(width: 36)
+                        .frame(width: 32)
                     Text(player.name)
                         .font(.headline)
                         .foregroundStyle(PartyColors.color(player.id))
                     Spacer()
-                    ArcadeScore(value: player.score, size: 28)
+                    ArcadeScore(value: player.score, size: 24)
                         .foregroundStyle(.white)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 .background(RoundedRectangle(cornerRadius: DromeTheme.Radius.lg, style: .continuous)
                     .fill(place == 0 ? PartyColors.color(player.id).opacity(0.18) : Color.white.opacity(0.06)))
             }
         }
     }
 
-    private var xpCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("+\(model.xpEarned) XP")
-                    .font(.headline)
-                    .foregroundStyle(ArcadeStyle.gold)
-                Spacer()
-                Text("Level \(store.level)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                if model.isDaily, case .daily(let number) = model.mode, store.streak(today: number) > 1 {
-                    Label("\(store.streak(today: number)) day streak", systemImage: "flame.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(ArcadeStyle.gold)
-                }
+    /// Every round as a cover: how fast you got it on the cover, points under it.
+    private var roundGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 12) {
+            ForEach(Array(model.rounds.enumerated()), id: \.element.id) { index, round in
+                roundCell(round, step: index < model.steps.count ? model.steps[index] : -1,
+                          points: index < model.points.count ? model.points[index] : 0)
             }
-            ProgressView(value: store.levelProgress)
-                .tint(accent)
         }
-        .padding(DromeTheme.Space.lg)
-        .background(RoundedRectangle(cornerRadius: DromeTheme.Radius.lg, style: .continuous).fill(Color.white.opacity(0.06)))
     }
 
-    private var roundList: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(model.rounds.enumerated()), id: \.element.id) { index, round in
-                let step = index < model.steps.count ? model.steps[index] : -1
-                HStack(spacing: 12) {
-                    RemoteImage(url: model.session.artworkURL(id: round.track.coverArt, size: 120))
-                        .frame(width: 46, height: 46)
-                        .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(round.track.title)
-                            .font(DromeTheme.rowTitle)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text("\(round.kind.title) · \(round.track.artist)")
-                            .font(.caption)
-                            .foregroundStyle(DromeTheme.muted)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(index < model.points.count ? "+\(model.points[index].formatted())" : "")
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(step >= 0 ? .white : DromeTheme.muted)
-                        Text(step < 0 ? "missed" : round.kind == .year ? "year" : RevealLadder.label(round.kind.ladder[min(step, round.kind.ladder.count - 1)]))
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(StepGlyph.color(step))
-                    }
+    private func roundCell(_ round: SnippetRound, step: Int, points: Int) -> some View {
+        let missed = step < 0
+        let speed = missed ? "Missed"
+            : round.kind == .year ? (step == 0 ? "Exact" : "≤\(step <= 1 ? SnippetScoring.yearClose : SnippetScoring.yearBand) yrs")
+            : RevealLadder.label(round.kind.ladder[min(step, round.kind.ladder.count - 1)])
+        return VStack(spacing: 5) {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { RemoteImage(url: model.session.artworkURL(id: round.track.coverArt, size: 160)) }
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.sm, style: .continuous))
+                .saturation(missed ? 0.25 : 1)
+                .opacity(missed ? 0.6 : 1)
+                .overlay(alignment: .bottomLeading) {
+                    Text(speed)
+                        .font(.caption2.weight(.heavy))
+                        .foregroundStyle(missed ? .white : .black.opacity(0.85))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(missed ? Color.black.opacity(0.6) : StepGlyph.color(step)))
+                        .padding(5)
                 }
-                .padding(.vertical, 10)
-                if index < model.rounds.count - 1 {
-                    Divider().overlay(DromeTheme.divider)
-                }
-            }
+            Text(round.track.title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(missed ? 0.55 : 0.9))
+                .lineLimit(1)
+            Text(missed ? "—" : "+\(points.formatted())")
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(missed ? DromeTheme.muted : .white)
         }
-        .padding(.horizontal, DromeTheme.Space.lg)
-        .background(RoundedRectangle(cornerRadius: DromeTheme.Radius.lg, style: .continuous).fill(Color.white.opacity(0.04)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(round.track.title) by \(round.track.artist), \(missed ? "missed" : "\(speed), \(points) points")")
     }
 
     private var actions: some View {
@@ -1130,19 +1359,23 @@ struct SnippetResultsView: View {
                         BoopShare.present(target)
                     }
                 }
-                if model.isDaily {
-                    ArcadeButton(title: "Share result", symbol: "square.and.arrow.up", tint: accent, filled: false) {
-                        GameShare.present(text: model.resultText, url: nil)
+            }
+            let share = !model.isParty && model.isDaily
+            if share || onPlayAgain != nil {
+                HStack(spacing: 10) {
+                    if let onPlayAgain {
+                        ArcadeButton(title: "Play again", symbol: "arrow.clockwise", tint: accent,
+                                     filled: model.isParty, action: onPlayAgain)
+                    }
+                    if share {
+                        ArcadeButton(title: "Share", symbol: "square.and.arrow.up", tint: accent, filled: false) {
+                            GameShare.present(text: model.resultText, url: nil)
+                        }
                     }
                 }
+            } else if model.isParty {
+                ArcadeButton(title: "Done", symbol: nil, tint: accent, action: onClose)
             }
-            if let onPlayAgain {
-                ArcadeButton(title: "Play again", symbol: "arrow.clockwise", tint: accent, filled: false, action: onPlayAgain)
-            }
-            Button("Done", action: onClose)
-                .font(.headline)
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(.top, 4)
         }
     }
 }

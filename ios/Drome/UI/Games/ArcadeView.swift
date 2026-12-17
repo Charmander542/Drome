@@ -10,6 +10,8 @@ struct ArcadeLaunch: Identifiable {
         case snippet(SnippetMode, useChoices: Bool)
         case blindRank(BlindRankMode)
         case karaoke(KaraokeLaunch)
+        case biggerHit
+        case coverPeek
     }
 
     let id = UUID()
@@ -29,10 +31,14 @@ struct ArcadePalette {
     var rank: Color
     var party: Color
     var karaoke: Color
+    var hit: Color
+    var peek: Color
 
     init(accent: Color) {
         snippet = accent
+        peek = accent.arcadeHue(shift: 0.15)
         rank = accent.arcadeHue(shift: 0.3)
+        hit = accent.arcadeHue(shift: 0.46)
         party = accent.arcadeHue(shift: 0.62)
         karaoke = accent.arcadeHue(shift: 0.84)
     }
@@ -112,7 +118,9 @@ struct ArcadeView: View {
         }
         // A challenge link opened during a game waits until the game closes.
         .fullScreenCover(item: $launch, onDismiss: openPending) { launch in
-            gameView(launch)
+            ArcadeGameHost(launch: launch) { current, restart in
+                gameView(current, restart: restart)
+            }
         }
         .sheet(item: $recap) { item in
             ChallengeRecapView(item: item, palette: palette)
@@ -144,9 +152,11 @@ struct ArcadeView: View {
                     Text("DAILY SNIPPET")
                         .font(ArcadeStyle.label(12))
                         .foregroundStyle(.white.opacity(0.85))
-                    Text("#\(today)")
+                    Text(GameRandom.dailyLabel(number: today))
                         .font(ArcadeStyle.numerals(56))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                 }
                 Spacer()
                 if streak > 0 {
@@ -176,7 +186,7 @@ struct ArcadeView: View {
                     Spacer()
                     Button {
                         let grid = result.steps.map(StepGlyph.emoji).joined()
-                        GameShare.present(text: "Boop Snippet · Daily #\(today)\n\(result.total.formatted()) pts \(grid)", url: nil)
+                        GameShare.present(text: "Boop Snippet · Daily · \(GameRandom.dailyLabel(number: today))\n\(result.total.formatted()) pts \(grid)", url: nil)
                     } label: {
                         Label("Share", systemImage: "square.and.arrow.up")
                             .font(.subheadline.weight(.semibold))
@@ -273,6 +283,18 @@ struct ArcadeView: View {
                     setup = .blindRank
                 }
                 .accessibilityIdentifier("drome.arcade.blindRank")
+            }
+            HStack(spacing: DromeTheme.Space.md) {
+                ArcadeGameTile(title: "Bigger Hit", blurb: "Which song is bigger worldwide?",
+                               tint: palette.hit, art: .versus) {
+                    start(.biggerHit)
+                }
+                .accessibilityIdentifier("drome.arcade.biggerHit")
+                ArcadeGameTile(title: "Cover Peek", blurb: "Name the album from a few tiles",
+                               tint: palette.peek, art: .peek) {
+                    start(.coverPeek)
+                }
+                .accessibilityIdentifier("drome.arcade.coverPeek")
             }
             ArcadeGameTile(title: "Party", blurb: "One phone, 2–4 players, buzz in first",
                            tint: palette.party, art: .buzzers, wide: true) {
@@ -392,6 +414,12 @@ struct ArcadeView: View {
                                    label: "Best karaoke")
                         ArcadeStat(value: "\(store.karaokeBests.count)", label: "Songs scored")
                     }
+                    if let best = stats.biggerHitBest {
+                        ArcadeStat(value: best.formatted(), label: "Hit streak")
+                    }
+                    if let best = stats.coverPeekBest {
+                        ArcadeStat(value: best.formatted(), label: "Peek best")
+                    }
                 }
             }
             .padding(DromeTheme.Space.lg)
@@ -403,7 +431,8 @@ struct ArcadeView: View {
     // MARK: Running games
 
     @ViewBuilder
-    private func gameView(_ launch: ArcadeLaunch) -> some View {
+    private func gameView(_ launch: ArcadeLaunch, restart: @escaping (ArcadeLaunch.Game) -> Void) -> some View {
+        let again = replay(launch.game).map { next in { restart(next) } }
         Group {
             switch launch.game {
             case .snippet(let mode, let choices):
@@ -412,36 +441,46 @@ struct ArcadeView: View {
                     return palette.snippet
                 }()
                 SnippetGameView(mode: mode, session: session, useChoices: choices,
-                                stopOtherAudio: stopOtherAudio, onPlayAgain: replay(launch.game))
+                                stopOtherAudio: stopOtherAudio, onPlayAgain: again)
                     .environment(\.dromeAccent, tint)
                     .tint(tint)
             case .blindRank(let mode):
                 BlindRankGameView(mode: mode, session: session,
-                                  stopOtherAudio: stopOtherAudio, onPlayAgain: replay(launch.game))
+                                  stopOtherAudio: stopOtherAudio, onPlayAgain: again)
                     .environment(\.dromeAccent, palette.rank)
                     .tint(palette.rank)
             case .karaoke(let karaoke):
                 KaraokeGameView(launch: karaoke, session: session,
-                                stopOtherAudio: stopOtherAudio, onPlayAgain: replay(launch.game))
+                                stopOtherAudio: stopOtherAudio, onPlayAgain: again)
                     .environment(\.dromeAccent, palette.karaoke)
                     .tint(palette.karaoke)
+            case .biggerHit:
+                BiggerHitGameView(session: session, stopOtherAudio: stopOtherAudio, onPlayAgain: again)
+                    .environment(\.dromeAccent, palette.hit)
+                    .tint(palette.hit)
+            case .coverPeek:
+                // Silent, so whatever's playing keeps playing.
+                CoverPeekGameView(session: session, onPlayAgain: again)
+                    .environment(\.dromeAccent, palette.peek)
+                    .tint(palette.peek)
             }
         }
         .dromeSession(session)
     }
 
-    private func replay(_ game: ArcadeLaunch.Game) -> (() -> Void)? {
+    /// What "Play again" deals, or nil where a game can't be replayed (the
+    /// Daily, a friend's challenge).
+    private func replay(_ game: ArcadeLaunch.Game) -> ArcadeLaunch.Game? {
         switch game {
         case .karaoke(var karaoke):
             // Again for fun: a challenge counts its first try only.
             karaoke.challenge = nil
-            let again = karaoke
-            return { start(.karaoke(again)) }
-        case .snippet(.quick, _), .snippet(.party, _):
-            return { start(game) }
+            return .karaoke(karaoke)
+        case .snippet(.quick, _), .snippet(.party, _), .biggerHit, .coverPeek:
+            return game
         case .blindRank(.theme(let theme)):
             if case .daily = theme { return nil }
-            return { start(game) }
+            return game
         default:
             return nil
         }
@@ -529,10 +568,34 @@ struct ArcadeView: View {
     }
 }
 
+/// Runs a game in the Arcade's full-screen cover, and its "Play again" in
+/// place: a fresh game (new model, new songs) replaces the finished one in
+/// the same cover. Closing the cover and opening another raced its dismissal,
+/// which could leave the last game's results up instead of a new game.
+struct ArcadeGameHost<Content: View>: View {
+    @State private var current: ArcadeLaunch
+    private let content: (ArcadeLaunch, @escaping (ArcadeLaunch.Game) -> Void) -> Content
+
+    init(launch: ArcadeLaunch,
+         @ViewBuilder content: @escaping (ArcadeLaunch, @escaping (ArcadeLaunch.Game) -> Void) -> Content) {
+        _current = State(initialValue: launch)
+        self.content = content
+    }
+
+    var body: some View {
+        content(current) { game in
+            current = ArcadeLaunch(game: game)
+        }
+        // A new identity for each game: SwiftUI builds its view (and model)
+        // from scratch instead of carrying the finished one over.
+        .id(current.id)
+    }
+}
+
 // MARK: - Hub pieces
 
 struct ArcadeGameTile: View {
-    enum Art { case bars, slots, buzzers, mic }
+    enum Art { case bars, slots, buzzers, mic, versus, peek }
 
     var title: String
     var blurb: String
@@ -638,6 +701,10 @@ struct ArcadeGameTile: View {
                     .font(.system(size: 28, weight: .semibold))
                     .foregroundStyle(tint)
             }
+        case .versus:
+            BiggerHitArt(tint: tint, height: 58)
+        case .peek:
+            CoverPeekArt(tint: tint, height: 58)
         }
     }
 }
@@ -850,7 +917,8 @@ struct ArcadeSetupSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 sectionTitle("Pick five from")
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
-                    SourceTile(title: "Daily Five #\(today)", subtitle: fiveDone ? "Ranked today" : "Same five for everyone",
+                    SourceTile(title: "Daily Five · \(GameRandom.dailyLabel(number: today))",
+                               subtitle: fiveDone ? "Ranked today" : "Same five for everyone",
                                symbol: fiveDone ? "checkmark.circle.fill" : "calendar", tint: tint) {
                         onStart(.blindRank(.theme(.daily(number: today))))
                     }

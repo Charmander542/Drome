@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Boop Arcade rules: seeded decks, scoring, answers, Blind Rank, challenge
-# links, party scoring. Compiles the real GameEngine.swift.
+# links, party scoring, Bigger Hit and its Deezer lookups, the Year drop
+# reveal, Daily dates and Cover Peek. Compiles the real GameEngine.swift,
+# BiggerHitEngine.swift, SongPopularity.swift and CoverPeekEngine.swift.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 RUNNER="$ROOT/ios/scripts/test-games.swift"
@@ -13,6 +15,9 @@ if [[ -z "$SWIFTC" ]]; then
 fi
 "$SWIFTC" -parse-as-library \
   "$ROOT/ios/Drome/Core/Games/GameEngine.swift" \
+  "$ROOT/ios/Drome/Core/Games/BiggerHitEngine.swift" \
+  "$ROOT/ios/Drome/Core/Games/SongPopularity.swift" \
+  "$ROOT/ios/Drome/Core/Games/CoverPeekEngine.swift" \
   "$ROOT/ios/Drome/Core/Services/AlbumExtras.swift" \
   "$ROOT/ios/Drome/Core/Services/LyricsFuzzySearch.swift" \
   "$RUNNER" -o "$OUT"
