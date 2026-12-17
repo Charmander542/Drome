@@ -11,12 +11,14 @@ enum ShuffleEngine {
         excludedIDs: Set<String>,
         contextLabelIsOutOfRotation: Bool = false,
         playingSystemOutOfRotationPlaylist: Bool = false,
+        playingPlaylistMarkedOutOfRotation: Bool = false,
         allContextSongsLowRated: Bool = false
     ) -> Bool {
         if allowsOutOfRotation { return true }
         if contextLabelIsOutOfRotation || playingSystemOutOfRotationPlaylist {
             return true
         }
+        if playingPlaylistMarkedOutOfRotation { return true }
         if !contextSongIDs.isEmpty, !excludedIDs.isEmpty,
            contextSongIDs.allSatisfy({ excludedIDs.contains($0) }) {
             return true
@@ -113,6 +115,33 @@ expect(
         excludedIDs: [],
         allContextSongsLowRated: true),
     equals: true)
+
+expect(
+    "marked playlist sticks while a shared song is still in rotation",
+    ShuffleEngine.sticksToOutOfRotationPool(
+        allowsOutOfRotation: false,
+        contextSongIDs: ["a", "b", "shared"],
+        excludedIDs: ["a", "b"],
+        playingPlaylistMarkedOutOfRotation: true),
+    equals: true)
+
+expect(
+    "marked playlist sticks before the exclusion set loads",
+    ShuffleEngine.sticksToOutOfRotationPool(
+        allowsOutOfRotation: false,
+        contextSongIDs: ["a", "added-later"],
+        excludedIDs: [],
+        playingPlaylistMarkedOutOfRotation: true),
+    equals: true)
+
+expect(
+    "unmarked mixed playlist still does not stick",
+    ShuffleEngine.sticksToOutOfRotationPool(
+        allowsOutOfRotation: false,
+        contextSongIDs: ["a", "b", "shared"],
+        excludedIDs: ["a", "b"],
+        playingPlaylistMarkedOutOfRotation: false),
+    equals: false)
 
 expect(
     "low-rated flag alone does not stick empty context",

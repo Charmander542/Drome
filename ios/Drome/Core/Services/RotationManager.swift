@@ -38,6 +38,13 @@ final class RotationManager: ObservableObject {
     /// The exclusion set for shuffle/autoplay pools.
     var excludedIDs: Set<String> { songIDs }
 
+    /// A playlist the listener marked out of rotation as a whole ("Mark All
+    /// Out of Rotation"). Playing it on purpose stays inside it, even while
+    /// songs it shares with other playlists are still in rotation.
+    func isMarkedOutOfRotation(playlistID: String) -> Bool {
+        PlaylistOrderStore.isBulkOOR(playlistID, userKey: userKey)
+    }
+
     func refresh() async {
         do {
             let lists = try await client.playlists()

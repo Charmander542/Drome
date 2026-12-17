@@ -2,14 +2,16 @@ import Foundation
 
 enum ShuffleEngine {
     /// Whether playback should stay inside an Out of Rotation collection
-    /// (system OOR playlist, or a playlist that is entirely OOR) instead of
-    /// falling through to library Infinite Shuffle / low-rated skip.
+    /// (system OOR playlist, a playlist marked out of rotation, or a playlist
+    /// that is entirely OOR) instead of falling through to library Infinite
+    /// Shuffle / low-rated skip.
     static func sticksToOutOfRotationPool(
         allowsOutOfRotation: Bool,
         contextSongIDs: [String],
         excludedIDs: Set<String>,
         contextLabelIsOutOfRotation: Bool = false,
         playingSystemOutOfRotationPlaylist: Bool = false,
+        playingPlaylistMarkedOutOfRotation: Bool = false,
         allContextSongsLowRated: Bool = false
     ) -> Bool {
         if allowsOutOfRotation { return true }
@@ -18,6 +20,11 @@ enum ShuffleEngine {
         if contextLabelIsOutOfRotation || playingSystemOutOfRotationPlaylist {
             return true
         }
+        // A playlist marked out of rotation as a whole. Songs it shares with
+        // unmarked playlists, or added after the mark, are still in rotation,
+        // so the every-song check below misses it: Shuffle played only those
+        // and then fell into library Infinite Shuffle.
+        if playingPlaylistMarkedOutOfRotation { return true }
         if !contextSongIDs.isEmpty, !excludedIDs.isEmpty,
            contextSongIDs.allSatisfy({ excludedIDs.contains($0) }) {
             return true

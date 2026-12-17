@@ -5095,19 +5095,17 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - Autoplay (Infinite Shuffle)
 
-    /// True when the active collection is Out of Rotation (system playlist, or
-    /// a playlist that is entirely OOR). Library Infinite Shuffle excludes
-    /// these tracks, so we must keep reshuffling this pool instead.
+    /// True when the active collection is Out of Rotation (system playlist, a
+    /// playlist marked out of rotation, or one that is entirely OOR). Library
+    /// Infinite Shuffle excludes these tracks, so we must keep reshuffling
+    /// this pool instead.
     private var sticksToOutOfRotationPool: Bool {
-        let playingSystemOOR: Bool = {
-            guard let context else { return false }
-            if case .playlist(let id) = context.kind,
-               let oorID = rotation.playlist?.id,
-               id == oorID {
-                return true
-            }
-            return false
-        }()
+        var playingSystemOOR = false
+        var playingMarkedPlaylist = false
+        if case .playlist(let id)? = context?.kind {
+            playingSystemOOR = id == rotation.playlist?.id
+            playingMarkedPlaylist = rotation.isMarkedOutOfRotation(playlistID: id)
+        }
         let allLowRated = !fullContextSongs.isEmpty
             && fullContextSongs.allSatisfy { (1...2).contains(ratings.rating(for: $0)) }
         return ShuffleEngine.sticksToOutOfRotationPool(
@@ -5116,6 +5114,7 @@ final class PlayerEngine: ObservableObject {
             excludedIDs: rotation.excludedIDs,
             contextLabelIsOutOfRotation: context?.label == RotationManager.playlistName,
             playingSystemOutOfRotationPlaylist: playingSystemOOR,
+            playingPlaylistMarkedOutOfRotation: playingMarkedPlaylist,
             allContextSongsLowRated: allLowRated)
     }
 

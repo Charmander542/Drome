@@ -168,7 +168,7 @@ struct SettingsPlaybackView: View {
             } header: {
                 Text("Queue")
             } footer: {
-                Text("Skip low-rated does not apply while playing Out of Rotation — Shuffle and Keep Playing stay in that playlist.")
+                Text("Skip low-rated does not apply while playing Out of Rotation or a playlist marked out of rotation — Shuffle and Keep Playing stay in that playlist.")
             }
             .listRowBackground(DromeTheme.elevated)
         }
