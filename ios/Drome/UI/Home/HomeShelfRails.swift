@@ -244,7 +244,7 @@ struct FavoriteArtistsRail: View {
     let artists: [FavoriteArtist]
 
     /// As wide as the covers on the other Home shelves.
-    private static let size: CGFloat = 150
+    static let photoSide: CGFloat = 150
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -256,13 +256,13 @@ struct FavoriteArtistsRail: View {
                             ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
                         } label: {
                             VStack(spacing: 8) {
-                                FavoriteArtistPhoto(artist: artist, size: Self.size)
+                                FavoriteArtistPhoto(artist: artist, size: Self.photoSide)
                                 Text(artist.name)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.center)
-                                    .frame(width: Self.size)
+                                    .frame(width: Self.photoSide)
                             }
                             // The whole cell answers: a plain-style link only
                             // takes taps on what's drawn, so the gap under the
@@ -321,8 +321,13 @@ struct FavoriteArtistPhoto: View {
         }
     }
 
+    /// Server pixels for a circle this wide. Home warms the same size.
+    static func requestPixels(forSide side: CGFloat) -> Int {
+        Int(side * 3)
+    }
+
     private func resolve() async {
-        let pixels = Int(size * 3)
+        let pixels = Self.requestPixels(forSide: size)
         if let portrait = session.artistImages.memoryURL(artistId: artist.id) {
             show(portrait)
             return

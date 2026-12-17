@@ -155,6 +155,9 @@ struct HomeView: View {
                 .animation(nil, value: shelves.favoriteArtists.count)
                 .animation(nil, value: shelves.randomAlbums.count)
             }
+            .onChange(of: shelves.favoriteArtists) { _, artists in
+                warmFavoriteArtistPhotos(artists)
+            }
             .onChange(of: scrollToTopToken) { _, _ in
                 withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo("home-top", anchor: .top)
@@ -326,6 +329,7 @@ struct HomeView: View {
         await inbox
         await shelf
         await library
+        warmFavoriteArtistPhotos(shelves.favoriteArtists)
         refreshTunePrompt()
     }
 
@@ -649,8 +653,14 @@ struct HomeView: View {
         for album in albums.prefix(14) {
             add(album.coverArt ?? album.id)
         }
+        // Playlist cards ask for 400 px. Warming 300 made Navidrome resize a
+        // cover the card never shows, then the card waited on a second resize.
+        func addPlaylist(_ id: String?) {
+            guard let url = session.artworkURL(id: id, size: PlaylistArtwork.requestSize) else { return }
+            urls.append(url)
+        }
         for playlist in playlists.prefix(14) {
-            add(PlaylistCoverStore.serverCoverID(
+            addPlaylist(PlaylistCoverStore.serverCoverID(
                 coverArt: playlist.coverArt, playlistID: playlist.id))
         }
         for entry in recent.prefix(14) {
@@ -661,10 +671,25 @@ struct HomeView: View {
                 add(song.coverArt ?? song.albumId ?? song.id)
             case .playlist(let id, _, _):
                 // Same id as the playlist card / detail hero — not the seed track.
-                add(PlaylistCoverStore.serverCoverID(coverArt: nil, playlistID: id))
+                addPlaylist(PlaylistCoverStore.serverCoverID(coverArt: nil, playlistID: id))
             }
         }
         ImageLoader.shared.prefetch(urls, limit: 40, priority: .userInitiated)
+    }
+
+    /// Favorite-artist circles ask Navidrome for a 600 px photo, and the
+    /// first request can wait on an artist-image lookup. Start those as soon
+    /// as the rail knows which picture it will show.
+    private func warmFavoriteArtistPhotos(_ artists: [FavoriteArtist]) {
+        let pixels = FavoriteArtistPhoto.requestPixels(forSide: FavoriteArtistsRail.photoSide)
+        let urls = artists.prefix(FavoriteArtists.limit).compactMap { artist -> URL? in
+            if let photo = artist.photo, !photo.isEmpty {
+                return session.artworkURL(id: photo, size: pixels)
+            }
+            guard artist.photoChecked, let cover = artist.cover, !cover.isEmpty else { return nil }
+            return session.artworkURL(id: cover, size: pixels)
+        }
+        ImageLoader.shared.prefetch(urls, limit: FavoriteArtists.limit, priority: .utility)
     }
 
     /// Drop Out of Rotation tracks from mixes; keep the mix card even if short.
