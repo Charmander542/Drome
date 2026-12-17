@@ -110,6 +110,9 @@ ios/scripts/run-concerts-tests.sh
 # Recommended podcasts and audiobooks (Apple genres, title / author matching, chart parsing, pick pipelines)
 ios/scripts/run-listen-recs-tests.sh
 
+# Audiobook read-along (EPUB / ZIP reading, sentence lines, lining speech up with the text, saved timings, per-book store)
+ios/scripts/run-read-along-tests.sh
+
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```

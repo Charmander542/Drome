@@ -87,6 +87,12 @@ final class AudiobookLibrary: ObservableObject {
     }
 
     private func discoverBooks() async throws -> [Audiobook] {
+        #if DEBUG && os(iOS)
+        if let book = ReadAlongUITestFixture.book {
+            source = .genre(name: "Audiobook")
+            return [book]
+        }
+        #endif
         // Unreachable server: throw so the saved shelf stays (see MeditationLibrary).
         let folders: [MusicFolder]
         do {

@@ -486,6 +486,9 @@ final class SubsonicClient {
     /// Cover art URL. On Funnel/remote hosts, `size` is clamped (with a quality
     /// floor) unless `preferFullSize` is set (e.g. offline download cache).
     func coverArtURL(id: String?, size: Int = 800, preferFullSize: Bool = false) -> URL? {
+        #if DEBUG && os(iOS)
+        if let url = ReadAlongUITestFixture.coverURL(id: id) { return url }
+        #endif
         guard let id else { return nil }
         let resolved = preferFullSize
             ? max(size, PlaybackPreferences.minimumCoverSize)

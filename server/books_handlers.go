@@ -231,16 +231,26 @@ func (s *server) handleBooksShelf(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /books/shelf/match?title=…&author=… — does this audiobook have an EPUB?
+// When it doesn't yet, "pending" is the caller's ebook download for it that
+// is still on its way (or failed), so read along can show its progress and
+// pick the EPUB up the moment it lands.
 func (s *server) handleBooksShelfMatch(w http.ResponseWriter, r *http.Request) {
 	if !s.booksReady(w) {
 		return
 	}
-	b, ok := matchShelfBook(scanShelf(s.books.cfg), r.URL.Query().Get("title"), r.URL.Query().Get("author"))
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+	title, author := r.URL.Query().Get("title"), r.URL.Query().Get("author")
+	if b, ok := matchShelfBook(scanShelf(s.books.cfg), title, author); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"found": true, "book": b})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"found": true, "book": b})
+	resp := map[string]any{"found": false}
+	jobs, err := s.books.store.bookJobs("owner = ? COLLATE NOCASE AND kind = ?", requestUser(r), "ebook")
+	if err == nil {
+		if j, ok := matchPendingEbook(s.books.withLive(jobs), title, author); ok {
+			resp["pending"] = j
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *server) handleBooksShelfFile(w http.ResponseWriter, r *http.Request) {

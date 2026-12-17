@@ -353,6 +353,14 @@ func importBookJob(ctx context.Context, cfg booksConfig, j bookJob) (string, err
 		return "", errors.New("the download finished but no files are in its folder")
 	}
 	rel := bookFolder(j.Book)
+	// An EPUB for a book that's here as an audiobook already goes into that
+	// folder, whatever it's called, so the two stay together.
+	besideAudio := false
+	if j.Kind == "ebook" {
+		if folder, ok := audiobookFolderFor(cfg, j.Book); ok {
+			rel, besideAudio = folder, true
+		}
+	}
 	dest := filepath.Join(cfg.Dir, rel)
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return "", err
@@ -410,11 +418,33 @@ func importBookJob(ctx context.Context, cfg booksConfig, j bookJob) (string, err
 			}
 		}
 	}
-	fetchCover(ctx, j.Book.CoverURL, filepath.Join(dest, "cover.jpg"))
-	if err := writeBookSidecar(dest, j.Book, ebookName); err != nil {
+	writeSidecar := writeBookSidecar
+	if besideAudio {
+		// The audiobook keeps its own details and cover (Navidrome shows a
+		// folder's cover.jpg before the art inside the files).
+		writeSidecar = addEbookToSidecar
+	} else {
+		fetchCover(ctx, j.Book.CoverURL, filepath.Join(dest, "cover.jpg"))
+	}
+	if err := writeSidecar(dest, j.Book, ebookName); err != nil {
 		logf("books: write book.json for %s: %v", rel, err)
 	}
 	return rel, nil
+}
+
+// addEbookToSidecar notes an EPUB in a folder's book.json, keeping what's
+// there; a folder without one gets the EPUB's details.
+func addEbookToSidecar(dir string, b bookMeta, ebookName string) error {
+	sc, ok := readBookSidecar(dir)
+	if !ok || sc.Title == "" {
+		return writeBookSidecar(dir, b, ebookName)
+	}
+	sc.Ebook = ebookName
+	raw, err := json.MarshalIndent(sc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "book.json"), append(raw, '\n'), 0o644)
 }
 
 // ensureIncoming creates the staging folder and hides it from Navidrome (an

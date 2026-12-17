@@ -951,9 +951,33 @@ extension DromeWishlistClient {
 
     /// The EPUB sidecar for an audiobook, matched by title/author like lyrics.
     func shelfMatch(title: String, author: String) async throws -> ShelfBook? {
+        try await shelfLookup(title: title, author: author).book
+    }
+
+    /// What the companion has for an audiobook: its EPUB, or else the ebook
+    /// download for it that's still on the way (or failed). Companions from
+    /// before downloads were reported here just leave `pending` out.
+    struct ShelfLookup {
+        var book: ShelfBook?
+        var pending: BookDownload?
+    }
+
+    func shelfLookup(title: String, author: String) async throws -> ShelfLookup {
         struct Response: Decodable {
             var found: Bool
             var book: ShelfBook?
+            var pending: BookDownload?
+
+            enum CodingKeys: String, CodingKey { case found, book, pending }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                found = try c.decode(Bool.self, forKey: .found)
+                book = try c.decodeIfPresent(ShelfBook.self, forKey: .book)
+                // Progress is a nicety: a shape this app doesn't know mustn't
+                // hide the answer.
+                pending = try? c.decodeIfPresent(BookDownload.self, forKey: .pending)
+            }
         }
         let response = try await send(
             Response.self, path: "/books/shelf/match", method: "GET",
@@ -961,7 +985,7 @@ extension DromeWishlistClient {
                 URLQueryItem(name: "title", value: title),
                 URLQueryItem(name: "author", value: author),
             ])
-        return response.found ? response.book : nil
+        return ShelfLookup(book: response.found ? response.book : nil, pending: response.pending)
     }
 
     /// Authenticated file URL (auth rides in the query like Subsonic streams).

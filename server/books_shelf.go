@@ -104,29 +104,93 @@ func scanShelf(cfg booksConfig) []shelfBook {
 			continue
 		}
 		rel, _ := filepath.Rel(cfg.Dir, dir)
-		sb := shelfBook{
-			ID:       shelfID(rel),
-			Format:   strings.TrimPrefix(fi.ext, "."),
-			Size:     fi.size,
-			HasAudio: fi.hasAudio,
-			HasCover: fi.hasCover,
-			Folder:   rel,
-			Added:    fi.mod,
-			path:     fi.ebook,
-		}
-		if sc, ok := readBookSidecar(dir); ok && sc.Title != "" {
-			sb.Title, sb.Authors, sb.Year, sb.Series = sc.Title, sc.Authors, sc.Year, sc.Series
-		} else {
-			parts := strings.Split(rel, string(filepath.Separator))
-			sb.Title = parts[len(parts)-1]
-			if len(parts) >= 2 {
-				sb.Authors = []string{parts[len(parts)-2]}
-			}
-		}
+		sb := describeBookFolder(dir, rel)
+		sb.Format = strings.TrimPrefix(fi.ext, ".")
+		sb.Size = fi.size
+		sb.HasAudio = fi.hasAudio
+		sb.HasCover = fi.hasCover
+		sb.Added = fi.mod
+		sb.path = fi.ebook
 		out = append(out, sb)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Added > out[j].Added })
 	return out
+}
+
+// describeBookFolder names a book folder: its book.json when there is one,
+// else Author/Title from the path.
+func describeBookFolder(dir, rel string) shelfBook {
+	sb := shelfBook{ID: shelfID(rel), Folder: rel}
+	if sc, ok := readBookSidecar(dir); ok && sc.Title != "" {
+		sb.Title, sb.Authors, sb.Year, sb.Series = sc.Title, sc.Authors, sc.Year, sc.Series
+	} else {
+		parts := strings.Split(rel, string(filepath.Separator))
+		sb.Title = parts[len(parts)-1]
+		if len(parts) >= 2 {
+			sb.Authors = []string{parts[len(parts)-2]}
+		}
+	}
+	return sb
+}
+
+// scanAudioFolders lists the library folders that hold audiobook files.
+func scanAudioFolders(cfg booksConfig) []shelfBook {
+	if !cfg.enabled() {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []shelfBook
+	_ = filepath.WalkDir(cfg.Dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != cfg.Dir && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if _, ok := bookAudioExts[strings.ToLower(filepath.Ext(d.Name()))]; !ok {
+			return nil
+		}
+		dir := filepath.Dir(p)
+		if dir == cfg.Dir || seen[dir] {
+			return nil
+		}
+		seen[dir] = true
+		rel, _ := filepath.Rel(cfg.Dir, dir)
+		sb := describeBookFolder(dir, rel)
+		sb.HasAudio = true
+		out = append(out, sb)
+		return nil
+	})
+	return out
+}
+
+// audiobookFolderFor finds the folder already holding this book as an
+// audiobook, whatever it's called, so its EPUB can go right beside the
+// audio. Same title matching as matchShelfBook; a book by someone else with
+// the same title doesn't count.
+func audiobookFolderFor(cfg booksConfig, b bookMeta) (string, bool) {
+	wantTitle := lrclibNormalize(stripBookTitleNoise(b.Title))
+	if wantTitle == "" {
+		return "", false
+	}
+	wantAuthor := ""
+	if len(b.Authors) > 0 {
+		wantAuthor = lrclibNormalize(b.Authors[0])
+	}
+	best, bestScore := "", 0
+	for _, f := range scanAudioFolders(cfg) {
+		score := bookMatchScore(f.Title, f.Authors, wantTitle, wantAuthor)
+		if score == 0 || (wantAuthor != "" && len(f.Authors) > 0 && !authorsInclude(f.Authors, wantAuthor)) {
+			continue
+		}
+		if score > bestScore {
+			best, bestScore = f.Folder, score
+		}
+	}
+	return best, bestScore > 0
 }
 
 func findShelfBook(cfg booksConfig, id string) (shelfBook, bool) {
@@ -148,30 +212,69 @@ func matchShelfBook(books []shelfBook, title, author string) (shelfBook, bool) {
 	wantAuthor := lrclibNormalize(author)
 	best, bestScore := shelfBook{}, 0
 	for _, b := range books {
-		got := lrclibNormalize(stripBookTitleNoise(b.Title))
-		score := 0
-		switch {
-		case got == wantTitle:
-			score = 3
-		case lrclibTitlesMatch(got, wantTitle):
-			score = 2
-		default:
-			continue
-		}
-		if wantAuthor != "" {
-			for _, a := range b.Authors {
-				na := lrclibNormalize(a)
-				if na != "" && (strings.Contains(na, wantAuthor) || strings.Contains(wantAuthor, na)) {
-					score += 2
-					break
-				}
-			}
-		}
-		if score > bestScore {
+		if score := bookMatchScore(b.Title, b.Authors, wantTitle, wantAuthor); score > bestScore {
 			best, bestScore = b, score
 		}
 	}
 	return best, bestScore > 0
+}
+
+// matchPendingEbook finds the caller's ebook download for an audiobook that
+// hasn't reached the shelf yet: still on its way, or failed. Jobs come
+// newest first (as bookJobs lists them), so of equal matches the newest
+// wins; when that one finished, its EPUB is on the shelf and nothing is
+// pending.
+func matchPendingEbook(jobs []bookJob, title, author string) (bookJob, bool) {
+	wantTitle := lrclibNormalize(stripBookTitleNoise(title))
+	if wantTitle == "" {
+		return bookJob{}, false
+	}
+	wantAuthor := lrclibNormalize(author)
+	best, bestScore := bookJob{}, 0
+	for _, j := range jobs {
+		if j.Kind != "ebook" {
+			continue
+		}
+		if score := bookMatchScore(j.Book.Title, j.Book.Authors, wantTitle, wantAuthor); score > bestScore {
+			best, bestScore = j, score
+		}
+	}
+	if bestScore == 0 || best.Status == bookJobDone {
+		return bookJob{}, false
+	}
+	return best, true
+}
+
+// bookMatchScore rates a book (title and authors) against an audiobook's
+// title and author, both normalized already: 0 when the titles differ, 2
+// for a near title, 3 for the same one, plus 2 when the author agrees.
+func bookMatchScore(title string, authors []string, wantTitle, wantAuthor string) int {
+	got := lrclibNormalize(stripBookTitleNoise(title))
+	score := 0
+	switch {
+	case got == "" || wantTitle == "":
+		return 0
+	case got == wantTitle:
+		score = 3
+	case lrclibTitlesMatch(got, wantTitle):
+		score = 2
+	default:
+		return 0
+	}
+	if wantAuthor != "" && authorsInclude(authors, wantAuthor) {
+		score += 2
+	}
+	return score
+}
+
+func authorsInclude(authors []string, want string) bool {
+	for _, a := range authors {
+		na := lrclibNormalize(a)
+		if na != "" && (strings.Contains(na, want) || strings.Contains(want, na)) {
+			return true
+		}
+	}
+	return false
 }
 
 func shelfCoverPath(cfg booksConfig, b shelfBook) string {

@@ -234,3 +234,88 @@ func TestMagnetInPage(t *testing.T) {
 		t.Fatal("expected no magnet")
 	}
 }
+
+func TestMatchPendingEbook(t *testing.T) {
+	phm := bookMeta{Title: "Project Hail Mary", Authors: []string{"Andy Weir"}}
+	jobs := []bookJob{ // newest first, as bookJobs lists them
+		{ID: 9, Kind: "audiobook", Status: bookJobDownloading, Book: phm},
+		{ID: 8, Kind: "ebook", Status: bookJobDownloading, Progress: 0.4, Book: phm},
+		{ID: 7, Kind: "ebook", Status: bookJobFailed, Book: phm},
+		{ID: 6, Kind: "ebook", Status: bookJobDownloading, Book: bookMeta{Title: "The Martian", Authors: []string{"Andy Weir"}}},
+	}
+	if j, ok := matchPendingEbook(jobs, "Project Hail Mary (Unabridged)", "Andy Weir"); !ok || j.ID != 8 {
+		t.Fatalf("want the newest ebook download for this book, got %d ok=%v", j.ID, ok)
+	}
+	if _, ok := matchPendingEbook(jobs, "Artemis", "Andy Weir"); ok {
+		t.Fatal("another title shouldn't match")
+	}
+	// The newest attempt finished: its EPUB is on the shelf, nothing pending.
+	done := append([]bookJob{{ID: 10, Kind: "ebook", Status: bookJobDone, Book: phm}}, jobs...)
+	if _, ok := matchPendingEbook(done, "Project Hail Mary", "Andy Weir"); ok {
+		t.Fatal("a finished download isn't pending")
+	}
+	// Only a failed attempt: reported, so the app can say so.
+	if j, ok := matchPendingEbook(jobs[2:3], "Project Hail Mary", ""); !ok || j.Status != bookJobFailed {
+		t.Fatalf("failed attempt: %d %v", j.ID, ok)
+	}
+}
+
+func TestEbookImportGoesBesideItsAudiobook(t *testing.T) {
+	coverHits := 0
+	covers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coverHits++
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(make([]byte, 4096))
+	}))
+	defer covers.Close()
+
+	dir := t.TempDir()
+	cfg := booksConfig{Dir: dir, Incoming: ".incoming"}
+	big := make([]byte, 300<<10)
+	// The audiobook, filed under another name, with its own details.
+	audio := filepath.Join(dir, "Weir, Andy", "Project Hail Mary (Unabridged)")
+	_ = os.MkdirAll(audio, 0o755)
+	_ = os.WriteFile(filepath.Join(audio, "001 - Part 1.mp3"), big, 0o644)
+	_ = os.WriteFile(filepath.Join(audio, "book.json"),
+		[]byte(`{"title":"Project Hail Mary","authors":["Andy Weir"],"narrators":["Ray Porter"],"description":"Audiobook edition"}`), 0o644)
+	// Same title by someone else: a different book.
+	other := filepath.Join(dir, "Someone Else", "Project Hail Mary")
+	_ = os.MkdirAll(other, 0o755)
+	_ = os.WriteFile(filepath.Join(other, "track.mp3"), big, 0o644)
+
+	staging := filepath.Join(dir, ".incoming", "8")
+	_ = os.MkdirAll(staging, 0o755)
+	_ = os.WriteFile(filepath.Join(staging, "Project Hail Mary.epub"), big, 0o644)
+	j := bookJob{ID: 8, Kind: "ebook", Book: bookMeta{
+		Title: "Project Hail Mary", Authors: []string{"Andy Weir"},
+		Description: "Ebook edition", CoverURL: covers.URL + "/cover.jpg"}}
+	rel, err := importBookJob(context.Background(), cfg, j)
+	if err != nil || rel != filepath.Join("Weir, Andy", "Project Hail Mary (Unabridged)") {
+		t.Fatalf("rel=%q err=%v", rel, err)
+	}
+	if _, err := os.Stat(filepath.Join(audio, "Project Hail Mary.epub")); err != nil {
+		t.Fatal("the EPUB should sit beside the audio")
+	}
+	sc, _ := readBookSidecar(audio)
+	if sc.Ebook != "Project Hail Mary.epub" || sc.Description != "Audiobook edition" || len(sc.Narrators) != 1 {
+		t.Fatalf("book.json should keep the audiobook's details: %+v", sc)
+	}
+	if _, err := os.Stat(filepath.Join(audio, "cover.jpg")); err == nil || coverHits != 0 {
+		t.Fatal("the audiobook's cover should be left alone")
+	}
+	shelf := scanShelf(cfg)
+	if len(shelf) != 1 || !shelf[0].HasAudio || shelf[0].Folder != rel {
+		t.Fatalf("shelf %+v", shelf)
+	}
+	if b, ok := matchShelfBook(shelf, "Project Hail Mary", "Andy Weir"); !ok || b.Folder != rel {
+		t.Fatalf("match %+v %v", b, ok)
+	}
+
+	// No audiobook for it: its own Author/Title folder, with the cover.
+	_ = os.MkdirAll(filepath.Join(dir, ".incoming", "9"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, ".incoming", "9", "Artemis.epub"), big, 0o644)
+	j = bookJob{ID: 9, Kind: "ebook", Book: bookMeta{Title: "Artemis", Authors: []string{"Andy Weir"}, CoverURL: covers.URL + "/a.jpg"}}
+	if rel, err := importBookJob(context.Background(), cfg, j); err != nil || rel != filepath.Join("Andy Weir", "Artemis") || coverHits != 1 {
+		t.Fatalf("rel=%q err=%v covers=%d", rel, err, coverHits)
+	}
+}

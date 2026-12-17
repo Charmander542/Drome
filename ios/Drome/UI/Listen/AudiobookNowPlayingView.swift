@@ -21,12 +21,18 @@ struct AudiobookNowPlayingView: View {
     /// Set by the scrubber while a finger is on it, so a drag on the bar
     /// doesn't also pull the player down.
     @State private var isSeeking = false
+    /// Follows the finger with no animation; springs only on release.
     @State private var dismissY: CGFloat = 0
     @State private var isDismissDragging = false
+    @State private var isDismissClosing = false
+    @State private var sheetHeight: CGFloat = 800
+    /// Locks the layout height while dismissing so nothing re-flows mid-drag.
+    @State private var frozenHeight: CGFloat?
     @State private var showSpeed = false
     @State private var showSleep = false
     @State private var showContents = false
     @State private var showOutput = false
+    @State private var showReadAlong = false
     @State private var toast: String?
     @State private var backdropFront = NowPlayingBackdrop.Layer()
     @State private var backdropBack = NowPlayingBackdrop.Layer()
@@ -35,41 +41,60 @@ struct AudiobookNowPlayingView: View {
     var body: some View {
         GeometryReader { geo in
             let width = max(0, geo.size.width)
+            let liveHeight = max(0, geo.size.height)
+            // Held still while the player is dragged down or closing, like the
+            // music player: a live height let the cover and gaps re-flow mid-drag.
+            let height = (isDismissDragging || isDismissClosing) ? (frozenHeight ?? liveHeight) : liveHeight
             let topInset = Self.windowTopInset
-            let artSide = min(width - 56, max(180, (geo.size.height - topInset) * 0.38))
+            let layout = PaneLayout(width: width, height: height, topInset: topInset,
+                                    bottomPad: Self.bottomPad)
 
-            ZStack {
+            ZStack(alignment: .top) {
                 NowPlayingBackdrop.Body(front: backdropFront, back: backdropBack,
                                         frontOpacity: backdropFrontOpacity)
-                    .frame(width: width, height: geo.size.height)
+                    .frame(width: width, height: liveHeight)
                     .clipped()
                     .accessibilityHidden(true)
 
+                // Every block has a set height and the gaps are fixed lengths
+                // worked out from the slack (not live Spacers), so nothing in
+                // the stack can change size while it moves.
                 VStack(spacing: 0) {
                     chrome(topInset: topInset)
-                    Spacer(minLength: 8)
-                    cover(side: artSide)
-                    Spacer(minLength: 18)
+                        .frame(height: layout.chrome, alignment: .top)
+                    Color.clear.frame(height: layout.gaps[0])
+                    cover(side: layout.artSide)
+                    Color.clear.frame(height: layout.gaps[1])
                     titles
                         .padding(.horizontal, 28)
-                    Spacer(minLength: 16)
+                        .frame(height: layout.titles)
+                    Color.clear.frame(height: layout.gaps[2])
                     AudiobookScrubber(isSeeking: $isSeeking)
                         .padding(.horizontal, 28)
-                    Spacer(minLength: 14)
+                        .frame(height: layout.scrubber, alignment: .top)
+                    Color.clear.frame(height: layout.gaps[3])
                     transport
                         .padding(.horizontal, 20)
-                    Spacer(minLength: 14)
+                        .frame(height: layout.transport)
+                    Color.clear.frame(height: layout.gaps[4])
                     tools
                         .padding(.horizontal, 24)
-                        .padding(.bottom, max(20, Self.windowBottomInset + 4))
+                        .frame(height: layout.tools, alignment: .top)
                 }
-                .frame(width: width)
+                .frame(width: width, height: height, alignment: .top)
+            }
+            .frame(width: width, height: liveHeight, alignment: .top)
+            .onAppear {
+                if liveHeight > 0 { sheetHeight = liveHeight }
+            }
+            .onChange(of: liveHeight) { _, h in
+                if h > 0 { sheetHeight = h }
             }
         }
+        // On the unmoved frame so the drag doesn't chase its own offset.
+        .simultaneousGesture(dismissGesture, including: (anySheet || isDismissClosing) ? .none : .all)
         .ignoresSafeArea()
         .preferredColorScheme(.dark)
-        .offset(y: dismissY)
-        .simultaneousGesture(dismissGesture, including: anySheet ? .none : .all)
         .overlay(alignment: .top) { toastView }
         .animation(.easeInOut(duration: 0.2), value: toast)
         .onAppear { syncBackdrop(animated: false) }
@@ -105,11 +130,79 @@ struct AudiobookNowPlayingView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showReadAlong) {
+            if let book = player.loaded?.book {
+                ReadAlongScreen(book: book)
+                    .environmentObject(session)
+                    .environmentObject(player)
+            }
+        }
+        #endif
         .accessibilityIdentifier("drome.audiobook.nowplaying")
+        // The whole player moves (toast too), and nothing inside it animates
+        // while a finger is dragging it.
+        .offset(y: dismissY)
+        .transaction { txn in
+            if isDismissDragging && !isDismissClosing { txn.animation = nil }
+        }
     }
 
     private var anySheet: Bool {
-        showSpeed || showSleep || showContents || showOutput
+        showSpeed || showSleep || showContents || showOutput || showReadAlong
+    }
+
+    /// Sizes for the player's stack. Text blocks reserve their full height
+    /// (two-line chapter title included) so a chapter change can't shift the
+    /// controls, and the cover gives way before the controls run off a short
+    /// screen.
+    private struct PaneLayout {
+        let chrome: CGFloat
+        let titles: CGFloat
+        let scrubber: CGFloat
+        let transport: CGFloat = 76
+        let tools: CGFloat
+        let artSide: CGFloat
+        /// After the chrome, the cover, the titles, the scrubber and the transport.
+        let gaps: [CGFloat]
+
+        /// The smallest each gap gets, as the old Spacers had.
+        private static let minimumGaps: [CGFloat] = [8, 18, 16, 14, 14]
+
+        init(width: CGFloat, height: CGFloat, topInset: CGFloat, bottomPad: CGFloat) {
+            chrome = max(6, topInset - 4) + 5 + 6 + 44
+            titles = Self.line(.title3) * 2 + 4 + Self.line(.subheadline)
+            scrubber = 24 + 8 + Self.line(.caption1) + 8 + Self.line(.footnote)
+            tools = max(48, 22 + 5 + Self.line(.caption2))
+            let fixed = chrome + titles + scrubber + transport + tools + bottomPad
+            let minimums = Self.minimumGaps.reduce(0, +)
+            let preferred = min(width - 56, max(180, (height - topInset) * 0.38))
+            artSide = max(96, min(preferred, height - fixed - minimums))
+            gaps = Self.spread(height - fixed - artSide, over: Self.minimumGaps)
+        }
+
+        private static func line(_ style: UIFont.TextStyle) -> CGFloat {
+            ceil(UIFont.preferredFont(forTextStyle: style).lineHeight)
+        }
+
+        /// Shares `slack` evenly across the gaps without taking any below its
+        /// minimum, the way the Spacers used to split the leftover room.
+        static func spread(_ slack: CGFloat, over minimums: [CGFloat]) -> [CGFloat] {
+            var rest = max(0, slack)
+            var open = CGFloat(minimums.count)
+            var level: CGFloat = 0
+            for minimum in minimums.sorted(by: >) {
+                let share = rest / open
+                if minimum <= share {
+                    level = share
+                    break
+                }
+                rest -= minimum
+                open -= 1
+                if open == 0 { break }
+            }
+            return minimums.map { max($0, level) }
+        }
     }
 
     // MARK: Chrome
@@ -306,6 +399,13 @@ struct AudiobookNowPlayingView: View {
                  accessibility: "Chapters") {
                 showContents = true
             }
+            #if os(iOS)
+            tool(label: "Read", symbol: "book.pages", highlighted: false,
+                 accessibility: "Read along") {
+                showReadAlong = true
+            }
+            .accessibilityIdentifier("drome.audiobook.readAlong")
+            #endif
             tool(label: "Output", symbol: session.connect?.isRemote == true ? "speaker.wave.2.fill" : "airplayaudio",
                  highlighted: session.connect?.isRemote == true, accessibility: "Audio output") {
                 showOutput = true
@@ -394,10 +494,11 @@ struct AudiobookNowPlayingView: View {
     private var dismissGesture: some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .global)
             .onChanged { value in
-                guard !isSeeking else { return }
+                guard !isDismissClosing, !isSeeking else { return }
                 let dy = value.translation.height
                 if !isDismissDragging {
                     guard dy > 14, dy >= abs(value.translation.width) else { return }
+                    if frozenHeight == nil { frozenHeight = sheetHeight }
                     isDismissDragging = true
                 }
                 var txn = Transaction()
@@ -405,19 +506,31 @@ struct AudiobookNowPlayingView: View {
                 withTransaction(txn) { dismissY = max(0, dy) }
             }
             .onEnded { value in
-                guard isDismissDragging else { return }
-                isDismissDragging = false
-                let y = max(0, value.translation.height)
-                if y > 140 || value.predictedEndTranslation.height > 260 {
-                    withAnimation(.easeIn(duration: 0.2)) { dismissY = UIScreen.main.bounds.height }
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 200_000_000)
-                        close()
-                    }
-                } else {
-                    withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) { dismissY = 0 }
-                }
+                guard !isDismissClosing, isDismissDragging else { return }
+                finishDismiss(translation: value.translation.height,
+                              predicted: value.predictedEndTranslation.height)
             }
+    }
+
+    private func finishDismiss(translation: CGFloat, predicted: CGFloat) {
+        guard !isDismissClosing else { return }
+        let y = max(0, translation)
+        let threshold = min(160, max(sheetHeight, 1) * 0.18)
+        let flicked = predicted > threshold * 1.55 && y > 28
+        if y > threshold || flicked {
+            // Stays frozen (no spring back, no re-flow) until the player is gone.
+            isDismissClosing = true
+            isDismissDragging = false
+            withAnimation(.easeIn(duration: 0.2)) { dismissY = sheetHeight + 40 }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                close()
+            }
+        } else {
+            isDismissDragging = false
+            withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) { dismissY = 0 }
+            frozenHeight = nil
+        }
     }
 
     private func close() {
@@ -440,6 +553,10 @@ struct AudiobookNowPlayingView: View {
 
     private static var windowBottomInset: CGFloat {
         keyWindow?.safeAreaInsets.bottom ?? 20
+    }
+
+    private static var bottomPad: CGFloat {
+        max(20, windowBottomInset + 4)
     }
 }
 
