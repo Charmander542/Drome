@@ -454,8 +454,9 @@ final class LaunchSplashView: UIView {
 
     /// `LaunchLogo` is a white mark on opaque black. Over the glows the black
     /// square would show, so keep only the mark: its brightness becomes alpha.
-    /// Over plain black it is pixel-identical to the launch image.
-    private static func markImage() -> UIImage? {
+    /// Over plain black it is pixel-identical to the launch image. Sign-in
+    /// shows it too, over its own glow.
+    static func markImage() -> UIImage? {
         guard let source = UIImage(named: "LaunchLogo"), let cg = source.cgImage,
               let gray = CGContext(data: nil, width: cg.width, height: cg.height,
                                    bitsPerComponent: 8, bytesPerRow: 0,
