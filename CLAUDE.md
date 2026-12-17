@@ -92,8 +92,11 @@ ios/scripts/run-home-shelves-tests.sh
 # ReplayGain levelling (Navidrome placeholders, album gain from track gains) + tagged BPM crossfades
 ios/scripts/run-replay-gain-tests.sh
 
-# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links, party)
+# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links incl. karaoke, party)
 ios/scripts/run-games-tests.sh
+
+# Karaoke scoring (pitch tracker, melody files, note judging, lag calibration, vibrato / slides, rap mode, party turns, voice match)
+ios/scripts/run-karaoke-tests.sh
 
 # Listen cards (book/episode picks, descriptions, HTML cleanup, caching)
 ios/scripts/run-listen-cards-tests.sh
@@ -131,6 +134,9 @@ python3 server/audio_tag_test.py
 
 # Meditation tagger titles (layers vs lengths); mutagen is stubbed when missing
 python3 server/meditation_tag_test.py
+
+# Karaoke melody (pitch → notes → key) + separator melody / voice extras; numpy / ffmpeg / SwiftF0 parts skip when missing
+python3 server/karaoke_melody_test.py
 ```
 
 ## Code Architecture

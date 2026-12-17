@@ -15,17 +15,32 @@ import (
 )
 
 // Stand-in for separate_vocals.py: writes PREFIX.v<N>.m4a for each level in
-// $DROME_SINGALONG_LEVELS (the input bytes plus a "vN" tag), plus v100 and
-// vocals.json unless $OLD_SEPARATOR is set, or fails when the input contains
-// FAIL. --extras INPUT PREFIX writes only v100 + vocals.json and needs the
-// mixes at $DROME_SINGALONG_MIX_PREFIX. --check exits with $CHECK_EXIT.
+// $DROME_SINGALONG_LEVELS (the input bytes plus a "vN" tag), plus v100,
+// vocals.json, melody.json and voice.m4a, or fails when the input contains
+// FAIL. $OLD_SEPARATOR leaves out all four extras; $PREV_SEPARATOR (the
+// script before Karaoke scoring) leaves out melody + voice. --extras INPUT
+// PREFIX writes the extras (v100 only when the cache has none, like the real
+// script) and needs the mixes at $DROME_SINGALONG_MIX_PREFIX. With
+// $MELODY_WARN set, it prints that as a WARN line instead of writing
+// melody.json. --check exits with $CHECK_EXIT. Every run appends a line to
+// $STUB_LOG when set.
 const stubSeparator = `#!/bin/sh
 if [ "$1" = "--check" ]; then exit ${CHECK_EXIT:-0}; fi
+[ -n "$STUB_LOG" ] && echo "$1" >> "$STUB_LOG"
 echo "PROGRESS 0.5"
+melody() {
+  if [ -n "$MELODY_WARN" ]; then
+    echo "WARN $MELODY_WARN"
+  else
+    printf '{"version":1,"hopMs":20,"durationMs":40,"tracker":"stub","pitch":[6000,6000],"level":[80,80],"notes":[[0,40,6000]],"key":null}' > "$1.melody.json"
+  fi
+  { printf "voice-"; head -c 2048 /dev/zero | tr '\0' 'v'; } > "$1.voice.m4a"
+}
 if [ "$1" = "--extras" ]; then
   [ -f "$DROME_SINGALONG_MIX_PREFIX.v0.m4a" ] || { echo "missing mixes" >&2; exit 1; }
-  { cat "$2"; printf "v100"; } > "$3.v100.m4a"
+  [ -f "$DROME_SINGALONG_MIX_PREFIX.v100.m4a" ] || { cat "$2"; printf "v100"; } > "$3.v100.m4a"
   printf '{"version":1,"segments":[[1000,2000]]}' > "$3.vocals.json"
+  [ -z "$PREV_SEPARATOR" ] && melody "$3"
   echo "PROGRESS 1.0"
   exit 0
 fi
@@ -36,6 +51,7 @@ done
 if [ -z "$OLD_SEPARATOR" ]; then
   { cat "$1"; printf "v100"; } > "$2.v100.m4a"
   printf '{"version":1,"segments":[[1000,2000]]}' > "$2.vocals.json"
+  [ -z "$PREV_SEPARATOR" ] && melody "$2"
 fi
 echo "PROGRESS 1.0"
 `
@@ -388,15 +404,8 @@ func TestSingalongBackfillsOriginalForOlderSongs(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/singalong/song1?u=sam&t=tok&s=salt", nil)
 	req.SetPathValue("id", "song1")
 	srv.handleSingalongStatus(httptest.NewRecorder(), req)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if st := q.status("song1"); st.Original && st.Activity {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if st := q.status("song1"); !st.Original || !st.Activity || st.State != "ready" {
+	waitExtras(t, q, "song1")
+	if st := q.status("song1"); !st.Original || !st.Activity || !st.Melody || !st.Voice || st.State != "ready" {
 		t.Fatalf("after backfill: %+v", st)
 	}
 	if got := nd.downloads.Load(); got != 2 {
@@ -409,5 +418,326 @@ func TestSingalongBackfillsOriginalForOlderSongs(t *testing.T) {
 	q.mu.Unlock()
 	if pending != 0 {
 		t.Fatalf("backfill re-queued: %d pending", pending)
+	}
+}
+
+// waitExtras waits until the song has every extra, or the extras job failed.
+func waitExtras(t *testing.T, q *singalongQueue, id string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		q.mu.Lock()
+		_, failed := q.failures[extrasKey(id)]
+		busy := q.extrasCurrent == id || len(q.extrasPending) > 0
+		q.mu.Unlock()
+		if !busy && (failed || !q.needsExtras(id)) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("extras for %s never finished: missing %v", id, q.missingExtras(id))
+}
+
+func TestSingalongServesMelodyAndVoice(t *testing.T) {
+	nd := newFakeNavidrome(t, false, audioFor)
+	q := newTestSingalong(t, nd.URL)
+	runSingalong(t, q)
+	q.enqueue("song1", testCreds, true)
+	st := waitState(t, q, "song1", "ready")
+	if !st.Melody || !st.Voice {
+		t.Fatalf("ready without melody/voice: %+v", st)
+	}
+	raw, _ := json.Marshal(st)
+	if !strings.Contains(string(raw), `"melody":true`) || !strings.Contains(string(raw), `"voice":true`) {
+		t.Fatalf("status JSON %s", raw)
+	}
+	srv := &server{singalong: q}
+
+	req := httptest.NewRequest(http.MethodGet, "/singalong/song1/melody.json", nil)
+	req.SetPathValue("id", "song1")
+	rr := httptest.NewRecorder()
+	srv.handleSingalongMelody(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"notes":[[0,40,6000]]`) {
+		t.Fatalf("melody: %d %q", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("melody content type %q", ct)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/singalong/song1/voice.m4a", nil)
+	req.SetPathValue("id", "song1")
+	req.Header.Set("Range", "bytes=0-5")
+	rr = httptest.NewRecorder()
+	srv.handleSingalongVoice(rr, req)
+	if rr.Code != http.StatusPartialContent || rr.Body.String() != "voice-" {
+		t.Fatalf("voice range: %d %q", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "audio/mp4" {
+		t.Fatalf("voice content type %q", ct)
+	}
+
+	// Unknown songs and bad ids.
+	for path, id := range map[string]string{"melody.json": "nope", "voice.m4a": "nope2"} {
+		req := httptest.NewRequest(http.MethodGet, "/singalong/"+id+"/"+path, nil)
+		req.SetPathValue("id", id)
+		rr := httptest.NewRecorder()
+		if path == "melody.json" {
+			srv.handleSingalongMelody(rr, req)
+		} else {
+			srv.handleSingalongVoice(rr, req)
+		}
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("%s for unknown song: %d", path, rr.Code)
+		}
+	}
+	req = httptest.NewRequest(http.MethodGet, "/singalong/x/melody.json", nil)
+	req.SetPathValue("id", "../x")
+	rr = httptest.NewRecorder()
+	srv.handleSingalongMelody(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad id: %d", rr.Code)
+	}
+}
+
+// Songs made before Karaoke scoring have original + singing timeline but no
+// melody or voice: a status check makes those from the cached files, without
+// downloading the song again or touching the cached original.
+func TestSingalongBackfillsMelodyFromCachedOriginal(t *testing.T) {
+	nd := newFakeNavidrome(t, false, audioFor)
+	q := newTestSingalong(t, nd.URL)
+	runSingalong(t, q)
+	t.Setenv("PREV_SEPARATOR", "1")
+	q.enqueue("song1", testCreds, true)
+	st := waitState(t, q, "song1", "ready")
+	if !st.Original || !st.Activity || st.Melody || st.Voice {
+		t.Fatalf("previous separator: %+v", st)
+	}
+	original, _ := os.ReadFile(q.originalPath("song1"))
+
+	t.Setenv("PREV_SEPARATOR", "")
+	srv := &server{singalong: q}
+	req := httptest.NewRequest(http.MethodGet, "/singalong/song1?u=sam&t=tok&s=salt", nil)
+	req.SetPathValue("id", "song1")
+	srv.handleSingalongStatus(httptest.NewRecorder(), req)
+	waitExtras(t, q, "song1")
+	if st := q.status("song1"); !st.Melody || !st.Voice {
+		t.Fatalf("after backfill: %+v (missing %v)", st, q.missingExtras("song1"))
+	}
+	if got := nd.downloads.Load(); got != 1 {
+		t.Fatalf("downloads %d, want 1: the cached original stands in", got)
+	}
+	if again, _ := os.ReadFile(q.originalPath("song1")); !bytes.Equal(again, original) {
+		t.Fatal("backfill rewrote the cached original")
+	}
+}
+
+// An extras run that still can't make the melody (no pitch tracker, an old
+// script) is remembered as a failure, so status polls don't re-run it.
+func TestSingalongRemembersExtrasThatLeaveOutTheMelody(t *testing.T) {
+	nd := newFakeNavidrome(t, false, audioFor)
+	q := newTestSingalong(t, nd.URL)
+	log := filepath.Join(t.TempDir(), "runs.log")
+	t.Setenv("STUB_LOG", log)
+	t.Setenv("PREV_SEPARATOR", "1")
+	runSingalong(t, q)
+	q.enqueue("song1", testCreds, true)
+	waitState(t, q, "song1", "ready")
+
+	srv := &server{singalong: q}
+	req := httptest.NewRequest(http.MethodGet, "/singalong/song1?u=sam&t=tok&s=salt", nil)
+	req.SetPathValue("id", "song1")
+	srv.handleSingalongStatus(httptest.NewRecorder(), req)
+	waitExtras(t, q, "song1")
+	q.mu.Lock()
+	f, failed := q.failures[extrasKey("song1")]
+	q.mu.Unlock()
+	if !failed || !strings.Contains(f.msg, "melody") || !strings.Contains(f.msg, "voice") {
+		t.Fatalf("failure %+v (recorded %v)", f, failed)
+	}
+	if st := q.status("song1"); st.State != "ready" || st.Melody {
+		t.Fatalf("status after a failed backfill: %+v", st)
+	}
+	for i := 0; i < 3; i++ {
+		srv.handleSingalongStatus(httptest.NewRecorder(), req)
+	}
+	time.Sleep(100 * time.Millisecond)
+	runs, _ := os.ReadFile(log)
+	if n := strings.Count(string(runs), "--extras"); n != 1 {
+		t.Fatalf("extras ran %d times, want 1:\n%s", n, runs)
+	}
+}
+
+// A ready song whose melody can't be made stays "ready" with `error` saying
+// why, so the app stops waiting for it; once the failure expires the next
+// status check retries, and a melody that comes clears the error.
+func TestSingalongReadyStatusSaysWhyTheMelodyIsMissing(t *testing.T) {
+	for _, tc := range []struct{ name, warn, want string }{
+		{"no tracker", "melody unavailable: no pitch tracker installed: swiftf0: not installed; yin: not installed", singalongNoTrackerError},
+		{"tracing failed", "melody skipped: no pitch tracker worked: yin: boom", singalongMelodyError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nd := newFakeNavidrome(t, false, audioFor)
+			q := newTestSingalong(t, nd.URL)
+			t.Setenv("MELODY_WARN", tc.warn)
+			runSingalong(t, q)
+			q.enqueue("song1", testCreds, true)
+			// The full run skipped the melody; no verdict until the extras worker tried too.
+			if st := waitState(t, q, "song1", "ready"); st.Melody || !st.Voice || st.Error != "" {
+				t.Fatalf("after the full run: %+v", st)
+			}
+			srv := &server{singalong: q}
+			call := func(method string) singalongStatus {
+				req := httptest.NewRequest(method, "/singalong/song1?u=sam&t=tok&s=salt", nil)
+				req.SetPathValue("id", "song1")
+				rr := httptest.NewRecorder()
+				if method == http.MethodPost {
+					srv.handleSingalongRequest(rr, req)
+				} else {
+					srv.handleSingalongStatus(rr, req)
+				}
+				var st singalongStatus
+				if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil {
+					t.Fatalf("%s: %v (%s)", method, err, rr.Body.String())
+				}
+				return st
+			}
+			call(http.MethodGet)
+			waitExtras(t, q, "song1")
+			for _, method := range []string{http.MethodGet, http.MethodPost} {
+				if st := call(method); st.State != "ready" || st.Melody || st.Error != tc.want {
+					t.Fatalf("%s after the extras try: %+v", method, st)
+				}
+			}
+
+			t.Setenv("MELODY_WARN", "")
+			q.mu.Lock()
+			f := q.failures[extrasKey("song1")]
+			f.at = time.Now().Add(-2 * q.cfg.FailureTTL)
+			q.failures[extrasKey("song1")] = f
+			q.mu.Unlock()
+			if st := call(http.MethodGet); st.Error != "" {
+				t.Fatalf("expired failure still shown: %+v", st)
+			}
+			waitExtras(t, q, "song1")
+			if st := call(http.MethodGet); !st.Melody || st.Error != "" {
+				t.Fatalf("after the retry: %+v", st)
+			}
+		})
+	}
+}
+
+func TestSingalongReadyListsMadeSongsNewestFirst(t *testing.T) {
+	q := newTestSingalong(t, "http://127.0.0.1:1")
+	_ = os.MkdirAll(filepath.Join(q.cfg.Dir, "tmp"), 0o755)
+	_ = os.MkdirAll(filepath.Join(q.cfg.Dir, "models"), 0o755)
+	now := time.Now()
+	write := func(path string, size int, age time.Duration) {
+		_ = os.WriteFile(path, bytes.Repeat([]byte("x"), size), 0o644)
+		at := now.Add(-age)
+		_ = os.Chtimes(path, at, at)
+	}
+	for i, id := range []string{"old", "full", "fresh"} {
+		for _, level := range q.cfg.Levels {
+			write(q.levelPath(id, level), 1100, time.Duration(3-i)*time.Hour)
+		}
+	}
+	write(q.originalPath("full"), 1100, 2*time.Hour)
+	write(q.activityPath("full"), 20, 2*time.Hour)
+	write(q.melodyPath("full"), 20, 2*time.Hour)
+	write(q.voicePath("full"), 1100, 2*time.Hour)
+	// Played a minute ago: newest even though it was made first.
+	_ = os.Chtimes(q.levelPath("old", 0), now.Add(-time.Minute), now.Add(-time.Minute))
+	// A song missing a level, scratch, a stray file and a bad id don't count.
+	write(q.levelPath("partial", 0), 1100, 0)
+	write(filepath.Join(q.cfg.Dir, "tmp", "x.part.v0.m4a"), 1100, 0)
+	write(filepath.Join(q.cfg.Dir, "notes.txt"), 10, 0)
+	write(filepath.Join(q.cfg.Dir, "bad id.v0.m4a"), 1100, 0)
+
+	srv := &server{singalong: q}
+	rr := httptest.NewRecorder()
+	srv.handleSingalongReady(rr, httptest.NewRequest(http.MethodGet, "/singalong/ready", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d", rr.Code)
+	}
+	var body struct {
+		Songs []singalongReadySong `json:"songs"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range body.Songs {
+		ids = append(ids, s.ID)
+	}
+	if strings.Join(ids, ",") != "old,fresh,full" {
+		t.Fatalf("order %v", ids)
+	}
+	for _, s := range body.Songs {
+		want := s.ID == "full"
+		if s.Melody != want || s.Voice != want || s.Original != want {
+			t.Fatalf("flags for %s: %+v", s.ID, s)
+		}
+	}
+	if !strings.Contains(rr.Body.String(), `"melody":false`) {
+		t.Fatalf("false flags should be spelled out: %s", rr.Body.String())
+	}
+
+	singalongReadyLimit = 2
+	t.Cleanup(func() { singalongReadyLimit = 500 })
+	rr = httptest.NewRecorder()
+	srv.handleSingalongReady(rr, httptest.NewRequest(http.MethodGet, "/singalong/ready", nil))
+	_ = json.Unmarshal(rr.Body.Bytes(), &body)
+	if len(body.Songs) != 2 || body.Songs[0].ID != "old" {
+		t.Fatalf("capped list %+v", body.Songs)
+	}
+
+	// Karaoke off, or nothing made yet (no cache folder): an empty list, not
+	// an error; the app reads a "songs" array as "this companion has the route".
+	for name, srv := range map[string]*server{
+		"off":      {},
+		"no cache": {singalong: newTestSingalong(t, "http://127.0.0.1:1")},
+	} {
+		rr = httptest.NewRecorder()
+		srv.handleSingalongReady(rr, httptest.NewRequest(http.MethodGet, "/singalong/ready", nil))
+		if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"songs":[]}` {
+			t.Fatalf("%s: %d %s", name, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestSingalongReadyRouteBeatsSongID(t *testing.T) {
+	mux := http.NewServeMux()
+	(&server{}).registerSingalongRoutes(mux)
+	for path, want := range map[string]string{
+		"/singalong/ready":             "GET /singalong/ready",
+		"/singalong/abc":               "GET /singalong/{id}",
+		"/singalong/abc/melody.json":   "GET /singalong/{id}/melody.json",
+		"/singalong/abc/voice.m4a":     "GET /singalong/{id}/voice.m4a",
+		"/singalong/abc/activity.json": "GET /singalong/{id}/activity.json",
+	} {
+		_, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, path, nil))
+		if pattern != want {
+			t.Fatalf("%s → %q want %q", path, pattern, want)
+		}
+	}
+
+	// Signed in, through the mux, the way the app probes for the route: the
+	// list (empty here), not the status of a song called "ready".
+	ping := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok"}}`))
+	}))
+	t.Cleanup(ping.Close)
+	srv := &server{navidrome: newNavidromeVerifier(ping.URL, time.Minute), singalong: newTestSingalong(t, "http://127.0.0.1:1")}
+	mux = http.NewServeMux()
+	srv.registerSingalongRoutes(mux)
+	for path, want := range map[string]string{
+		"/singalong/ready?u=sam&t=tok&s=salt": `{"songs":[]}`,
+		"/singalong/abc?u=sam&t=tok&s=salt":   `{"state":"none"}`,
+	} {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != want {
+			t.Fatalf("%s → %d %s, want %s", path, rr.Code, rr.Body.String(), want)
+		}
 	}
 }

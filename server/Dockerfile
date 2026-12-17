@@ -51,6 +51,13 @@ COPY scripts/requirements-lyrics-align.txt /tmp/requirements-lyrics-align.txt
 RUN pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir -r /tmp/requirements-lyrics-align.txt \
  && rm -f /tmp/requirements-lyrics-align.txt
+# Karaoke scoring: the artist's sung melody from the vocals stem. SwiftF0
+# (MIT, ONNX Runtime, 0.1 MB model) is the pitch tracker; without it
+# karaoke_melody.py falls back to its built-in numpy YIN (less accurate).
+RUN { pip install --no-cache-dir "swift-f0==0.3.0" "onnxruntime>=1.19" \
+      && python3 -c "from swift_f0 import SwiftF0; SwiftF0()"; } \
+ || echo "warning: SwiftF0 unavailable on $(uname -m); karaoke melodies will use the built-in YIN tracker"
+COPY scripts/karaoke_melody.py /usr/local/share/drome/karaoke_melody.py
 # Tempo / loudness / mood tags (drome-audio-tag). Essentia only publishes
 # x86_64 Linux wheels; on other CPUs the tagger still writes ReplayGain
 # (ffmpeg) and skips tempo + mood. Models: MTG-UPF, CC BY-NC-SA 4.0 (NOTICE).
