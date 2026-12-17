@@ -23,6 +23,7 @@ type server struct {
 	lyricsSync *lyricsSyncer
 	singalong  *singalongQueue // nil when DROME_SINGALONG=false
 	books      *booksService   // book search + downloads (nil-safe)
+	related    *deezerRelated  // related artists for New Picks (nil = off)
 
 	// Last profiles write per lowercased username (see noteProfile).
 	profileTouched sync.Map

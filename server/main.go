@@ -98,6 +98,9 @@ func main() {
 		lyricsSync: lyricsSync,
 		singalong:  newSingalongQueue(singalongConfigFromEnv(cfg.DBPath), cfg.NavidromeURL),
 	}
+	if envInt("DROME_OUTSIDE_PLAN_NEW_ARTISTS", 1) > 0 {
+		srv.related = newDeezerRelated()
+	}
 	if bc := booksConfigFromEnv(); bc.enabled() {
 		srv.books = newBooksService(bc, store, worker.triggerScan)
 	} else if bc.Dir != "" {
