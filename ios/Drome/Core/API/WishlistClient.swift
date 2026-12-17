@@ -644,6 +644,52 @@ struct DromeWishlistClient {
         }
     }
 
+    /// The karaoke game's melody file (raw JSON, for `KaraokeMelody.decode`
+    /// and the phone's cache). Companions from before the game: 404.
+    func singAlongMelodyData(songId: String) async throws -> Data {
+        try await sendRaw(path: "/singalong/\(Self.pathSafe(songId))/melody.json", method: "GET").0
+    }
+
+    /// The separated lead vocal (mono), for the guide voice and the voice match.
+    func singAlongVoiceURL(songId: String) -> URL? {
+        try? url("/singalong/\(Self.pathSafe(songId))/voice.m4a")
+    }
+
+    /// Songs with a karaoke track made, for the game's song list. Companions
+    /// from before the game: 404.
+    func singAlongReady() async throws -> [KaraokeReadySong] {
+        struct Response: Decodable { var songs: [KaraokeReadySong] }
+        return try await send(Response.self, path: "/singalong/ready", method: "GET").songs
+    }
+
+    /// Whether this companion knows the Karaoke game; nil when it couldn't
+    /// be reached. (An older one answers /singalong/ready as a song called
+    /// "ready", or not at all.)
+    func supportsKaraoke() async -> Bool? {
+        struct Probe: Decodable { var songs: [KaraokeReadySong]? }
+        do {
+            let (data, _) = try await sendRaw(path: "/singalong/ready", method: "GET")
+            return (try? JSONDecoder().decode(Probe.self, from: data))?.songs != nil
+        } catch is WishlistError {
+            return false
+        } catch {
+            return nil
+        }
+    }
+
+    /// Downloads a karaoke file to `destination`, replacing what's there.
+    func downloadSingAlongFile(from remote: URL, to destination: URL) async throws {
+        var request = URLRequest(url: remote)
+        request.timeoutInterval = 120
+        let (tmp, response) = try await session.download(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw WishlistError.server("Couldn't download the karaoke track (HTTP \(status)).")
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: tmp, to: destination)
+    }
+
     private static func pathSafe(_ id: String) -> String {
         id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
     }

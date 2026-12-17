@@ -585,6 +585,17 @@ struct GameChallenge: Codable, Sendable, Equatable {
     enum Kind: String, Codable, Sendable {
         case snippet
         case blindRank
+        case karaoke
+    }
+
+    /// Karaoke: the song as it was sung.
+    struct Karaoke: Codable, Sendable, Equatable {
+        /// `KaraokeDifficulty` raw value.
+        var difficulty: String
+        /// Semitones the key was moved.
+        var key: Int = 0
+        var title: String
+        var artist: String
     }
 
     struct Round: Codable, Sendable, Equatable {
@@ -611,6 +622,8 @@ struct GameChallenge: Codable, Sendable, Equatable {
     var choices: Bool = false
     /// "Daily #12" etc.
     var label: String?
+    /// Karaoke only. Points hold the score × 100.
+    var karaoke: Karaoke?
 
     var total: Int { points.reduce(0, +) }
 
@@ -662,6 +675,16 @@ struct GameChallenge: Codable, Sendable, Equatable {
             guard challenge.rounds.count == BlindRank.size,
                   challenge.ranking.count == BlindRank.size,
                   Set(challenge.ranking) == Set(challenge.rounds.map(\.id))
+            else { return nil }
+        case .karaoke:
+            // One song, one score out of 100.00.
+            guard challenge.rounds.count == 1,
+                  challenge.points.count == 1,
+                  (0...10_000).contains(challenge.points[0]),
+                  let karaoke = challenge.karaoke,
+                  ["easy", "normal", "hard"].contains(karaoke.difficulty),
+                  (-6...6).contains(karaoke.key),
+                  karaoke.title.count <= 200, karaoke.artist.count <= 200
             else { return nil }
         }
         return challenge

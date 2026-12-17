@@ -20,6 +20,11 @@ struct SingAlongStatus: Decodable, Equatable {
     var original: Bool?
     /// The companion has a singing timeline for the song.
     var activity: Bool?
+    /// The karaoke game's melody (`melody.json`) is ready. Nil from
+    /// companions older than the game.
+    var melody: Bool?
+    /// The separated lead vocal (`voice.m4a`) is ready.
+    var voice: Bool?
 }
 
 /// Karaoke mode: plays instrumentals (vocals removed by the companion's

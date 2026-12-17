@@ -53,6 +53,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             config.delegateClass = CarPlaySceneDelegate.self
             return config
         }
+        // A TV or monitor (AirPlay screen mirroring, a cable): mirrors the
+        // phone unless a karaoke game puts its stage there.
+        if connectingSceneSession.role == .windowExternalDisplayNonInteractive {
+            let config = UISceneConfiguration(name: "Boop-KaraokeStage", sessionRole: connectingSceneSession.role)
+            config.delegateClass = KaraokeStageSceneDelegate.self
+            return config
+        }
         return UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
     }
 

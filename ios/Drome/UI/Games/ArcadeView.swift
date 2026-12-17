@@ -9,6 +9,7 @@ struct ArcadeLaunch: Identifiable {
     enum Game {
         case snippet(SnippetMode, useChoices: Bool)
         case blindRank(BlindRankMode)
+        case karaoke(KaraokeLaunch)
     }
 
     let id = UUID()
@@ -27,11 +28,21 @@ struct ArcadePalette {
     var snippet: Color
     var rank: Color
     var party: Color
+    var karaoke: Color
 
     init(accent: Color) {
         snippet = accent
         rank = accent.arcadeHue(shift: 0.3)
         party = accent.arcadeHue(shift: 0.62)
+        karaoke = accent.arcadeHue(shift: 0.84)
+    }
+
+    func tint(for kind: GameChallenge.Kind) -> Color {
+        switch kind {
+        case .snippet: return snippet
+        case .blindRank: return rank
+        case .karaoke: return karaoke
+        }
     }
 }
 
@@ -59,7 +70,9 @@ struct ArcadeView: View {
 
     @State private var launch: ArcadeLaunch?
     @State private var setup: ArcadeSetup?
+    @State private var karaokeSetup = false
     @State private var recap: ArcadeStore.ReceivedChallenge?
+    @State private var problem: String?
 
     private var palette: ArcadePalette { ArcadePalette(accent: accent) }
 
@@ -91,6 +104,12 @@ struct ArcadeView: View {
         }
         .navigationTitle("Arcade")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $karaokeSetup) {
+            KaraokeSetupSheet(tint: palette.karaoke) { launch in
+                start(.karaoke(launch))
+            }
+            .dromeSession(session)
+        }
         // A challenge link opened during a game waits until the game closes.
         .fullScreenCover(item: $launch, onDismiss: openPending) { launch in
             gameView(launch)
@@ -98,7 +117,13 @@ struct ArcadeView: View {
         .sheet(item: $recap) { item in
             ChallengeRecapView(item: item, palette: palette)
                 .dromeSession(session)
-                .environment(\.dromeAccent, item.challenge.kind == .blindRank ? palette.rank : palette.snippet)
+                .environment(\.dromeAccent, palette.tint(for: item.challenge.kind))
+        }
+        .alert("Can't play this challenge", isPresented: Binding(
+            get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK", role: .cancel) { problem = nil }
+        } message: {
+            Text(problem ?? "")
         }
         .onAppear {
             store.bind(userKey: session.account.userKey)
@@ -254,6 +279,11 @@ struct ArcadeView: View {
                 setup = .party
             }
             .accessibilityIdentifier("drome.arcade.party")
+            ArcadeGameTile(title: "Karaoke", blurb: "Sing it like the artist. Scored on pitch, timing and style.",
+                           tint: palette.karaoke, art: .mic, wide: true) {
+                karaokeSetup = true
+            }
+            .accessibilityIdentifier("drome.arcade.karaoke")
         }
     }
 
@@ -356,6 +386,12 @@ struct ArcadeView: View {
                     ArcadeStat(value: stats.firstSecond.formatted(), label: "In a second")
                     ArcadeStat(value: stats.bestDailyStreak.formatted(), label: "Best streak")
                     ArcadeStat(value: stats.blindRanks.formatted(), label: "Blind Ranks")
+                    if let sung = stats.karaokeSongs, sung > 0 {
+                        ArcadeStat(value: sung.formatted(), label: "Songs sung")
+                        ArcadeStat(value: (stats.bestKaraoke ?? 0).formatted(.number.precision(.fractionLength(1))),
+                                   label: "Best karaoke")
+                        ArcadeStat(value: "\(store.karaokeBests.count)", label: "Songs scored")
+                    }
                 }
             }
             .padding(DromeTheme.Space.lg)
@@ -384,6 +420,11 @@ struct ArcadeView: View {
                                   stopOtherAudio: stopOtherAudio, onPlayAgain: replay(launch.game))
                     .environment(\.dromeAccent, palette.rank)
                     .tint(palette.rank)
+            case .karaoke(let karaoke):
+                KaraokeGameView(launch: karaoke, session: session,
+                                stopOtherAudio: stopOtherAudio, onPlayAgain: replay(launch.game))
+                    .environment(\.dromeAccent, palette.karaoke)
+                    .tint(palette.karaoke)
             }
         }
         .dromeSession(session)
@@ -391,6 +432,11 @@ struct ArcadeView: View {
 
     private func replay(_ game: ArcadeLaunch.Game) -> (() -> Void)? {
         switch game {
+        case .karaoke(var karaoke):
+            // Again for fun: a challenge counts its first try only.
+            karaoke.challenge = nil
+            let again = karaoke
+            return { start(.karaoke(again)) }
         case .snippet(.quick, _), .snippet(.party, _):
             return { start(game) }
         case .blindRank(.theme(let theme)):
@@ -416,8 +462,9 @@ struct ArcadeView: View {
 
     private func start(_ game: ArcadeLaunch.Game) {
         // Let a sheet or the last game finish leaving before covering the screen.
-        let busy = setup != nil || launch != nil || recap != nil
+        let busy = setup != nil || karaokeSetup || launch != nil || recap != nil
         setup = nil
+        karaokeSetup = false
         recap = nil
         launch = nil
         if busy {
@@ -445,6 +492,30 @@ struct ArcadeView: View {
         switch item.challenge.kind {
         case .snippet: start(.snippet(.challenge(item), useChoices: item.challenge.choices))
         case .blindRank: start(.blindRank(.challenge(item)))
+        case .karaoke: openKaraoke(item)
+        }
+    }
+
+    /// A karaoke challenge: the same song, difficulty and key.
+    private func openKaraoke(_ item: ArcadeStore.ReceivedChallenge) {
+        guard let details = item.challenge.karaoke, let id = item.challenge.rounds.first?.id else { return }
+        guard session.wishlist != nil else {
+            problem = "Karaoke needs your Boop companion server. Add it in Settings → Connections."
+            return
+        }
+        let client = session.client
+        Task { @MainActor in
+            guard let song = try? await client.song(id: id) else {
+                problem = "\(details.title) isn't on your music server."
+                return
+            }
+            let difficulty = KaraokeDifficulty(rawValue: details.difficulty) ?? .normal
+            let defaults = UserDefaults.standard
+            let guide = defaults.object(forKey: "karaoke.guide") as? Double ?? 0.25
+            start(.karaoke(KaraokeLaunch(song: song, difficulty: difficulty, keyShift: details.key,
+                                         guideLevel: Float(guide),
+                                         bluetoothMic: defaults.bool(forKey: "karaoke.bluetoothMic"),
+                                         players: [], challenge: item)))
         }
     }
 
@@ -461,7 +532,7 @@ struct ArcadeView: View {
 // MARK: - Hub pieces
 
 struct ArcadeGameTile: View {
-    enum Art { case bars, slots, buzzers }
+    enum Art { case bars, slots, buzzers, mic }
 
     var title: String
     var blurb: String
@@ -551,6 +622,22 @@ struct ArcadeGameTile: View {
                         .overlay(Circle().strokeBorder(DromeTheme.elevated, lineWidth: 3))
                 }
             }
+        case .mic:
+            // A sliver of the note lane, and the mic.
+            HStack(spacing: 10) {
+                ZStack(alignment: .topLeading) {
+                    ForEach(0..<4, id: \.self) { index in
+                        Capsule()
+                            .fill(index == 1 ? tint : tint.opacity(0.4))
+                            .frame(width: [24, 32, 16, 26][index], height: 8)
+                            .offset(x: [0, 28, 64, 84][index], y: [22, 10, 2, 16][index])
+                    }
+                }
+                .frame(width: 110, height: 32, alignment: .topLeading)
+                Image(systemName: "music.mic")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
         }
     }
 }
@@ -561,7 +648,7 @@ struct ChallengeRow: View {
 
     var body: some View {
         let challenge = item.challenge
-        let tint = challenge.kind == .blindRank ? palette.rank : palette.snippet
+        let tint = palette.tint(for: challenge.kind)
         HStack(spacing: 12) {
             Text(String(challenge.from.prefix(1)).uppercased())
                 .font(.headline.weight(.heavy))
@@ -573,7 +660,8 @@ struct ChallengeRow: View {
                     .font(DromeTheme.rowTitle)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text([challenge.kind == .snippet ? "Snippet" : "Blind Rank", challenge.label,
+                Text([ArcadeChallengeCard.gameName(challenge.kind),
+                      challenge.kind == .karaoke ? challenge.karaoke?.title : challenge.label,
                       item.receivedAt.formatted(.relative(presentation: .named))]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
@@ -609,11 +697,17 @@ struct ChallengeRow: View {
                 Text(mine == theirs ? "Tie" : mine > theirs ? "You won" : "They won")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(mine >= theirs ? ArcadeStyle.right : DromeTheme.muted)
-                Text("\(mine.formatted())–\(theirs.formatted())")
+                Text("\(score(mine))–\(score(theirs))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(DromeTheme.muted)
             }
         }
+    }
+
+    /// Karaoke points are the score × 100.
+    private func score(_ points: Int) -> String {
+        guard item.challenge.kind == .karaoke else { return points.formatted() }
+        return (Double(points) / 100).formatted(.number.precision(.fractionLength(2)))
     }
 }
 
@@ -1148,6 +1242,8 @@ struct ChallengeRecapView: View {
                         } else if item.challenge.kind == .blindRank, let mine = item.myRanking {
                             BlindRankComparison(tracks: tracks, mine: mine, theirs: item.challenge.ranking,
                                                 theirName: item.challenge.from, session: session, accent: accent)
+                        } else if item.challenge.kind == .karaoke, let track = tracks.first {
+                            karaokeRecap(track)
                         } else {
                             snippetRecap(tracks)
                         }
@@ -1165,7 +1261,7 @@ struct ChallengeRecapView: View {
                 .padding(.vertical, DromeTheme.Space.xl)
             }
             .background(ArcadeBackdrop(accent: accent))
-            .navigationTitle(item.challenge.label ?? "Challenge")
+            .navigationTitle(item.challenge.kind == .karaoke ? "Karaoke" : item.challenge.label ?? "Challenge")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1192,7 +1288,8 @@ struct ChallengeRecapView: View {
             steps: item.mySteps ?? [],
             ranking: item.myRanking ?? [],
             choices: item.challenge.choices,
-            label: item.challenge.label)
+            label: item.challenge.label,
+            karaoke: item.challenge.karaoke)
     }
 
     private var replyText: String {
@@ -1201,6 +1298,50 @@ struct ChallengeRecapView: View {
             return "I got \(item.myTotal.formatted()) on your Boop Snippet. Here’s my run."
         case .blindRank:
             return "Here’s how I ranked your five in Boop Blind Rank."
+        case .karaoke:
+            let score = (Double(item.myTotal) / 100).formatted(.number.precision(.fractionLength(2)))
+            return "I scored \(score) singing \(item.challenge.karaoke?.title ?? "your song") in Boop Karaoke."
+        }
+    }
+
+    private func karaokeRecap(_ track: GameTrack) -> some View {
+        let mine = item.myTotal
+        let theirs = item.challenge.total
+        let format: (Int) -> String = { (Double($0) / 100).formatted(.number.precision(.fractionLength(2))) }
+        return VStack(spacing: DromeTheme.Space.lg) {
+            RemoteImage(url: session.artworkURL(id: track.coverArt, size: 400))
+                .frame(width: 150, height: 150)
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.lg, style: .continuous))
+            VStack(spacing: 2) {
+                Text(track.title)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                Text([track.artist, item.challenge.label].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+            }
+            HStack(alignment: .top) {
+                VStack(spacing: 4) {
+                    Text("You").font(.subheadline.weight(.semibold)).foregroundStyle(DromeTheme.muted)
+                    Text(format(mine))
+                        .font(ArcadeStyle.numerals(40))
+                        .foregroundStyle(mine >= theirs ? .white : .white.opacity(0.6))
+                }
+                .frame(maxWidth: .infinity)
+                Text("vs")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DromeTheme.muted)
+                    .padding(.top, 26)
+                VStack(spacing: 4) {
+                    Text(item.challenge.from).font(.subheadline.weight(.semibold)).foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                    Text(format(theirs))
+                        .font(ArcadeStyle.numerals(40))
+                        .foregroundStyle(theirs >= mine ? .white : .white.opacity(0.6))
+                }
+                .frame(maxWidth: .infinity)
+            }
         }
     }
 

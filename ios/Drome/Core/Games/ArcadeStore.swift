@@ -31,6 +31,19 @@ final class ArcadeStore: ObservableObject {
         var dailies: [DailyResult] = []
         /// Last Daily Five ranked.
         var lastDailyFive: Int?
+        /// Karaoke songs sung (optional so older saved stats still load).
+        var karaokeSongs: Int?
+        /// Best karaoke score, 0…100.
+        var bestKaraoke: Double?
+    }
+
+    /// A song's best karaoke score.
+    struct KaraokeBest: Codable, Equatable, Sendable {
+        var total: Double
+        var difficulty: String
+        var title: String
+        var artist: String
+        var date: Date
     }
 
     /// How this listener did on a set of songs, so a friend's challenge on
@@ -58,6 +71,8 @@ final class ArcadeStore: ObservableObject {
 
     @Published private(set) var stats = Stats()
     @Published private(set) var received: [ReceivedChallenge] = []
+    /// Song ID → best karaoke score.
+    @Published private(set) var karaokeBests: [String: KaraokeBest] = [:]
     private var played: [PlayedResult] = []
     /// A challenge just opened from a link; the Arcade opens it right away.
     @Published var pendingOpen: ReceivedChallenge?
@@ -91,6 +106,12 @@ final class ArcadeStore: ObservableObject {
             played = saved
         } else {
             played = []
+        }
+        if let data = defaults.data(forKey: karaokeKey(userKey)),
+           let saved = try? JSONDecoder().decode([String: KaraokeBest].self, from: data) {
+            karaokeBests = saved
+        } else {
+            karaokeBests = [:]
         }
         // Links opened before sign-in finished.
         for item in unbound where !received.contains(where: { $0.id == item.id }) {
@@ -174,6 +195,29 @@ final class ArcadeStore: ObservableObject {
         return earned
     }
 
+    /// Records a karaoke song; returns the XP earned and whether it beat the
+    /// song's best.
+    @discardableResult
+    func recordKaraoke(songID: String, total: Double, difficulty: String, title: String,
+                       artist: String) -> (xp: Int, newBest: Bool) {
+        let earned = max(10, Int(total.rounded()))
+        stats.xp += earned
+        stats.gamesPlayed += 1
+        stats.karaokeSongs = (stats.karaokeSongs ?? 0) + 1
+        stats.bestKaraoke = max(stats.bestKaraoke ?? 0, total)
+        let previous = karaokeBests[songID]
+        let newBest = total > (previous?.total ?? -1)
+        if newBest {
+            karaokeBests[songID] = KaraokeBest(total: total, difficulty: difficulty, title: title,
+                                               artist: artist, date: Date())
+            if karaokeBests.count > 300, let oldest = karaokeBests.min(by: { $0.value.date < $1.value.date }) {
+                karaokeBests[oldest.key] = nil
+            }
+        }
+        save()
+        return (earned, newBest && previous != nil)
+    }
+
     /// The streak only counts while yesterday's (or today's) Daily is done.
     func streak(today: Int) -> Int {
         guard let last = stats.lastDaily, last >= today - 1 else { return 0 }
@@ -188,7 +232,10 @@ final class ArcadeStore: ObservableObject {
 
     /// Same game type, same songs in the same order.
     static func songsKey(_ challenge: GameChallenge) -> String {
-        challenge.kind.rawValue + ":" + challenge.rounds.map(\.id).joined(separator: ",")
+        let key = challenge.kind.rawValue + ":" + challenge.rounds.map(\.id).joined(separator: ",")
+        // Karaoke scores only compare on the same difficulty.
+        if let karaoke = challenge.karaoke { return key + "@" + karaoke.difficulty }
+        return key
     }
 
     /// Call when a game ends, with the challenge it would send.
@@ -210,7 +257,7 @@ final class ArcadeStore: ObservableObject {
             var fresh = ReceivedChallenge(id: id, challenge: challenge, receivedAt: Date())
             if let mine = played.first(where: { $0.key == Self.songsKey(challenge) }) {
                 switch challenge.kind {
-                case .snippet:
+                case .snippet, .karaoke:
                     fresh.myPoints = mine.points
                     fresh.mySteps = mine.steps
                 case .blindRank:
@@ -248,6 +295,7 @@ final class ArcadeStore: ObservableObject {
     private func statsKey(_ user: String) -> String { "arcade.stats.v1.\(user)" }
     private func inboxKey(_ user: String) -> String { "arcade.inbox.v1.\(user)" }
     private func playedKey(_ user: String) -> String { "arcade.played.v1.\(user)" }
+    private func karaokeKey(_ user: String) -> String { "arcade.karaoke.v1.\(user)" }
 
     private func save() {
         guard let userKey else { return }
@@ -260,6 +308,9 @@ final class ArcadeStore: ObservableObject {
         }
         if let data = try? JSONEncoder().encode(played) {
             defaults.set(data, forKey: playedKey(userKey))
+        }
+        if let data = try? JSONEncoder().encode(karaokeBests) {
+            defaults.set(data, forKey: karaokeKey(userKey))
         }
     }
 }

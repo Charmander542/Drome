@@ -250,6 +250,63 @@ struct GameEngineTests {
         check(GameChallenge.serverFingerprint("HTTPS://Music.Example") == GameChallenge.serverFingerprint("https://music.example"),
               "server fingerprint ignores case")
         check((challenge.url?.absoluteString.count ?? 999) < 600, "a two-round link stays short")
+        check(!(challenge.encodedToken.flatMap { Data(base64Encoded: base64($0)) }
+            .flatMap { String(data: $0, encoding: .utf8) }?.contains("karaoke") ?? true),
+              "a link without karaoke doesn't carry the field")
+        karaokeChallenges()
+    }
+
+    /// Undoes the URL-safe base64 the links use.
+    static func base64(_ token: String) -> String {
+        var text = token.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while text.count % 4 != 0 { text += "=" }
+        return text
+    }
+
+    static func karaokeChallenges() {
+        let sung = GameChallenge(
+            kind: .karaoke,
+            rounds: [.init(id: "song-9", t: 0)],
+            from: "Sam", server: GameChallenge.serverFingerprint("https://music.example"),
+            points: [8734], label: "Hard · key +2",
+            karaoke: .init(difficulty: "hard", key: 2, title: "Dreams", artist: "Fleetwood Mac"))
+        guard let url = sung.url else {
+            check(false, "karaoke challenge builds a link")
+            return
+        }
+        let back = GameChallenge.from(url: url)
+        check(back == sung, "karaoke link round-trips")
+        check(back?.karaoke?.key == 2 && back?.karaoke?.difficulty == "hard", "difficulty and key travel")
+        check(back?.total == 8734, "the score travels ×100")
+
+        func decodes(_ challenge: GameChallenge) -> Bool {
+            challenge.encodedToken.flatMap(GameChallenge.decode(token:)) != nil
+        }
+        var missing = sung
+        missing.karaoke = nil
+        check(!decodes(missing), "karaoke needs its song details")
+        var twoSongs = sung
+        twoSongs.rounds.append(.init(id: "song-10", t: 0))
+        check(!decodes(twoSongs), "karaoke is one song")
+        var noScore = sung
+        noScore.points = []
+        check(!decodes(noScore), "karaoke carries one score")
+        var tooHigh = sung
+        tooHigh.points = [10_001]
+        check(!decodes(tooHigh), "a score over 100 is rejected")
+        var badLevel = sung
+        badLevel.karaoke?.difficulty = "impossible"
+        check(!decodes(badLevel), "unknown difficulty is rejected")
+        var farKey = sung
+        farKey.karaoke?.key = 9
+        check(!decodes(farKey), "key shifts stay within six semitones")
+        var longTitle = sung
+        longTitle.karaoke?.title = String(repeating: "a", count: 201)
+        check(!decodes(longTitle), "titles are capped")
+        var snippetWithKaraoke = GameChallenge(kind: .snippet, rounds: [.init(id: "s1", t: 0)],
+                                               from: "Sam", server: "x", points: [100])
+        snippetWithKaraoke.karaoke = sung.karaoke
+        check(decodes(snippetWithKaraoke), "other games ignore the karaoke field")
     }
 
     static func party() {

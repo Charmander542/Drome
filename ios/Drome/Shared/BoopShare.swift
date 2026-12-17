@@ -283,8 +283,8 @@ extension BoopShareTarget {
 
 // MARK: - Arcade cards
 
-/// The picture a challenge travels with: the score to beat (Snippet) or
-/// five empty slots (Blind Rank), in the game's colours.
+/// The picture a challenge travels with: the score to beat (Snippet,
+/// Karaoke) or five empty slots (Blind Rank), in the game's colours.
 struct ArcadeChallengeCard: View {
     var challenge: GameChallenge
     var accent: Color
@@ -304,15 +304,25 @@ struct ArcadeChallengeCard: View {
                         .opacity(0.85)
                 }
                 Spacer(minLength: 0)
-                Text(challenge.kind == .snippet ? "SNIPPET" : "BLIND RANK")
+                Text(Self.gameName(challenge.kind).uppercased())
                     .font(.custom(CoverFont.label, size: 22))
                     .opacity(0.85)
-                Text((challenge.label ?? "Challenge").uppercased())
+                Text(headline.uppercased())
                     .font(.custom(CoverFont.wide, size: 44))
                     .lineLimit(2)
                     .minimumScaleFactor(0.5)
                     .padding(.top, 4)
-                if challenge.kind == .snippet {
+                if challenge.kind == .karaoke {
+                    Text(Self.karaokeScore(challenge))
+                        .font(.custom(CoverFont.title, size: 150))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Text([challenge.karaoke?.artist, challenge.label].compactMap { $0 }.filter { !$0.isEmpty }
+                        .joined(separator: " · "))
+                        .font(.custom(CoverFont.label, size: 22))
+                        .lineLimit(1)
+                        .opacity(0.85)
+                } else if challenge.kind == .snippet {
                     Text(challenge.total.formatted())
                         .font(.custom(CoverFont.title, size: 150))
                         .lineLimit(1)
@@ -336,9 +346,7 @@ struct ArcadeChallengeCard: View {
                     .padding(.top, 24)
                 }
                 Spacer(minLength: 0)
-                Text(challenge.kind == .snippet
-                     ? "\(challenge.from) set the score. Same clips, your turn."
-                     : "\(challenge.from) ranked five songs. Rank them blind.")
+                Text(footer)
                     .font(.system(size: 26, weight: .semibold))
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
@@ -347,6 +355,32 @@ struct ArcadeChallengeCard: View {
             .foregroundStyle(.white)
         }
         .frame(width: 640, height: 640)
+    }
+
+    private var headline: String {
+        if challenge.kind == .karaoke { return challenge.karaoke?.title ?? "Karaoke" }
+        return challenge.label ?? "Challenge"
+    }
+
+    private var footer: String {
+        switch challenge.kind {
+        case .snippet: return "\(challenge.from) set the score. Same clips, your turn."
+        case .blindRank: return "\(challenge.from) ranked five songs. Rank them blind."
+        case .karaoke: return "\(challenge.from) sang this one. Your turn at the mic."
+        }
+    }
+
+    static func gameName(_ kind: GameChallenge.Kind) -> String {
+        switch kind {
+        case .snippet: return "Snippet"
+        case .blindRank: return "Blind Rank"
+        case .karaoke: return "Karaoke"
+        }
+    }
+
+    /// Karaoke points travel as the score × 100.
+    static func karaokeScore(_ challenge: GameChallenge) -> String {
+        (Double(challenge.total) / 100).formatted(.number.precision(.fractionLength(2)))
     }
 
     @MainActor
@@ -363,12 +397,19 @@ extension BoopShareTarget {
     @MainActor
     static func challenge(_ challenge: GameChallenge, accent: Color, message: String) -> BoopShareTarget? {
         guard let deep = challenge.url else { return nil }
-        let subtitle = [challenge.kind == .snippet ? "Snippet" : "Blind Rank", challenge.label]
-            .compactMap { $0 }
-            .joined(separator: " · ")
-        let detail = challenge.kind == .snippet
-            ? "Score to beat: \(challenge.total.formatted())"
-            : "Rank five songs blind, then compare"
+        let subtitle: String
+        let detail: String
+        switch challenge.kind {
+        case .karaoke:
+            subtitle = ["Karaoke", challenge.karaoke?.title].compactMap { $0 }.joined(separator: " · ")
+            detail = "Score to beat: \(ArcadeChallengeCard.karaokeScore(challenge))"
+        case .snippet:
+            subtitle = ["Snippet", challenge.label].compactMap { $0 }.joined(separator: " · ")
+            detail = "Score to beat: \(challenge.total.formatted())"
+        case .blindRank:
+            subtitle = ["Blind Rank", challenge.label].compactMap { $0 }.joined(separator: " · ")
+            detail = "Rank five songs blind, then compare"
+        }
         return BoopShareTarget(
             kind: .game, ref: ArcadeStore.challengeID(challenge),
             title: "\(challenge.from) challenged you", subtitle: subtitle, detail: detail,
