@@ -273,7 +273,7 @@ struct UIBackgroundTaskIdentifier: Hashable, Sendable {
 
 /// What the shared code asks of `UIApplication`, answered by AppKit. Scenes
 /// don't exist on the Mac, so code that walks them finds none and moves on.
-@MainActor
+@preconcurrency @MainActor
 final class UIApplication {
     enum State { case active, inactive, background }
 
@@ -333,7 +333,7 @@ final class UIApplication {
 
 /// UIKit scenes, answered from the Mac app's windows so the shared code's
 /// "key window" lookups (safe areas, window height) get real numbers.
-@MainActor
+@preconcurrency @MainActor
 class UIScene {
     enum ActivationState { case unattached, foregroundActive, foregroundInactive, background }
 
@@ -344,7 +344,7 @@ class UIScene {
     }
 }
 
-@MainActor
+@preconcurrency @MainActor
 final class UIWindowScene: UIScene {
     var windows: [UIWindow] {
         (NSApp?.windows ?? []).filter(\.isVisible).map(UIWindow.init)
@@ -355,7 +355,7 @@ final class UIWindowScene: UIScene {
     }
 }
 
-@MainActor
+@preconcurrency @MainActor
 final class UIWindow {
     let nsWindow: NSWindow
 
@@ -389,7 +389,7 @@ enum UIUserInterfaceIdiom {
     case unspecified, phone, pad, tv, carPlay, mac, vision
 }
 
-@MainActor
+@preconcurrency @MainActor
 final class UIDevice {
     enum BatteryState { case unknown, unplugged, charging, full }
 
@@ -420,7 +420,7 @@ final class UIDevice {
     }
 }
 
-@MainActor
+@preconcurrency @MainActor
 final class UIScreen {
     static let main = UIScreen()
     var bounds: CGRect { NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900) }
@@ -462,7 +462,7 @@ final class UIPasteboard {
 
 // MARK: - Haptics → the trackpad
 
-@MainActor
+@preconcurrency @MainActor
 final class UIImpactFeedbackGenerator {
     enum FeedbackStyle { case light, medium, heavy, soft, rigid }
     init(style: FeedbackStyle = .medium) {}
@@ -473,7 +473,7 @@ final class UIImpactFeedbackGenerator {
     func impactOccurred(intensity: CGFloat) { impactOccurred() }
 }
 
-@MainActor
+@preconcurrency @MainActor
 final class UINotificationFeedbackGenerator {
     enum FeedbackType { case success, warning, error }
     init() {}
@@ -483,7 +483,7 @@ final class UINotificationFeedbackGenerator {
     }
 }
 
-@MainActor
+@preconcurrency @MainActor
 final class UISelectionFeedbackGenerator {
     init() {}
     func prepare() {}
