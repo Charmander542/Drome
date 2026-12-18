@@ -9,7 +9,7 @@ struct SettingsPlaybackView: View {
     @State private var mixMode = AudioFXPreferences.mixTransitionMode
     @State private var crossfade = AudioFXPreferences.crossfadeSeconds
     @State private var cleanMode = CleanMode.level
-    @EnvironmentObject private var env: AppEnvironment
+    @EnvironmentObject private var session: AppSession
 
     var body: some View {
         List {
@@ -202,7 +202,7 @@ struct SettingsPlaybackView: View {
     private func chooseCleanMode(_ chosen: CleanModeLevel) {
         cleanMode = chosen
         CleanMode.level = chosen
-        CleanMode.refreshIfNeeded(env.wishlist, force: true)
+        CleanMode.refreshIfNeeded(session.wishlist, force: true)
     }
 
     private var cleanModeFooter: String {
