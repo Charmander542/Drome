@@ -2,12 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Not sandboxed, like Aura's Mac app. These two matter under the
-	     hardened runtime: the mic for Identify / Karaoke, location for
-	     weather mixes, local radio and concerts. -->
+	<!-- Sandboxed for TestFlight and the Mac App Store (one purchase with the
+	     iPhone, iPad and Apple TV apps, all bundle ID drome.app). -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Navidrome, the companion server, artwork, lyrics and radio. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Identify and Karaoke. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- Weather mixes, local radio and concerts. -->
 	<key>com.apple.security.personal-information.location</key>
+	<true/>
+	<!-- Read-along: the EPUB you pick. -->
+	<key>com.apple.security.files.user-selected.read-only</key>
 	<true/>
 </dict>
 </plist>

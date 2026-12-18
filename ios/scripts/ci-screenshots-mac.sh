@@ -11,8 +11,8 @@ system_profiler SPDisplaysDataType 2>/dev/null | grep -iE "resolution|display ty
 shoot() {
     local name=$1 section=$2 queue=$3
     shift 3
-    defaults write drome.app.mac boop.wide.section -string "$section"
-    defaults write drome.app.mac boop.wide.queueShown -bool "$queue"
+    defaults write drome.app boop.wide.section -string "$section"
+    defaults write drome.app boop.wide.queueShown -bool "$queue"
     "$APP/Contents/MacOS/Boop" -UITestWalk -UITestSkipOnboarding "$@" > "$OUT/mac-$name.log" 2>&1 &
     local pid=$!
     sleep 25

@@ -4,8 +4,9 @@ name: Apple builds
 # every compiler error, and the full xcodebuild log is attached on failure.
 on:
   push:
-    # -shots branches run apple-screenshots.yml instead.
-    branches: [main, "claude/**", "!claude/**-shots"]
+    # -shots branches run apple-screenshots.yml instead; -testflight
+    # branches run testflight.yml.
+    branches: [main, "claude/**", "!claude/**-shots", "!claude/**-testflight"]
     paths: ["ios/**", ".github/workflows/apple-build.yml"]
   pull_request:
     paths: ["ios/**", ".github/workflows/apple-build.yml"]
