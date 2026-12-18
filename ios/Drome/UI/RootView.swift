@@ -82,6 +82,11 @@ struct RootView: View {
             showOnboarding = true
             return
         }
+        // CI screenshots of the signed-in layout.
+        if ProcessInfo.processInfo.arguments.contains("-UITestSkipOnboarding") {
+            showOnboarding = false
+            return
+        }
         showOnboarding = !OnboardingPreference.hasCompleted(userKey: session.account.userKey)
     }
     #endif

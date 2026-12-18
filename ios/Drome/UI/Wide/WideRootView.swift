@@ -90,7 +90,13 @@ struct WideRootView: View {
                 router.openLibraryDestination(.album(SongNavigation.AlbumRoute(song: song)))
             }
         }
-        .onAppear { identify.consumePendingRequest() }
+        .onAppear {
+            identify.consumePendingRequest()
+            // UI tests and CI screenshots: a song in the bar with no server.
+            if ProcessInfo.processInfo.arguments.contains("-UITestWalk"), player.current == nil {
+                player.adoptSongForChrome(UITestLibraryFixtures.song, elapsed: 72)
+            }
+        }
         .alert("Switch playback?", isPresented: switchPromptBinding) {
             Button("Play here") { session.connect?.confirmSwitchToThisDevice() }
             Button("Cancel", role: .cancel) { session.connect?.declineSwitchPrompt() }

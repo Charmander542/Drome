@@ -1,0 +1,61 @@
+name: Apple screenshots
+
+# Launches the iPad and Mac apps offline (the UI-test fixture library, no
+# server) and saves screenshots of the sidebar layout as an artifact. Push a
+# branch whose name ends in -shots to run it.
+on:
+  push:
+    branches: ["claude/**-shots"]
+
+concurrency:
+  group: shots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: Mac screenshots
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Build
+        run: |
+          xcodebuild -project ios/Drome.xcodeproj -scheme DromeMac -configuration Debug \
+            -destination generic/platform=macOS -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
+            build > build.log 2>&1 || { grep -E ": error: " build.log | sort -u | head -50; exit 1; }
+      - name: Screenshots
+        run: ios/scripts/ci-screenshots-mac.sh "$RUNNER_TEMP/dd/Build/Products/Debug/Boop.app" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: shots
+          retention-days: 7
+
+  ipad:
+    name: iPad screenshots
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Build
+        run: |
+          xcodebuild -project ios/Drome.xcodeproj -scheme Drome -configuration Debug \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
+            build > build.log 2>&1 || { grep -E ": error: " build.log | sort -u | head -50; exit 1; }
+      - name: Screenshots
+        run: |
+          APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Debug-iphonesimulator/*.app | grep -v Watch | head -1)
+          ios/scripts/ci-screenshots-ipad.sh "$APP" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ipad-screenshots
+          path: shots
+          retention-days: 7

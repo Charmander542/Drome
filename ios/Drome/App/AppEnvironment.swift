@@ -65,16 +65,19 @@ final class AppEnvironment: ObservableObject {
             self?.session?.meditationPlayer.setSleepFadeGain(gain)
             self?.podcastPlayer.setSleepFadeGain(gain)
         }
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         // XCUITest: unsigned sim builds can't use the App Group keychain, so
         // activate(password from Keychain) returns early and LoginView wins.
         // Build the offline fixture session in memory — never touch Keychain.
+        // (The Mac uses it for CI screenshots of the sidebar layout.)
         if Self.isUITestLaunch {
             installUITestOfflineSession()
         } else if let account = accounts.activeAccount {
             activate(account)
         }
+        #if os(iOS)
         PhoneWatchSession.shared.pushFromStoredSnapshot()
+        #endif
         #else
         if let account = accounts.activeAccount {
             activate(account)
@@ -142,7 +145,7 @@ final class AppEnvironment: ObservableObject {
 
     /// Launch arguments that request a signed-in offline fixture (no Keychain).
     /// Guarded: `installUITestOfflineSession` refuses to run without these.
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     private static let uiTestLaunchFlags = [
         "-UITestPodcastMini",
         "-UITestWalk",
