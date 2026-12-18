@@ -29,6 +29,7 @@ struct DromeApp: App {
                             DeepLink.consumePending(env: env)
                             IdentifyCenter.shared.consumePendingRequest()
                             PodcastFeedSync.refreshIfNeeded(manager: env.podcastManager)
+                            CleanMode.refreshIfNeeded(env.wishlist)
                             if let session = env.session {
                                 // Stamp no-op when corpus is fresh (Aura refreshIfNeeded).
                                 LibraryMirrorSync.refreshIfNeeded(session: session)

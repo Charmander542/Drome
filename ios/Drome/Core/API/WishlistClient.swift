@@ -449,6 +449,13 @@ struct DromeWishlistClient {
             source: response.source ?? "sidecar")
     }
 
+    /// Library-relative paths (no extension) of songs whose lyrics have swear
+    /// words, for Clean mode. Older companions return 404 → error.
+    func explicitSongPaths() async throws -> [String] {
+        struct Response: Decodable { var paths: [String] }
+        return try await send(Response.self, path: "/lyrics/explicit", method: "GET").paths
+    }
+
     /// Fuzzy lyrics search against the companion's library-wide index (.lrc sidecars).
     /// Failures should be treated as empty — local cache remains the offline path.
     func searchLyrics(query: String, limit: Int = 40) async throws -> [LyricsSearchMatch] {

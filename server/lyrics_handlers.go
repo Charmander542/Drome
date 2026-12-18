@@ -10,6 +10,7 @@ func (s *server) registerLyricsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /lyrics/search", s.requireAuth(s.handleLyricsSearch))
 	mux.HandleFunc("GET /lyrics/stats", s.requireAuth(s.handleLyricsStats))
 	mux.HandleFunc("GET /lyrics/track", s.requireAuth(s.handleLyricsTrack))
+	mux.HandleFunc("GET /lyrics/explicit", s.requireAuth(s.handleLyricsExplicit))
 }
 
 // GET /lyrics/search?q=...&limit=40

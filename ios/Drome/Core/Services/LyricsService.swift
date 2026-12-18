@@ -142,7 +142,15 @@ actor LyricsService {
         try? database.clearLyrics(serverKey: serverKey)
     }
 
+    /// Lyrics for the song, with swear words hidden while Clean mode is on.
     func lyrics(for song: Song, allowNetwork: Bool = true) async -> LyricsDocument? {
+        guard let document = await unfilteredLyrics(for: song, allowNetwork: allowNetwork) else {
+            return nil
+        }
+        return CleanMode.masksLyrics ? CleanMode.masked(document) : document
+    }
+
+    private func unfilteredLyrics(for song: Song, allowNetwork: Bool) async -> LyricsDocument? {
         if let entry = memory[song.id] {
             switch entry {
             case .hit(let document): return document
@@ -409,6 +417,9 @@ actor LyricsService {
         }
         memory[songId] = document.map { .hit($0) } ?? .miss
         touched[songId] = Date()
+        if let document {
+            CleanMode.noteLyrics(document, songId: songId)
+        }
         while memoryOrder.count > Self.memoryCap {
             guard let idx = memoryOrder.firstIndex(where: { !pinned.contains($0) }) else { break }
             let evicted = memoryOrder.remove(at: idx)

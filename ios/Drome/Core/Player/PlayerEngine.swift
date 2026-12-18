@@ -1221,6 +1221,14 @@ final class PlayerEngine: ObservableObject {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: CleanMode.didChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard CleanMode.skipsExplicit else { return }
+                self?.drainLowRatedFromQueues()
+            }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(for: PlaybackPreferences.streamPreferenceDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -5416,7 +5424,14 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func drainLowRatedFromQueues(resyncWindow: Bool = true) {
-        guard PlaybackPreferences.skipLowRatedEverywhere else { return }
+        if CleanMode.skipsExplicit {
+            userQueue.removeAll { CleanMode.skips($0.song) }
+            contextQueue.removeAll { CleanMode.skips($0.song) }
+        }
+        guard PlaybackPreferences.skipLowRatedEverywhere else {
+            if CleanMode.skipsExplicit, resyncWindow { resyncUpcomingWindow() }
+            return
+        }
         // Playing Out of Rotation on purpose — do not strip the queue down to
         // empty and fall into library Infinite Shuffle after the first song.
         if sticksToOutOfRotationPool { return }
@@ -5441,7 +5456,10 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// Low-rated songs (when that setting is on) and, in strict Clean mode,
+    /// explicit songs. A song the listener picks directly still plays.
     private func shouldSkipLowRated(_ song: Song) -> Bool {
+        if CleanMode.skips(song) { return true }
         guard PlaybackPreferences.skipLowRatedEverywhere else { return false }
         // Explicit OOR listening: 1–2★ tracks are the collection, not skips.
         if sticksToOutOfRotationPool { return false }
