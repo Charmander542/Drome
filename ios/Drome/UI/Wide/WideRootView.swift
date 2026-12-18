@@ -245,7 +245,8 @@ struct WideRootView: View {
             SettingsView()
                 .frame(maxWidth: 820)
                 .frame(maxWidth: .infinity)
-                .background(DromeTheme.background)
+                // Settings' own lists sit on black.
+                .background(Color.black)
                 .id(popTrigger)
         } else {
             SongNavigationStack(popToRootTrigger: popTrigger, isSelected: true) {

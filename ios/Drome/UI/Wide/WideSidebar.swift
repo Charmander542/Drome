@@ -26,26 +26,23 @@ struct WideSidebar: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             header
-            // Rows are buttons with Boop's own highlight rather than List
-            // selection, whose system tint ignored the accent (and on the Mac
-            // drew nothing over the dark sidebar).
-            List {
-                ForEach(WideSection.main) { row($0) }
-                Section {
-                    ForEach(libraryRows) { row($0) }
-                } header: {
+            // A plain stack rather than a List: Boop's own highlight on the
+            // open row (List selection drew none over the dark sidebar on the
+            // Mac and ignored the accent), and Settings at the foot lines up
+            // with the rows above it.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(WideSection.main) { row($0) }
                     sectionHeader("Library")
-                }
-                Section {
-                    ForEach(listenRows) { row($0) }
-                } header: {
+                    ForEach(libraryRows) { row($0) }
                     sectionHeader("Listen")
+                    ForEach(listenRows) { row($0) }
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 12)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
             .scrollIndicators(.never)
             row(.settings)
                 .padding(.horizontal, 10)
@@ -61,15 +58,19 @@ struct WideSidebar: View {
             BoopWordmark(size: 24)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
         .padding(.top, 14)
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
     }
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
             .foregroundStyle(DromeTheme.muted)
+            .padding(.horizontal, 10)
+            .padding(.top, 18)
+            .padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ item: WideSection) -> some View {
@@ -96,9 +97,6 @@ struct WideSidebar: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("boop.sidebar.\(item.rawValue)")
     }

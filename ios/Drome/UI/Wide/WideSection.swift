@@ -106,11 +106,11 @@ enum WideSection: String, Hashable, CaseIterable, Identifiable {
 
     /// Drawn over the page on the Mac, whose window shows no title (as
     /// Aura's doesn't). Nil for pages that head themselves: Home's tuner,
-    /// Search, Downloads, Settings and the Listen pages.
+    /// Search, Downloads, Settings and Meditate's greeting.
     var macPageTitle: String? {
         switch self {
-        case .playlists, .artists, .albums, .songs, .genres, .topRated, .wishlist: return title
-        default: return nil
+        case .home, .search, .downloads, .meditate, .settings: return nil
+        default: return title
         }
     }
 

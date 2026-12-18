@@ -21,6 +21,9 @@ struct DromeMacApp: App {
                 .environmentObject(env)
                 .environmentObject(env.accounts)
                 .frame(minWidth: 940, minHeight: 600)
+                // The band under the toolbar shows the page, as Home's does;
+                // a page with a navigation title otherwise got a grey strip.
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .onOpenURL { DeepLink.open($0, env: env) }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     if let url = activity.webpageURL {
