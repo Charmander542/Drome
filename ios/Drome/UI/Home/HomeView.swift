@@ -770,7 +770,7 @@ struct DiscoverPlaylistRail: View {
                                 .disabled(added.contains(pick.id))
                                 .accessibilityLabel(
                                     added.contains(pick.id) ? "Added to Wishlist"
-                                        : (failed.contains(pick.id) ? "Retry add" : "Add to Wishlist"))
+                                        : (failed.contains(pick.id) ? "Try Again" : "Add to Wishlist"))
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)

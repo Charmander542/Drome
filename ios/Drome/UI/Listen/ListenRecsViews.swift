@@ -244,7 +244,7 @@ struct BookRecsRail: View {
 }
 
 /// A recommended audiobook: its cover over its own colour, why it's here,
-/// Apple's blurb, and the way to get it through the companion's book search.
+/// Apple's blurb, and a button that adds it to the companion's book wishlist.
 struct RecommendedBookView: View {
     let book: ListenRecs.Book
     var onNotInterested: () -> Void = {}
@@ -252,7 +252,9 @@ struct RecommendedBookView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dromeAccent) private var accent
     @Environment(\.dismiss) private var dismiss
-    @State private var status: BooksStatus?
+    @State private var wished = false
+    @State private var wishing = false
+    @State private var wishError: String?
     @State private var showFullBlurb = false
 
     private var coverURL: URL? { book.artworkURL.flatMap { URL(string: $0) } }
@@ -279,7 +281,7 @@ struct RecommendedBookView: View {
         .background(ArtworkCanvas(coverURL: coverURL, cacheKey: "apple-book-\(book.appleID)"))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await loadStatus() }
+        .task { await loadWished() }
     }
 
     private var header: some View {
@@ -315,24 +317,41 @@ struct RecommendedBookView: View {
         }
     }
 
+    private var wantButton: some View {
+        Button {
+            Task { await want() }
+        } label: {
+            HStack(spacing: 8) {
+                if wishing {
+                    ProgressView()
+                        .tint(DromeTheme.contrastingInk(on: accent))
+                } else {
+                    Image(systemName: wished ? "checkmark.circle.fill" : "plus.circle.fill")
+                }
+                Text(wished ? "On Your Wishlist" : "Want This Book")
+            }
+            .font(.headline)
+            .foregroundStyle(DromeTheme.contrastingInk(on: accent))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(accent, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(wished || wishing)
+    }
+
     private var actions: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if session.wishlist != nil && status?.enabled != false {
-                NavigationLink {
-                    BookReleasesView(book: bookMeta, kind: .audiobook)
-                } label: {
-                    Label("Find Audiobook", systemImage: "arrow.down.circle.fill")
-                        .font(.headline)
-                        .foregroundStyle(DromeTheme.contrastingInk(on: accent))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(accent, in: Capsule())
+            if session.wishlist != nil {
+                wantButton
+                if let wishError {
+                    Text(wishError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
             } else {
-                Text(session.wishlist == nil
-                     ? "Add your wishlist companion in Settings ▸ Connections to download books."
-                     : "Book downloads aren't set up on the companion server yet (DROME_BOOKS_DIR).")
+                Text("Add your companion server in Settings ▸ Connections to keep a book wishlist.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -377,7 +396,7 @@ struct RecommendedBookView: View {
         .padding(.top, DromeTheme.Space.xl)
     }
 
-    /// What the companion's book search needs: a title and the authors.
+    /// The book as the companion's book wishlist takes it: a title and the authors.
     private var bookMeta: BookMeta {
         let authors = book.author
             .components(separatedBy: " & ")
@@ -390,9 +409,29 @@ struct RecommendedBookView: View {
             coverUrl: book.artworkURL, description: blurb, url: book.link)
     }
 
-    private func loadStatus() async {
-        guard status == nil, let client = session.wishlist else { return }
-        status = try? await client.booksStatus()
+    /// Shows "On Your Wishlist" when this audiobook is already wished for.
+    private func loadWished() async {
+        guard !wished, let client = session.wishlist,
+              let wishes = try? await client.bookWishes() else { return }
+        let meta = bookMeta
+        let lowered = meta.title.lowercased()
+        wished = wishes.contains { wish in
+            wish.kind == .audiobook
+                && (wish.book.id == meta.id || wish.book.title.lowercased() == lowered)
+        }
+    }
+
+    private func want() async {
+        guard let client = session.wishlist, !wishing, !wished else { return }
+        wishing = true
+        wishError = nil
+        defer { wishing = false }
+        do {
+            _ = try await client.wantBook(bookMeta, kind: .audiobook)
+            wished = true
+        } catch {
+            wishError = CompanionNetworkError.shortReason(for: error)
+        }
     }
 }
 

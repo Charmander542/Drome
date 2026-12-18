@@ -18,20 +18,19 @@ struct AlbumDetailView: View {
     @State private var artistDestination: ArtistNav?
     @State private var visibleSongCount = ProgressiveSongReveal.initial
     @State private var mixBusy = false
-    /// "Get Rest of Album" (companion wishlist) state.
+    /// "Add Missing Songs to Wishlist" (companion wishlist) state.
     @State private var finishBusy = false
     @State private var finishChoices: [AlbumCompletion.AlbumCandidate] = []
     @State private var finishPending: FinishPlan?
     @State private var finishMessage: String?
     /// True once the library copy is known to have every song on the
-    /// Spotify album; hides "Get Rest of Album". Nil while unknown.
+    /// Spotify album; hides "Add Missing Songs to Wishlist". Nil while unknown.
     @State private var albumComplete: Bool?
     /// Apple Music-style stars: this album's songs among the artist's most played.
     @State private var popularIDs: Set<String> = []
-    /// Wishlist songs for this album that are queued or downloading.
+    /// Wishlist songs for this album the library doesn't have yet.
     @State private var pendingWishes: [WishlistEntry] = []
-    @State private var wishProgress: WishlistDownloadStatus?
-    /// Bumped after "Get Rest of Album" adds songs, so the rows show at once.
+    /// Bumped after "Add Missing Songs to Wishlist" adds songs, so the rows show at once.
     @State private var wishRefreshToken = 0
 
     /// Missing songs waiting on "Add N Songs?" before they go to the wishlist.
@@ -134,10 +133,11 @@ struct AlbumDetailView: View {
         popularIDs = Set(picks)
     }
 
-    // MARK: - Wishlist songs on their way
+    // MARK: - Wishlist songs for this album
 
-    /// While the page is open, wished songs for this album show as loading
-    /// rows; each time one lands the album reloads so the real song appears.
+    /// While the page is open, wished songs for this album show as "On your
+    /// wishlist" rows; when one leaves the list the album reloads so the real
+    /// song appears if it's in the library now.
     private func watchWishlist() async {
         guard let wishlist = session.wishlist else { return }
         var previous = Set<Int64>()
@@ -156,7 +156,7 @@ struct AlbumDetailView: View {
             let wishes = entries.map {
                 WishlistPending.Wish(
                     id: $0.id, kind: $0.kind, title: $0.title, artist: $0.artist,
-                    album: $0.album, status: $0.status, acquired: $0.acquired)
+                    album: $0.album)
             }
             let pending = WishlistPending.forAlbum(
                 wishes, albumName: current.name, albumArtist: current.artist,
@@ -164,14 +164,12 @@ struct AlbumDetailView: View {
                 .compactMap { byID[$0.id] }
             let ids = Set(pending.map(\.id))
             pendingWishes = pending
-            wishProgress = pending.isEmpty ? nil : (try? await wishlist.downloadStatus())
-            // One finished since the last look: reload so its real row shows.
+            // One left the list since the last look: reload so its real row shows.
             if !previous.isSubset(of: ids) {
                 await load()
             }
             previous = ids
-            let busy = wishProgress?.hasActivity == true
-            let seconds: UInt64 = ids.isEmpty ? 60 : (busy ? 3 : 10)
+            let seconds: UInt64 = ids.isEmpty ? 60 : 20
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
         }
     }
@@ -278,15 +276,13 @@ struct AlbumDetailView: View {
             if songsReady, !pendingWishes.isEmpty {
                 Section {
                     ForEach(pendingWishes) { wish in
-                        WishlistPendingRow(
-                            entry: wish,
-                            active: wishProgress?.active?.entryId == wish.id ? wishProgress?.active : nil)
+                        WishlistPendingRow(entry: wish)
                             .listRowBackground(Color.clear)
                             .listRowInsets(DromeTheme.DetailInsets.songRow)
                             .dromeHideListSeparators()
                     }
                 } header: {
-                    Text("Coming to your library")
+                    Text("Not in your library yet")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DromeTheme.muted)
                         .textCase(nil)
@@ -378,7 +374,7 @@ struct AlbumDetailView: View {
                         Button {
                             Task { await getRestOfAlbum(album) }
                         } label: {
-                            Label("Get Rest of Album", systemImage: "text.badge.plus")
+                            Label("Add Missing Songs to Wishlist", systemImage: "text.badge.plus")
                         }
                         .disabled(!songsReady || finishBusy)
                     }
@@ -701,7 +697,7 @@ struct AlbumDetailView: View {
         return "album:\"\(name)\" artist:\"\(artist)\""
     }
 
-    // MARK: - Get Rest of Album
+    // MARK: - Add Missing Songs to Wishlist
 
     @ViewBuilder
     private var finishToast: some View {
@@ -809,7 +805,7 @@ struct AlbumDetailView: View {
     }
 
     /// Quietly checks whether the library already has every song, so the
-    /// menu can drop "Get Rest of Album". Unsure (no match, several
+    /// menu can drop "Add Missing Songs to Wishlist". Unsure (no match, several
     /// editions, companion offline) leaves the item in place.
     private func checkAlbumComplete(_ album: AlbumWithSongs) async {
         guard let wishlist = session.wishlist, !album.songs.isEmpty else { return }
@@ -876,29 +872,22 @@ struct AlbumDetailView: View {
             let chunk = Array(links[start..<min(start + 40, links.count)])
             do {
                 switch try await wishlist.add(spotifyLinks: chunk) {
-                case .entry(let entry):
-                    added += Self.isLibrarySkip(entry) ? 0 : 1
+                case .entry:
+                    added += 1
                 case .playlist(let result):
-                    added += result.entries.isEmpty
-                        ? result.added
-                        : result.entries.filter { !Self.isLibrarySkip($0) }.count
+                    added += result.added
                 }
             } catch {
                 let reason = CompanionNetworkError.shortReason(for: error)
                 finishMessage = added > 0
-                    ? "\(AlbumCompletion.resultMessage(added: added, alreadyWished: 0)) The rest failed: \(reason)"
+                    ? "\(AlbumCompletion.resultMessage(added: added, alreadyWished: 0)) The rest couldn't be added: \(reason)"
                     : reason
                 return
             }
         }
         finishMessage = AlbumCompletion.resultMessage(added: added, alreadyWished: plan.alreadyWished)
-        // Show the new songs as loading rows right away.
+        // Show the new songs as wishlist rows right away.
         wishRefreshToken &+= 1
-    }
-
-    /// The companion found the song already filed under this album on disk.
-    private static func isLibrarySkip(_ entry: WishlistEntry) -> Bool {
-        entry.status == "skipped" && entry.statusMessage == "already in library"
     }
 
     private func albumFullyDownloaded(_ album: AlbumWithSongs) -> Bool {
@@ -1026,7 +1015,7 @@ struct AlbumDetailView: View {
 }
 
 /// Remembers whether a library album has every song on its Spotify edition,
-/// so "Get Rest of Album" isn't re-checked on every visit. An answer holds
+/// so "Add Missing Songs to Wishlist" isn't re-checked on every visit. An answer holds
 /// while the album's song count is unchanged: 30 days for "complete",
 /// a day for "missing songs" (the wishlist may have filled it in).
 enum AlbumCompleteCache {
@@ -1110,62 +1099,32 @@ private enum ArtistTopSongsCache {
     }
 }
 
-/// A wished song on its way into this album: a spinner where the track
-/// number goes, the companion's progress under the title.
+/// A wished song this album doesn't have yet: a clock where the track
+/// number goes, "On your wishlist" under the title.
 private struct WishlistPendingRow: View {
     let entry: WishlistEntry
-    let active: ActiveWishlistDownload?
-
-    private var isWorking: Bool {
-        active != nil || entry.status == "downloading" || entry.status == "queued"
-    }
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if isWorking {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "clock")
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                }
-            }
-            .frame(width: 22, alignment: .trailing)
+            Image(systemName: "clock")
+                .font(.subheadline)
+                .foregroundStyle(DromeTheme.muted)
+                .frame(width: 22, alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title)
                     .font(DromeTheme.rowTitle)
                     .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
-                Text(statusLine)
+                Text("On your wishlist")
                     .font(.subheadline)
-                    .foregroundStyle(isWorking ? DromeTheme.accent : DromeTheme.muted)
+                    .foregroundStyle(DromeTheme.muted)
                     .lineLimit(1)
-                if let fraction = active?.progressFraction {
-                    ProgressView(value: fraction)
-                        .tint(DromeTheme.accent)
-                        .padding(.top, 2)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("drome.album.pendingWish")
-    }
-
-    private var statusLine: String {
-        if let active { return active.statusLine }
-        switch entry.status {
-        case "downloading":
-            if let message = entry.statusMessage, !message.isEmpty { return message }
-            return "Downloading…"
-        case "queued":
-            return "Queued for download"
-        default:
-            return "On your wishlist"
-        }
     }
 }

@@ -19,9 +19,6 @@ struct WishlistView: View {
     @State private var shareUsername = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var groupByPlaylist = false
-    @State private var downloadStatus: WishlistDownloadStatus?
-    @State private var retryingIDs: Set<Int64> = []
-    @State private var isRetryingAllFailed = false
 
     var body: some View {
         Group {
@@ -35,9 +32,6 @@ struct WishlistView: View {
         }
         .navigationTitle("Wishlist")
         .task { await load() }
-        .task(id: session.wishlist?.baseURL.absoluteString) {
-            await pollDownloadStatus()
-        }
         .refreshable { await load() }
         .alert("Share entry", isPresented: Binding(
             get: { shareTarget != nil },
@@ -64,13 +58,13 @@ struct WishlistView: View {
                 EmptyStateView(
                     title: "Wishlist not configured",
                     systemImage: "heart",
-                    message: "Set your companion server URL when signing in (or in Settings) to keep a shared \"songs to go get\" list.")
+                    message: "Set your companion server URL when signing in (or in Settings) to keep a list of songs you want but don't have yet.")
             }
         } else {
             EmptyStateView(
                 title: "Wishlist not configured",
                 systemImage: "heart",
-                message: "Set your companion server URL when signing in (or in Settings) to keep a shared \"songs to go get\" list.")
+                message: "Set your companion server URL when signing in (or in Settings) to keep a list of songs you want but don't have yet.")
         }
     }
 
@@ -159,7 +153,7 @@ struct WishlistView: View {
             } header: {
                 Text("Add a Spotify link")
             } footer: {
-                Text("Type or paste a Spotify link, then tap + or Go. Plus only submits the field — it never reads the clipboard. Tracks you already own are skipped; the rest queue for download.")
+                Text("Type or paste a Spotify link, then tap + or Go. Plus only submits the field — it never reads the clipboard. Songs already in your library are skipped; the rest go on your wishlist.")
             }
 
             if let importBanner {
@@ -177,7 +171,7 @@ struct WishlistView: View {
                         Text(error)
                             .foregroundStyle(.red)
                             .font(.subheadline)
-                        Button("Retry") {
+                        Button("Try Again") {
                             Task {
                                 await load()
                                 let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -193,13 +187,11 @@ struct WishlistView: View {
                 .listRowBackground(Color.clear)
             }
 
-            if let downloadStatus, downloadStatus.hasActivity {
-                downloadProgressSection(downloadStatus)
-            }
-
             Section {
                 Toggle("Group by Spotify playlist", isOn: $groupByPlaylist)
                     .listRowBackground(DromeTheme.elevated)
+            } footer: {
+                Text("Songs you want but don't have yet. When one shows up in your library, it leaves this list and appears under New in your library.")
             }
 
             if groupByPlaylist {
@@ -252,190 +244,13 @@ struct WishlistView: View {
                       ? "Individual items"
                       : (items.first?.sourcePlaylistName ?? "Playlist"))
             } footer: {
-                if key != "__ungrouped__", items.first?.owner == session.account.username {
+                if key != "__ungrouped__", items.first.map { isMine($0) } == true {
                     Button("Remove entire playlist import", role: .destructive) {
                         Task { await deleteSourcePlaylist(key) }
                     }
                     .font(.caption)
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func downloadProgressSection(_ status: WishlistDownloadStatus) -> some View {
-        Section {
-            if let active = status.active {
-                activeDownloadCard(active)
-                    .listRowBackground(DromeTheme.elevated)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-            }
-
-            ForEach(status.playlists) { playlist in
-                playlistProgressRow(playlist)
-                    .listRowBackground(DromeTheme.background)
-            }
-
-            if status.active == nil, status.playlists.isEmpty, status.queue.total > 0 {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.down.circle")
-                        .foregroundStyle(DromeTheme.accent)
-                    Text(queueSummary(status.queue))
-                        .font(.subheadline)
-                        .foregroundStyle(DromeTheme.muted)
-                    Spacer()
-                }
-                .listRowBackground(DromeTheme.elevated)
-            }
-
-            if let cooldown = status.cooldownRemaining, !cooldown.isEmpty {
-                Text("Waiting on provider cooldown · \(cooldown)")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .listRowBackground(Color.clear)
-            }
-        } header: {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Downloads")
-                Spacer()
-                Text(downloadHeaderTrailing(status))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DromeTheme.muted)
-                    .textCase(nil)
-            }
-        } footer: {
-            if status.queue.failed > 0 {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(status.queue.failed == 1
-                          ? "1 download failed."
-                          : "\(status.queue.failed) downloads failed.")
-                    Button {
-                        Task { await retryAllFailed() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isRetryingAllFailed {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            Text(status.queue.failed == 1 ? "Retry failed download" : "Retry all failed")
-                                .fontWeight(.semibold)
-                        }
-                    }
-                    .disabled(isRetryingAllFailed || !retryingIDs.isEmpty)
-                    .foregroundStyle(DromeTheme.accent)
-                }
-            }
-        }
-    }
-
-    private func activeDownloadCard(_ active: ActiveWishlistDownload) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(DromeTheme.elevated2)
-                    Image(systemName: kindIcon(active.kind))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(DromeTheme.accent)
-                }
-                .frame(width: 48, height: 48)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(active.title.isEmpty ? "Downloading…" : active.title)
-                        .font(DromeTheme.rowTitle)
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                    Text(activeArtistLine(active))
-                        .font(.caption)
-                        .foregroundStyle(DromeTheme.muted)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 0)
-                if active.progressFraction == nil {
-                    ProgressView()
-                        .tint(DromeTheme.accent)
-                }
-            }
-
-            if let fraction = active.progressFraction {
-                ProgressView(value: fraction)
-                    .tint(DromeTheme.accent)
-            }
-            Text(active.statusLine)
-                .font(.caption2)
-                .foregroundStyle(DromeTheme.muted)
-                .lineLimit(2)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Downloading \(active.title)")
-        .accessibilityValue(active.statusLine)
-    }
-
-    private func playlistProgressRow(_ playlist: WishlistPlaylistProgress) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(playlist.displayName)
-                    .font(DromeTheme.rowTitle)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Spacer()
-                Text("\(playlist.total) left")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(DromeTheme.muted)
-            }
-            Text(playlist.subtitle)
-                .font(.caption)
-                .foregroundStyle(DromeTheme.muted)
-                .lineLimit(1)
-            ProgressView(value: playlist.progressFraction)
-                .tint(DromeTheme.accent)
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Playlist \(playlist.displayName)")
-        .accessibilityValue("\(playlist.total) left. \(playlist.subtitle)")
-    }
-
-    private func downloadHeaderTrailing(_ status: WishlistDownloadStatus) -> String {
-        if status.active != nil {
-            let left = max(status.remainingCount, 1)
-            return left == 1 ? "1 active" : "\(left) left"
-        }
-        if status.remainingCount > 0 {
-            return status.remainingCount == 1 ? "1 left" : "\(status.remainingCount) left"
-        }
-        if (status.cooldownSeconds ?? 0) > 0 {
-            return "Paused"
-        }
-        return ""
-    }
-
-    private func queueSummary(_ queue: WishlistDownloadQueueStats) -> String {
-        var parts: [String] = []
-        if queue.downloading > 0 { parts.append("\(queue.downloading) downloading") }
-        if queue.queued > 0 { parts.append("\(queue.queued) queued") }
-        if queue.failed > 0 { parts.append("\(queue.failed) failed") }
-        return parts.isEmpty ? "Working…" : parts.joined(separator: " · ")
-    }
-
-    private func activeArtistLine(_ active: ActiveWishlistDownload) -> String {
-        var parts: [String] = []
-        if !active.artist.isEmpty { parts.append(active.artist) }
-        if let playlist = active.sourcePlaylistName, !playlist.isEmpty {
-            parts.append(playlist)
-        } else if !active.kind.isEmpty {
-            parts.append(active.kind)
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func kindIcon(_ kind: String) -> String {
-        switch kind {
-        case "album": return "square.stack"
-        case "playlist": return "music.note.list"
-        default: return "music.note"
         }
     }
 
@@ -516,12 +331,6 @@ struct WishlistView: View {
                 Text([entry.artist, entry.album].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
-                if let statusLine = downloadStatusLine(entry) {
-                    Text(statusLine)
-                        .font(.caption2)
-                        .foregroundStyle(statusColor(entry))
-                        .lineLimit(2)
-                }
                 if let sharedBy = entry.sharedBy {
                     Text("Shared by \(sharedBy)")
                         .font(.caption2)
@@ -532,40 +341,17 @@ struct WishlistView: View {
                         .font(.caption2)
                         .foregroundStyle(DromeTheme.muted)
                 }
-                if downloadStatus?.active?.entryId == entry.id,
-                   let fraction = downloadStatus?.active?.progressFraction {
-                    ProgressView(value: fraction)
-                        .tint(DromeTheme.accent)
-                        .padding(.top, 4)
-                }
             }
             Spacer(minLength: 8)
-            if canRetryDownload(entry) {
-                Button {
-                    Task { await retryDownload(entry) }
-                } label: {
-                    if retryingIDs.contains(entry.id) {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "arrow.clockwise.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(DromeTheme.accent)
-                    }
-                }
-                .buttonStyle(.borderless)
-                .disabled(retryingIDs.contains(entry.id))
-                .accessibilityLabel("Retry download")
-            }
             if entry.kind == "album" || entry.kind == "playlist" {
                 Text(entry.kind == "album" ? "ALBUM" : "PLAYLIST")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(DromeTheme.muted)
             }
         }
-        .opacity(1)
         .listRowBackground(DromeTheme.background)
         .swipeActions(edge: .trailing) {
-            if entry.owner == session.account.username {
+            if isMine(entry) {
                 Button(role: .destructive) {
                     Task { await delete(entry) }
                 } label: {
@@ -575,16 +361,7 @@ struct WishlistView: View {
             }
         }
         .swipeActions(edge: .leading) {
-            if entry.owner == session.account.username {
-                if canRetryDownload(entry) {
-                    Button {
-                        Task { await retryDownload(entry) }
-                    } label: {
-                        Label("Retry", systemImage: "arrow.clockwise")
-                    }
-                    .tint(DromeTheme.accent)
-                    .disabled(retryingIDs.contains(entry.id))
-                }
+            if isMine(entry) {
                 Button {
                     Task { await toggleAcquired(entry) }
                 } label: {
@@ -601,45 +378,10 @@ struct WishlistView: View {
         }
     }
 
-    private func canRetryDownload(_ entry: WishlistEntry) -> Bool {
-        guard entry.owner == session.account.username, !entry.acquired else { return false }
-        switch entry.status {
-        case "failed", "skipped": return true
-        default: return false
-        }
-    }
-
-    private func downloadStatusLine(_ entry: WishlistEntry) -> String? {
-        if isActivelyDownloading(entry), let active = downloadStatus?.active {
-            return active.statusLine
-        }
-        switch entry.status {
-        case "queued": return "Queued for download"
-        case "downloading":
-            if let msg = entry.statusMessage, !msg.isEmpty {
-                return msg
-            }
-            return "Downloading…"
-        case "failed":
-            if let msg = entry.statusMessage, !msg.isEmpty {
-                return "Download failed: \(msg)"
-            }
-            return "Download failed"
-        case "done": return entry.acquired ? nil : "Downloaded"
-        default: return nil
-        }
-    }
-
-    private func statusColor(_ entry: WishlistEntry) -> Color {
-        switch entry.status {
-        case "failed": return .red
-        case "downloading", "queued": return DromeTheme.accent
-        default: return DromeTheme.muted
-        }
-    }
-
-    private func isActivelyDownloading(_ entry: WishlistEntry) -> Bool {
-        downloadStatus?.active?.entryId == entry.id || entry.status == "downloading"
+    /// Entries without an owner come from a companion that only lists the
+    /// listener's own wishes.
+    private func isMine(_ entry: WishlistEntry) -> Bool {
+        entry.owner.isEmpty || entry.owner == session.account.username
     }
 
     private func scheduleSearch(_ raw: String) {
@@ -677,44 +419,9 @@ struct WishlistView: View {
         error = nil
         defer { isLoading = false }
         do {
-            async let listTask = client.list()
-            async let statusTask = client.downloadStatus()
-            entries = try await listTask
-            if let status = try? await statusTask {
-                downloadStatus = status
-            }
+            entries = try await client.list()
         } catch {
             self.error = CompanionNetworkError.shortReason(for: error)
-        }
-    }
-
-    /// Poll companion download progress while this screen is visible.
-    private func pollDownloadStatus() async {
-        guard session.wishlist != nil else {
-            downloadStatus = nil
-            return
-        }
-        while !Task.isCancelled {
-            await refreshDownloadStatus()
-            let hasWork = downloadStatus?.hasActivity == true
-            let delay: UInt64 = hasWork ? 2_500_000_000 : 8_000_000_000
-            try? await Task.sleep(nanoseconds: delay)
-        }
-    }
-
-    private func refreshDownloadStatus() async {
-        guard let client = session.wishlist else { return }
-        do {
-            let status = try await client.downloadStatus()
-            downloadStatus = status
-            // Keep list rows in sync when the worker finishes / advances jobs.
-            if status.hasActivity || !entries.isEmpty {
-                if let latest = try? await client.list() {
-                    entries = latest
-                }
-            }
-        } catch {
-            // Soft-fail: progress is advisory; wishlist list remains usable.
         }
     }
 
@@ -769,7 +476,7 @@ struct WishlistView: View {
             } else {
                 result = try await client.add(spotifyLink: links.first ?? raw)
             }
-            try await applyAddResult(result)
+            applyAddResult(result)
             pasteURL = ""
         } catch {
             self.error = CompanionNetworkError.shortReason(for: error)
@@ -799,127 +506,59 @@ struct WishlistView: View {
         return out.isEmpty ? [raw] : out
     }
 
-    private func applyAddResult(_ result: WishlistAddResult) async {
+    private func applyAddResult(_ result: WishlistAddResult) {
         switch result {
         case .entry(let entry):
+            merge([entry])
+            importBanner = entry.title.isEmpty
+                ? "Added to your wishlist"
+                : "Added “\(entry.title)” to your wishlist"
+            error = nil
+        case .playlist(let imported):
+            merge(imported.entries)
+            importBanner = Self.importBanner(imported)
+            error = nil
+            if imported.added > 0 || (imported.sourcePlaylistId?.isEmpty == false) {
+                groupByPlaylist = true
+            }
+        }
+    }
+
+    /// New entries go on top; ones already listed are updated in place.
+    private func merge(_ incoming: [WishlistEntry]) {
+        for entry in incoming.reversed() {
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[idx] = entry
             } else {
                 entries.insert(entry, at: 0)
             }
-            let label = entry.kind == "album" ? "Album" : "Track"
-            importBanner = "\(label) queued: \(entry.title)"
-            await refreshDownloadStatus()
-        case .playlist(let imported):
-            for entry in imported.entries.reversed() {
-                if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-                    entries[idx] = entry
-                } else {
-                    entries.insert(entry, at: 0)
-                }
-            }
-            let name = imported.displayName
-            if imported.kind == "albumImport" {
-                let label = name.map { "“\($0)”" } ?? "album"
-                importBanner = "Album \(label) · added \(imported.added)"
-                    + (imported.skippedOwned > 0 ? " · skipped \(imported.skippedOwned) owned" : "")
-                await refreshDownloadStatus()
-                return
-            }
-            if imported.added == 1, imported.entries.first?.kind == "playlist" {
-                if let name, !name.isEmpty {
-                    importBanner = "Queued “\(name)” — downloading via SpotiFLAC (editorial playlists aren’t listable with the app token)"
-                } else {
-                    importBanner = "Queued playlist — downloading via SpotiFLAC (editorial playlists aren’t listable with the app token)"
-                }
-            } else {
-                var parts: [String] = []
-                if let name, !name.isEmpty {
-                    parts.append("Imported “\(name)”")
-                } else {
-                    parts.append("Imported links")
-                }
-                parts.append("added \(imported.added)")
-                if imported.skippedOwned > 0 {
-                    parts.append("skipped \(imported.skippedOwned) already owned")
-                }
-                if imported.navidromePlaylistCreated == true, let name, !name.isEmpty {
-                    parts.append("created playlist “\(name)”")
-                } else if imported.navidromeSongsAdded ?? 0 > 0, let name, !name.isEmpty {
-                    parts.append("updated playlist “\(name)”")
-                }
-                if let failed = imported.failed, !failed.isEmpty {
-                    parts.append("\(failed.count) failed")
-                }
-                importBanner = parts.joined(separator: " · ")
-            }
-
-            if imported.added == 0 && imported.skippedOwned > 0 {
-                let name = imported.displayName
-                if imported.navidromePlaylistCreated == true {
-                    importBanner = "All \(imported.skippedOwned) tracks were already in your library · created playlist “\(name ?? "Spotify playlist")”"
-                    error = nil
-                } else if imported.navidromePlaylistId?.isEmpty == false {
-                    importBanner = "All \(imported.skippedOwned) tracks were already in your library · playlist “\(name ?? "Spotify playlist")” is up to date"
-                    error = nil
-                } else if imported.playlistFile?.isEmpty == false {
-                    importBanner = "All \(imported.skippedOwned) tracks were already in your library · wrote playlist file “\(name ?? "Spotify playlist")”"
-                    error = nil
-                } else {
-                    error = "All \(imported.skippedOwned) tracks already look like they’re in your library."
-                }
-            } else {
-                error = nil
-            }
-            if imported.added > 0 || (imported.sourcePlaylistId?.isEmpty == false) {
-                groupByPlaylist = true
-            }
-            await refreshDownloadStatus()
         }
     }
 
-    private func retryDownload(_ entry: WishlistEntry) async {
-        guard canRetryDownload(entry), let client = session.wishlist else { return }
-        retryingIDs.insert(entry.id)
-        defer { retryingIDs.remove(entry.id) }
-        error = nil
-        do {
-            let updated = try await client.retry(id: entry.id)
-            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-                entries[idx] = updated
-            }
-            await refreshDownloadStatus()
-        } catch {
-            self.error = CompanionNetworkError.shortReason(for: error)
+    /// "Added 9 songs from Road Trip to your wishlist · 3 already in your library".
+    private static func importBanner(_ imported: WishlistPlaylistImport) -> String {
+        let name = imported.displayName
+        let from = name.map { " from “\($0)”" } ?? ""
+        // A playlist the server can't list comes back as one playlist entry.
+        if imported.added == 1, imported.entries.first?.kind == "playlist" {
+            return name.map { "Added “\($0)” to your wishlist" } ?? "Added the playlist to your wishlist"
         }
-    }
-
-    private func retryAllFailed() async {
-        guard let client = session.wishlist else { return }
-        let failed = entries.filter { canRetryDownload($0) }
-        guard !failed.isEmpty else { return }
-        isRetryingAllFailed = true
-        defer { isRetryingAllFailed = false }
-        error = nil
-        var firstError: String?
-        for entry in failed {
-            retryingIDs.insert(entry.id)
-            defer { retryingIDs.remove(entry.id) }
-            do {
-                let updated = try await client.retry(id: entry.id)
-                if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-                    entries[idx] = updated
-                }
-            } catch {
-                if firstError == nil {
-                    firstError = CompanionNetworkError.shortReason(for: error)
-                }
+        var parts: [String] = []
+        if imported.added == 0 && imported.skippedOwned > 0 {
+            parts.append(imported.skippedOwned == 1
+                ? "That song is already in your library"
+                : "All \(imported.skippedOwned) songs\(from) are already in your library")
+        } else {
+            let songs = imported.added == 1 ? "1 song" : "\(imported.added) songs"
+            parts.append("Added \(songs)\(from) to your wishlist")
+            if imported.skippedOwned > 0 {
+                parts.append("\(imported.skippedOwned) already in your library")
             }
         }
-        if let firstError {
-            self.error = firstError
+        if let failed = imported.failed, !failed.isEmpty {
+            parts.append(failed.count == 1 ? "1 link didn't work" : "\(failed.count) links didn't work")
         }
-        await refreshDownloadStatus()
+        return parts.joined(separator: " · ")
     }
 
     private func delete(_ entry: WishlistEntry) async {
@@ -936,7 +575,7 @@ struct WishlistView: View {
 
     private func toggleAcquired(_ entry: WishlistEntry) async {
         guard let client = session.wishlist else { return }
-        // “Got it” removes the row — downloads already do this automatically.
+        // “Got it” takes the song off the list.
         try? await client.setAcquired(id: entry.id, acquired: true)
         entries.removeAll { $0.id == entry.id }
     }

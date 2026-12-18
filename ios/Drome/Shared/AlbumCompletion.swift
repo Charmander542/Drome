@@ -1,6 +1,6 @@
 import Foundation
 
-/// "Get Rest of Album": pick the Spotify edition of a library album and work
+/// "Add Missing Songs to Wishlist": pick the Spotify edition of a library album and work
 /// out which of its songs the library copy is missing. Pure Foundation so
 /// `ios/scripts/run-album-completion-tests.sh` compiles this file directly.
 enum AlbumCompletion {

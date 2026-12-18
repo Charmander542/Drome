@@ -1429,13 +1429,6 @@ struct LibraryView: View {
             userKey: userKey, playlistID: playlist.id)
         persistPlaylistOrder()
         if openedPlaylist?.id == playlist.id { openedPlaylist = nil }
-        Task { await purgeLibraryPlaylistFile(named: playlist.name) }
-    }
-
-    private func purgeLibraryPlaylistFile(named name: String) async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let wishlist = session.wishlist else { return }
-        try? await wishlist.purgeLibraryPlaylistFile(name: trimmed)
     }
 
     private func unhidePlaylist(_ playlist: Playlist) {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Finds the Navidrome albums that recent wishlist downloads landed in, for
+/// Finds the Navidrome albums that recently wished songs turned up in, for
 /// Home's "New in your library". Matches are remembered per server, so each
 /// arrival costs one search, once; ones Navidrome hasn't scanned yet are tried
 /// again on the next Home refresh.

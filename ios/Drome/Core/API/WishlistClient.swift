@@ -8,6 +8,8 @@ struct CompanionTrackLyrics: Equatable {
     var source: String
 }
 
+/// One wished song, album or playlist. The companion only lists what's still
+/// wanted; fields beyond the protocol's are optional so any companion decodes.
 struct WishlistEntry: Codable, Identifiable, Hashable {
     let id: Int64
     var owner: String
@@ -18,26 +20,78 @@ struct WishlistEntry: Codable, Identifiable, Hashable {
     var artist: String
     var album: String
     var coverUrl: String
-    var acquired: Bool
+    /// Always "wanted" from current companions; not used for display.
     var status: String?
-    var statusMessage: String?
     var createdAt: String?
     var sourcePlaylistId: String?
     var sourcePlaylistName: String?
     var sharedWith: [String]?
     var sharedBy: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, owner, kind, spotifyId, spotifyUrl, title, artist, album, coverUrl
+        case status, createdAt, sourcePlaylistId, sourcePlaylistName, sharedWith, sharedBy
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int64.self, forKey: .id)
+        owner = try c.decodeIfPresent(String.self, forKey: .owner) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "track"
+        spotifyId = try c.decodeIfPresent(String.self, forKey: .spotifyId) ?? ""
+        spotifyUrl = try c.decodeIfPresent(String.self, forKey: .spotifyUrl) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        sourcePlaylistId = try c.decodeIfPresent(String.self, forKey: .sourcePlaylistId)
+        sourcePlaylistName = try c.decodeIfPresent(String.self, forKey: .sourcePlaylistName)
+        sharedWith = try c.decodeIfPresent([String].self, forKey: .sharedWith)
+        sharedBy = try c.decodeIfPresent(String.self, forKey: .sharedBy)
+    }
 }
 
-/// A wishlist song the companion finished downloading into the library.
+/// A wished song that has since turned up in the library.
 struct WishlistArrival: Codable, Identifiable, Hashable {
-    let id: Int64
     var title: String
     var artist: String
     var album: String
     var albumArtist: String?
+    var songId: String?
+    var albumId: String?
     var coverUrl: String?
     var spotifyUrl: String?
     var arrivedAt: String
+    /// Older companions numbered arrivals; current ones don't.
+    var arrivalId: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case title, artist, album, albumArtist, songId, albumId, coverUrl, spotifyUrl, arrivedAt
+        case arrivalId = "id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        albumArtist = try c.decodeIfPresent(String.self, forKey: .albumArtist)
+        songId = try c.decodeIfPresent(String.self, forKey: .songId)
+        albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
+        coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl)
+        spotifyUrl = try c.decodeIfPresent(String.self, forKey: .spotifyUrl)
+        arrivedAt = try c.decodeIfPresent(String.self, forKey: .arrivedAt) ?? ""
+        arrivalId = try c.decodeIfPresent(Int64.self, forKey: .arrivalId)
+    }
+
+    /// Stable key: the numbered id, else the library song, else the text.
+    var id: String {
+        if let arrivalId { return String(arrivalId) }
+        if let songId, !songId.isEmpty { return "song:" + songId }
+        return [title, artist, album, arrivedAt].joined(separator: "|")
+    }
 }
 
 /// A track the companion found outside the Navidrome library.
@@ -101,10 +155,6 @@ struct WishlistPlaylistImport: Codable {
     var sourcePlaylistId: String?
     var sourcePlaylistName: String?
     var failed: [String]?
-    var navidromePlaylistId: String?
-    var navidromePlaylistCreated: Bool?
-    var navidromeSongsAdded: Int?
-    var playlistFile: String?
 
     /// Display name for banners — playlist or album import.
     var displayName: String? {
@@ -117,115 +167,6 @@ struct WishlistPlaylistImport: Codable {
 enum WishlistAddResult {
     case entry(WishlistEntry)
     case playlist(WishlistPlaylistImport)
-}
-
-/// Live companion download queue snapshot from `GET /wishlist/downloads`.
-struct WishlistDownloadStatus: Codable, Hashable {
-    var enabled: Bool = true
-    var updatedAt: String?
-    var cooldownRemaining: String?
-    var cooldownSeconds: Int?
-    var active: ActiveWishlistDownload?
-    var queue: WishlistDownloadQueueStats = .init()
-    var playlists: [WishlistPlaylistProgress] = []
-    var items: [WishlistEntry] = []
-    var recentLog: [String] = []
-
-    var hasActivity: Bool {
-        active != nil
-            || queue.total > 0
-            || !playlists.isEmpty
-            || (cooldownSeconds ?? 0) > 0
-    }
-
-    var remainingCount: Int {
-        max(queue.total, playlists.reduce(0) { $0 + $1.total })
-    }
-}
-
-struct WishlistDownloadQueueStats: Codable, Hashable {
-    var queued: Int = 0
-    var downloading: Int = 0
-    var failed: Int = 0
-    var retrying: Int = 0
-    var total: Int = 0
-}
-
-struct ActiveWishlistDownload: Codable, Hashable, Identifiable {
-    var entryId: Int64
-    var owner: String?
-    var kind: String
-    var title: String
-    var artist: String
-    var album: String?
-    var spotifyUrl: String?
-    var sourcePlaylistId: String?
-    var sourcePlaylistName: String?
-    var attempt: Int
-    var maxAttempts: Int
-    var startedAt: String?
-    var phase: String
-    var detail: String?
-    var tracksDone: Int?
-    var tracksTotal: Int?
-    var elapsedSec: Int
-
-    var id: Int64 { entryId }
-
-    var progressFraction: Double? {
-        guard let total = tracksTotal, total > 0 else { return nil }
-        let done = Double(tracksDone ?? 0)
-        return min(max(done / Double(total), 0), 1)
-    }
-
-    var statusLine: String {
-        var parts: [String] = []
-        if let detail, !detail.isEmpty {
-            parts.append(detail)
-        } else if !phase.isEmpty {
-            parts.append(phase)
-        }
-        if let total = tracksTotal, total > 0 {
-            parts.append("\(tracksDone ?? 0)/\(total)")
-        }
-        return parts.isEmpty ? "Downloading…" : parts.joined(separator: " · ")
-    }
-}
-
-struct WishlistPlaylistProgress: Codable, Hashable, Identifiable {
-    var playlistId: String
-    var playlistName: String
-    var queued: Int
-    var downloading: Int
-    var failed: Int
-    var total: Int
-    var currentTitle: String?
-    var currentArtist: String?
-    var percent: Int
-
-    var id: String { playlistId }
-
-    var displayName: String {
-        playlistName.isEmpty ? "Playlist" : playlistName
-    }
-
-    var progressFraction: Double {
-        min(max(Double(percent) / 100, 0), 1)
-    }
-
-    var subtitle: String {
-        if let title = currentTitle, !title.isEmpty {
-            if let artist = currentArtist, !artist.isEmpty {
-                return "\(title) — \(artist)"
-            }
-            return title
-        }
-        var parts: [String] = []
-        if downloading > 0 { parts.append("\(downloading) downloading") }
-        if queued > 0 { parts.append("\(queued) queued") }
-        if failed > 0 { parts.append("\(failed) failed") }
-        return parts.isEmpty ? "\(total) left" : parts.joined(separator: " · ")
-    }
 }
 
 /// Client for the Drome companion server. Authentication reuses the same
@@ -348,13 +289,8 @@ struct DromeWishlistClient {
         return try await send(ListResponse.self, path: "/wishlist", method: "GET").entries
     }
 
-    /// Live SpotiFLAC / wishlist download progress for the signed-in user.
-    func downloadStatus() async throws -> WishlistDownloadStatus {
-        try await send(WishlistDownloadStatus.self, path: "/wishlist/downloads", method: "GET")
-    }
-
-    /// Wishlist songs that finished downloading, newest first. Older
-    /// companion servers don't have this (HTTP 404 → error).
+    /// Wished songs that have since turned up in the library, newest first.
+    /// Older companion servers don't have this (HTTP 404 → error).
     func arrivals(limit: Int = 40) async throws -> [WishlistArrival] {
         struct Response: Decodable { var arrivals: [WishlistArrival] }
         return try await send(Response.self, path: "/wishlist/arrivals", method: "GET",
@@ -454,7 +390,7 @@ struct DromeWishlistClient {
 
     /// Songs Spotify has for artists this listener plays that are not in
     /// Navidrome. `artists` comes from local play history — stars are optional.
-    /// `spotifyUrl` is what `add(spotifyLink:)` downloads.
+    /// `spotifyUrl` is what `add(spotifyLink:)` adds to the wishlist.
     func outsidePicks(artists: [String]) async throws -> [OutsidePick] {
         struct Response: Decodable {
             var picks: [OutsidePick]
@@ -473,7 +409,7 @@ struct DromeWishlistClient {
         return response.picks
     }
 
-    /// Companion Discover inbox — review picks without auto-download.
+    /// Companion Discover inbox: picks to review and maybe wish for.
     func discoverPicks() async throws -> [OutsidePick] {
         struct Response: Decodable {
             var picks: [OutsidePick]
@@ -669,7 +605,7 @@ struct DromeWishlistClient {
             return .entry(entry)
         } catch {
             // Last resort: import-shaped JSON without a recognized kind still
-            // means the server queued entries — don’t surface a decode failure.
+            // means the server added entries — don’t surface a decode failure.
             if let importResult = try? JSONDecoder().decode(WishlistPlaylistImport.self, from: data),
                importResult.added > 0 || !importResult.entries.isEmpty || importResult.skippedOwned > 0 {
                 return .playlist(importResult)
@@ -694,28 +630,10 @@ struct DromeWishlistClient {
         _ = try await send(EmptyWishlistResponse.self, path: "/wishlist/source/\(id)", method: "DELETE")
     }
 
-    /// Deletes Playlists/<name>.m3u(8) on the music library host so Navidrome
-    /// cannot recreate a playlist the user just removed in Drome.
-    func purgeLibraryPlaylistFile(name: String) async throws {
-        _ = try await send(
-            EmptyWishlistResponse.self,
-            path: "/playlists/library-file",
-            method: "DELETE",
-            extraQuery: [
-                URLQueryItem(name: "name", value: name),
-                URLQueryItem(name: "force", value: "1"),
-            ])
-    }
-
     func setAcquired(id: Int64, acquired: Bool) async throws {
         struct Body: Encodable { var acquired: Bool }
         _ = try await send(EmptyWishlistResponse.self, path: "/wishlist/\(id)", method: "PATCH",
                            body: Body(acquired: acquired))
-    }
-
-    /// Re-queue a failed (or skipped) download with a fresh attempt budget.
-    func retry(id: Int64) async throws -> WishlistEntry {
-        try await send(WishlistEntry.self, path: "/wishlist/\(id)/retry", method: "POST")
     }
 
     func share(id: Int64, with user: String, remove: Bool = false) async throws {
@@ -797,13 +715,9 @@ struct DromeWishlistClient {
 
 }
 
-// MARK: - Books (search, releases, qBittorrent downloads, EPUB shelf)
+// MARK: - Books (search, book wishes, EPUB shelf)
 
 extension DromeWishlistClient {
-    func booksStatus() async throws -> BooksStatus {
-        try await send(BooksStatus.self, path: "/books/status", method: "GET", timeout: 12)
-    }
-
     func searchBooks(query: String, kind: BookKind) async throws -> (results: [BookMeta], issues: [BookSearchIssue]) {
         struct Response: Decodable {
             var results: [BookMeta]
@@ -819,44 +733,25 @@ extension DromeWishlistClient {
         return (response.results, response.errors ?? [])
     }
 
-    func bookReleases(for book: BookMeta, kind: BookKind) async throws -> (releases: [BookRelease], issues: [BookSearchIssue]) {
-        struct Body: Encodable {
-            var book: BookMeta
-            var kind: String
-        }
-        struct Response: Decodable {
-            var releases: [BookRelease]
-            var errors: [BookSearchIssue]?
-        }
-        // Indexers and qBittorrent plugins can take a while; the server caps it at 40s.
-        let response = try await send(
-            Response.self, path: "/books/releases", method: "POST",
-            body: Body(book: book, kind: kind.rawValue), timeout: 50)
-        return (response.releases, response.errors ?? [])
+    /// The listener's book wishes, newest first.
+    func bookWishes() async throws -> [BookWish] {
+        struct Response: Decodable { var wishes: [BookWish] }
+        return try await send(Response.self, path: "/books/wishes", method: "GET").wishes
     }
 
-    func downloadBook(_ book: BookMeta, kind: BookKind, releaseId: String) async throws -> BookDownload {
+    /// Adds a book (from `searchBooks`) to the book wishlist in one format.
+    func wantBook(_ book: BookMeta, kind: BookKind) async throws -> BookWish {
         struct Body: Encodable {
             var book: BookMeta
             var kind: String
-            var releaseId: String
         }
         return try await send(
-            BookDownload.self, path: "/books/downloads", method: "POST",
-            body: Body(book: book, kind: kind.rawValue, releaseId: releaseId))
+            BookWish.self, path: "/books/wishes", method: "POST",
+            body: Body(book: book, kind: kind.rawValue))
     }
 
-    func bookDownloads() async throws -> [BookDownload] {
-        struct Response: Decodable { var downloads: [BookDownload] }
-        return try await send(Response.self, path: "/books/downloads", method: "GET").downloads
-    }
-
-    func cancelBookDownload(id: Int64) async throws {
-        _ = try await sendRaw(path: "/books/downloads/\(id)", method: "DELETE")
-    }
-
-    func retryBookDownload(id: Int64) async throws -> BookDownload {
-        try await send(BookDownload.self, path: "/books/downloads/\(id)/retry", method: "POST")
+    func deleteBookWish(id: Int64) async throws {
+        _ = try await sendRaw(path: "/books/wishes/\(id)", method: "DELETE")
     }
 
     func bookShelf() async throws -> [ShelfBook] {

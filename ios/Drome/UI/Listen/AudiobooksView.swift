@@ -94,9 +94,9 @@ struct AudiobooksView: View {
                 NavigationLink {
                     BookFinderView()
                 } label: {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: "text.badge.plus")
                 }
-                .accessibilityLabel("Find books to download")
+                .accessibilityLabel("Want a book")
                 .accessibilityIdentifier("drome.books.find")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -427,7 +427,7 @@ struct AudiobooksView: View {
             NavigationLink {
                 BookFinderView()
             } label: {
-                Label("Find Books", systemImage: "magnifyingglass")
+                Label("Add Books to Your Wishlist", systemImage: "text.badge.plus")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DromeTheme.contrastingInk(on: accent))
                     .padding(.horizontal, 18)
