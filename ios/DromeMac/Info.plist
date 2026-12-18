@@ -38,5 +38,7 @@
 	<string>Boop uses your approximate location for weather mixes and local radio stations near you.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Boop listens to an audiobook's narration, never to you, to follow along in the book's text.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>
