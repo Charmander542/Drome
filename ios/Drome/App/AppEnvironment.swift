@@ -35,6 +35,8 @@ final class AppEnvironment: ObservableObject {
         sleepTimer = SleepTimerController()
         AppEnvironment.shared = self
         SharePlayRuntime.shared.startListening()
+        // Settings, taste steering and podcasts across this Apple ID's devices.
+        CloudSync.shared.start(podcasts: podcastManager)
         // Pause whichever engine is audible when the timer fires.
         sleepTimer.bind(
             pauseMusic: { [weak self] in

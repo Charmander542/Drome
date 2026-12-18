@@ -36,6 +36,7 @@ final class RatingsStore: ObservableObject {
         // Don't block AppSession / first paint on a sync ratings table read.
         Task { await self.loadCachedRatings() }
         Task { await self.rebuildMemory() }
+        CloudSync.shared.bindTaste(self)
     }
 
     /// Fold local play history, early skips and Tune Your Taste picks into
@@ -136,6 +137,7 @@ final class RatingsStore: ObservableObject {
         Task.detached(priority: .utility) {
             try? db.recordTasteSkip(userKey: key, song: song, genre: genre, at: time)
         }
+        CloudSync.shared.tasteChanged(self)
     }
 
     /// Forget every skip this listener has made.
@@ -146,6 +148,8 @@ final class RatingsStore: ObservableObject {
         await Task.detached(priority: .utility) {
             try? db.clearTasteSkips(userKey: key)
         }.value
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.skipsClearedAtKey(key))
+        CloudSync.shared.tasteChanged(self)
         await rebuildMemory()
     }
 
@@ -167,7 +171,67 @@ final class RatingsStore: ObservableObject {
         await Task.detached(priority: .utility) {
             try? db.replaceTasteTuning(userKey: key, rows: rows)
         }.value
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.picksSavedAtKey(key))
+        CloudSync.shared.tasteChanged(self)
         await rebuildMemory()
+    }
+
+    // MARK: - iCloud
+
+    /// Local only (not in CloudSettingsPolicy): when this device last saved
+    /// Tune Your Taste / cleared skips, to weigh against iCloud's copy.
+    private static func picksSavedAtKey(_ userKey: String) -> String { "boop.cloud.picksSavedAt.\(userKey)" }
+    private static func skipsClearedAtKey(_ userKey: String) -> String { "boop.cloud.skipsClearedAt.\(userKey)" }
+
+    /// Which Navidrome account this taste belongs to.
+    var cloudUserKey: String { userKey }
+
+    /// Folds iCloud's copy of this account's taste into this device and
+    /// returns the merged copy for iCloud.
+    func mergeCloudTaste(_ remote: CloudTaste?) async -> CloudTaste {
+        let key = userKey
+        let db = database
+        let defaults = UserDefaults.standard
+        let (skips, tuning) = await Task.detached(priority: .utility) {
+            ((try? db.tasteSkips(userKey: key)) ?? [], (try? db.tasteTuning(userKey: key)) ?? [])
+        }.value
+        var local = CloudTaste()
+        local.picksSavedAt = defaults.double(forKey: Self.picksSavedAtKey(key))
+        local.picks = tuning.map {
+            CloudTaste.Pick(kind: $0.kind.rawValue, key: $0.key, name: $0.name, value: $0.value, at: $0.updatedAt)
+        }
+        local.skipsClearedAt = defaults.double(forKey: Self.skipsClearedAtKey(key))
+        local.skips = skips.suffix(CloudTaste.maxSkips).map {
+            CloudTaste.Skip(songId: $0.songId, artistId: $0.artistId, artistName: $0.artistName,
+                            genre: $0.genre, at: $0.skippedAt)
+        }
+        guard let remote else { return CloudTaste.merge(local, local) }
+        let merged = CloudTaste.merge(local, remote)
+
+        let newPicks: [TasteTuningRow]? = remote.picksSavedAt > local.picksSavedAt
+            ? merged.picks.compactMap { pick in
+                TasteTuningRow.Kind(rawValue: pick.kind).map {
+                    TasteTuningRow(kind: $0, key: pick.key, name: pick.name, value: pick.value, updatedAt: pick.at)
+                }
+            }
+            : nil
+        let clearThrough: Double? = merged.skipsClearedAt > local.skipsClearedAt ? merged.skipsClearedAt : nil
+        let have = Set(local.skips.map { $0.songId + "|" + String(Int($0.at)) })
+        let incoming = merged.skips
+            .filter { !have.contains($0.songId + "|" + String(Int($0.at))) }
+            .map { TasteSkipRow(songId: $0.songId, artistId: $0.artistId, artistName: $0.artistName,
+                                genre: $0.genre, skippedAt: $0.at) }
+        guard newPicks != nil || clearThrough != nil || !incoming.isEmpty else { return merged }
+
+        await Task.detached(priority: .utility) {
+            if let newPicks { try? db.replaceTasteTuning(userKey: key, rows: newPicks) }
+            if let clearThrough { try? db.deleteTasteSkips(userKey: key, through: clearThrough) }
+            try? db.insertTasteSkips(userKey: key, rows: incoming)
+        }.value
+        if newPicks != nil { defaults.set(remote.picksSavedAt, forKey: Self.picksSavedAtKey(key)) }
+        if let clearThrough { defaults.set(clearThrough, forKey: Self.skipsClearedAtKey(key)) }
+        await rebuildMemory()
+        return merged
     }
 
     private func loadCachedRatings() async {

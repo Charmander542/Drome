@@ -45,6 +45,7 @@ final class PodcastManager: ObservableObject {
         try store.upsertEpisodes(episodes)
 
         loadSubscriptions()
+        CloudSync.shared.podcastsChanged()
     }
 
     func subscribe(to show: PodcastShow) throws {
@@ -53,11 +54,65 @@ final class PodcastManager: ObservableObject {
         }
         try store.subscribe(show)
         loadSubscriptions()
+        CloudSync.shared.podcastsChanged()
     }
 
     func unsubscribe(feedURL: String) throws {
         try store.unsubscribe(feedURL: feedURL)
         loadSubscriptions()
+        CloudSync.shared.podcastUnsubscribed(feedURL: feedURL)
+    }
+
+    // MARK: - iCloud
+
+    /// Folds iCloud's copy of the subscriptions and positions into this
+    /// device and returns the merged copy for iCloud. Shows subscribed on
+    /// another device are fetched in the background, then merged again so
+    /// their positions land on the new episodes.
+    func mergeCloud(_ remote: CloudPodcasts?) -> CloudPodcasts {
+        var out = remote ?? CloudPodcasts()
+        let before = (try? store.subscriptionDates()) ?? [:]
+        // An unsubscribe elsewhere, after this device subscribed.
+        for (feed, removedAt) in out.removed {
+            if let subscribed = before[feed], removedAt > subscribed {
+                try? store.unsubscribe(feedURL: feed)
+            }
+        }
+        // Subscribed elsewhere and not since removed.
+        var toFetch: [String] = []
+        for (feed, show) in out.shows where before[feed] == nil {
+            if let removedAt = out.removed[feed], removedAt >= show.at { continue }
+            toFetch.append(feed)
+        }
+        // This device's shows go up; a resubscribe here beats an older removal.
+        let dates = (try? store.subscriptionDates()) ?? [:]
+        let titles = Dictionary(
+            ((try? store.subscribedShows()) ?? []).map { ($0.feedURL, $0.title) },
+            uniquingKeysWith: { first, _ in first })
+        for (feed, at) in dates {
+            if let removedAt = out.removed[feed], removedAt > at { continue }
+            out.removed[feed] = nil
+            out.shows[feed] = CloudPodcasts.Show(title: titles[feed] ?? "", at: out.shows[feed]?.at ?? at)
+        }
+        // Positions: the newest on either side.
+        for position in out.positions.values {
+            try? store.mergePlaybackPosition(position)
+        }
+        for position in (try? store.recentPlayback(limit: CloudPodcasts.maxPositions)) ?? [] {
+            let key = CloudPodcasts.positionKey(feedURL: position.feedURL, episodeID: position.episodeID)
+            if (out.positions[key]?.at ?? 0) < position.at { out.positions[key] = position }
+        }
+        if out.positions.count > CloudPodcasts.maxPositions {
+            let keep = out.positions.sorted { $0.value.at > $1.value.at }.prefix(CloudPodcasts.maxPositions)
+            out.positions = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        loadSubscriptions()
+        if !toFetch.isEmpty {
+            Task {
+                for feed in toFetch { try? await subscribe(to: feed) }
+            }
+        }
+        return out
     }
 
     // MARK: - Episodes
@@ -126,6 +181,8 @@ final class PodcastManager: ObservableObject {
 
         loadSubscriptions()
         isRefreshing = false
+        // New episodes may be ones another device has a position for.
+        CloudSync.shared.podcastsChanged()
         if !errors.isEmpty {
             refreshError = errors.prefix(3).joined(separator: "\n")
         }
@@ -155,6 +212,7 @@ final class PodcastManager: ObservableObject {
             position: position,
             completed: completed
         )
+        CloudSync.shared.podcastsChanged()
     }
 
     func playbackPosition(for episode: PodcastEpisode) -> TimeInterval {

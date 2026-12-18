@@ -71,6 +71,28 @@ final class AccentStore: ObservableObject {
             customRGB = DromeAccentColor.defaultCustomRGB
         }
         Self.cachedColor = color
+        #if os(iOS) || os(macOS) || os(tvOS)
+        // A colour picked on another device, through iCloud.
+        NotificationCenter.default.addObserver(
+            forName: .boopCloudSettingsChanged, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { AccentStore.shared.reloadFromDefaults() }
+        }
+        #endif
+    }
+
+    private func reloadFromDefaults() {
+        let raw = UserDefaults.standard.string(forKey: Self.presetKey) ?? DromeAccentColor.default.rawValue
+        let nextPreset = DromeAccentColor(rawValue: raw) ?? .default
+        var nextRGB = customRGB
+        if let stored = UserDefaults.standard.array(forKey: Self.rgbKey) as? [Double], stored.count == 3 {
+            nextRGB = stored.map { min(max($0, 0), 1) }
+        }
+        guard nextPreset != preset || nextRGB != customRGB else { return }
+        preset = nextPreset
+        customRGB = nextRGB
+        Self.cachedColor = color
+        AccentSignal.shared.color = color
     }
 
     func setPreset(_ value: DromeAccentColor) {

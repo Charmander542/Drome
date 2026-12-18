@@ -199,6 +199,54 @@ final class PodcastStore: @unchecked Sendable {
         }
     }
 
+    /// When each subscribed show was added here (seconds since 1970).
+    func subscriptionDates() throws -> [String: Double] {
+        try db.read { db in
+            var out: [String: Double] = [:]
+            for row in try Row.fetchAll(db, sql: "SELECT feed_url, subscribed_at FROM podcast_shows") {
+                out[row["feed_url"]] = row["subscribed_at"]
+            }
+            return out
+        }
+    }
+
+    /// The newest episode positions, for iCloud.
+    func recentPlayback(limit: Int) throws -> [CloudPodcasts.Position] {
+        try db.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT episode_id, show_feed_url, position, completed, last_played
+                FROM podcast_playback WHERE last_played IS NOT NULL
+                ORDER BY last_played DESC LIMIT ?
+                """, arguments: [limit])
+            .map { row in
+                CloudPodcasts.Position(
+                    episodeID: row["episode_id"], feedURL: row["show_feed_url"],
+                    position: row["position"], completed: (row["completed"] as Int) != 0,
+                    at: row["last_played"])
+            }
+        }
+    }
+
+    /// A position from another device: taken when it's newer than this
+    /// one's and the episode is here (positions hang off episode rows).
+    func mergePlaybackPosition(_ remote: CloudPodcasts.Position) throws {
+        try db.write { db in
+            try db.execute(sql: """
+                INSERT INTO podcast_playback (episode_id, show_feed_url, position, last_played, completed)
+                SELECT ?, ?, ?, ?, ?
+                WHERE EXISTS (SELECT 1 FROM podcast_episodes WHERE id = ? AND show_feed_url = ?)
+                ON CONFLICT (episode_id, show_feed_url) DO UPDATE SET
+                    position = excluded.position,
+                    last_played = excluded.last_played,
+                    completed = excluded.completed
+                WHERE excluded.last_played > COALESCE(podcast_playback.last_played, 0)
+                """, arguments: [
+                    remote.episodeID, remote.feedURL, remote.position, remote.at,
+                    remote.completed ? 1 : 0, remote.episodeID, remote.feedURL,
+                ])
+        }
+    }
+
     func unsubscribe(feedURL: String) throws {
         try db.write { db in
             try db.execute(sql: """
