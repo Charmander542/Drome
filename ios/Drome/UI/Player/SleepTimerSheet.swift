@@ -29,6 +29,11 @@ struct SleepTimerSheet: View {
     @State private var bedtimeMinutes = SleepTimerPreferences.bedtimeMinutes
 
     var body: some View {
+        sheetContent.macSheetSize(width: 400, height: 480)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 optionsColumn

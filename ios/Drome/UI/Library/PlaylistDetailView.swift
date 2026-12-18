@@ -1087,6 +1087,11 @@ struct PlaylistAddSongsView: View {
     @State private var debounceTask: Task<Void, Never>?
 
     var body: some View {
+        sheetContent.macSheetSize(width: 560, height: 680)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         List {
             Section {
                 HStack {
@@ -1202,6 +1207,11 @@ struct AddToPlaylistView: View {
     }
 
     var body: some View {
+        sheetContent.macSheetSize()
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         List {
             Section {
                 Button {

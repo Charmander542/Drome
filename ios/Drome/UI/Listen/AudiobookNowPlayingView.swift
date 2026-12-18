@@ -712,6 +712,11 @@ struct AudiobookSpeedSheet: View {
     private let presets: [Double] = [0.8, 1.0, 1.2, 1.5, 1.75, 2.0]
 
     var body: some View {
+        sheetContent.macSheetSize(width: 400, height: 380)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         VStack(spacing: 20) {
             Text("Playback Speed")
                 .font(.headline)
@@ -798,6 +803,11 @@ struct AudiobookContentsSheet: View {
     @Environment(\.dromeAccent) private var accent
 
     var body: some View {
+        sheetContent.macSheetSize()
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             chapters
             .navigationTitle(player.loaded?.book.title ?? "Contents")

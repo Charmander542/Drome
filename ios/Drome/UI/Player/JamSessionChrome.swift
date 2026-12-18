@@ -236,6 +236,11 @@ struct JamSessionSheet: View {
     private let reactions = ["🔥", "❤️", "🙌", "😂"]
 
     var body: some View {
+        sheetContent.macSheetSize()
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             List {
                 Section {

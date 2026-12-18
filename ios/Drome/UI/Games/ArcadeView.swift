@@ -828,6 +828,11 @@ struct ArcadeSetupSheet: View {
     }
 
     var body: some View {
+        sheetContent.macSheetSize(width: 560, height: 640)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DromeTheme.Space.xl) {
@@ -1302,6 +1307,11 @@ struct ChallengeRecapView: View {
     @State private var tracks: [GameTrack]?
 
     var body: some View {
+        sheetContent.macSheetSize(width: 560, height: 640)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DromeTheme.Space.xl) {

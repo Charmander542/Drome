@@ -502,6 +502,11 @@ struct AccountSwitcherSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        sheetContent.macSheetSize(width: 460, height: 520)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             List {
                 ForEach(env.accounts.accounts) { account in

@@ -39,6 +39,11 @@ struct KaraokeSetupSheet: View {
     }
 
     var body: some View {
+        sheetContent.macSheetSize(width: 560, height: 680)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DromeTheme.Space.xl) {

@@ -52,6 +52,11 @@ struct IdentifySongView: View {
     private var accent: Color { DromeTheme.accent }
 
     var body: some View {
+        sheetContent.macSheetSize(width: 480, height: 600)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DromeTheme.Space.xl) {
