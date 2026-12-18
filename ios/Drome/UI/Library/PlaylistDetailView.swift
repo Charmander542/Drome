@@ -357,6 +357,15 @@ struct PlaylistDetailView: View {
                         .dromeHideListSeparators()
                 }
 
+                if isWideLayout, !dynamicTypeSize.isAccessibilitySize, songsReady, !allSongs.isEmpty {
+                    // Aura's song-table column titles over the rows.
+                    WideSongColumnsHeader(numbered: false, showsAlbum: true)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.songRow)
+                        .dromeHideListSeparators()
+                        .moveDisabled(true)
+                }
+
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
                     SongRow(
                         song: song,
@@ -407,6 +416,7 @@ struct PlaylistDetailView: View {
             }
         }
         .listStyle(.plain)
+        .wideSongColumns(showsAlbum: true)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)

@@ -15,6 +15,10 @@
 	</array>
 	<!-- Self-hosted Navidrome / companion servers are often plain HTTP on the
 	     LAN or a tailnet; matches the iPhone app. -->
+	<!-- Fonts in Contents/Resources (Comfortaa for the wordmark, Archivo
+	     for mix covers) load with the app, before any window draws. -->
+	<key>ATSApplicationFontsPath</key>
+	<string>.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

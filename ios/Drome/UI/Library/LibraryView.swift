@@ -1103,6 +1103,11 @@ struct LibraryView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    // iPad / Mac: Aura's song-table column titles.
+                    WideSongColumnsHeader(numbered: false, showsAlbum: true)
+                        .padding(.leading, 16)
+                        .padding(.trailing, 36)
+                        .padding(.top, 6)
                     ForEach(songWindow) { section in
                         Section {
                             let isLast = section.letter == songWindow.last?.letter
@@ -1154,6 +1159,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .wideSongColumns(showsAlbum: true)
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.contentOffset.y <= geo.contentInsets.top + 24
             } action: { wasNearTop, isNearTop in

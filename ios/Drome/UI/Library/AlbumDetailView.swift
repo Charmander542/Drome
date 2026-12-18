@@ -226,6 +226,7 @@ struct AlbumDetailView: View {
                 }
                 .listSectionSeparator(.hidden)
             } else {
+                songColumnsHeader
                 ForEach(discSections(for: visible, allSongs: allSongs), id: \.id) { section in
                     Section {
                         ForEach(section.rows, id: \.song.id) { row in
@@ -312,6 +313,7 @@ struct AlbumDetailView: View {
             }
         }
         .listStyle(.plain)
+        .wideSongColumns(showsAlbum: false)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
@@ -397,6 +399,20 @@ struct AlbumDetailView: View {
                 }
                 .accessibilityLabel("More")
             }
+        }
+    }
+
+    /// iPad / Mac: the song table's column titles (Aura's album table).
+    @ViewBuilder
+    private var songColumnsHeader: some View {
+        if isWideLayout, !dynamicTypeSize.isAccessibilitySize {
+            Section {
+                WideSongColumnsHeader(numbered: true, showsAlbum: false)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(DromeTheme.DetailInsets.songRow)
+                    .dromeHideListSeparators()
+            }
+            .listSectionSeparator(.hidden)
         }
     }
 

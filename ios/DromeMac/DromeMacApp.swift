@@ -13,6 +13,12 @@ struct DromeMacApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var env = AppEnvironment()
 
+    init() {
+        // Before any view: a font registered after the first window draws
+        // left the sidebar's "boop" in the system font.
+        BoopFonts.register()
+    }
+
     var body: some Scene {
         // One window, as Music has: a WindowGroup reopens extra windows on
         // relaunch, which macOS then shows as tabs.
@@ -143,7 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 /// The app's fonts (the iPhone lists them under UIAppFonts).
 enum BoopFonts {
+    private static var registered = false
+
     static func register() {
+        guard !registered else { return }
+        registered = true
         let names = ["ArchivoXCondBlack", "ArchivoExpBlack", "ArchivoExpBold", "Comfortaa-Bold"]
         for name in names {
             guard let url = Bundle.main.url(forResource: name, withExtension: "ttf") else { continue }
