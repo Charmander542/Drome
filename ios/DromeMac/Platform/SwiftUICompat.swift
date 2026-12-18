@@ -29,9 +29,30 @@ extension ToolbarItemPlacement {
     static var topBarTrailing: ToolbarItemPlacement { .primaryAction }
 }
 
-extension ToolbarPlacement {
-    /// The iPhone's navigation bar is the Mac window's toolbar.
-    static var navigationBar: ToolbarPlacement { .windowToolbar }
+/// The iPhone's navigation bar. A Mac window keeps one toolbar on every page
+/// (the sidebar toggle and the page's back button live there), so hiding,
+/// tinting or recolouring "the navigation bar" leaves that toolbar alone
+/// rather than making it come and go as you move between pages.
+struct MacNavigationBarPlacement: Sendable {
+    static let navigationBar = MacNavigationBarPlacement()
+}
+
+extension View {
+    func toolbar(_ visibility: Visibility, for bar: MacNavigationBarPlacement) -> some View {
+        self
+    }
+
+    func toolbarBackground<S: ShapeStyle>(_ style: S, for bar: MacNavigationBarPlacement) -> some View {
+        self
+    }
+
+    func toolbarBackground(_ visibility: Visibility, for bar: MacNavigationBarPlacement) -> some View {
+        self
+    }
+
+    func toolbarColorScheme(_ colorScheme: ColorScheme?, for bar: MacNavigationBarPlacement) -> some View {
+        self
+    }
 }
 
 // MARK: - Text input

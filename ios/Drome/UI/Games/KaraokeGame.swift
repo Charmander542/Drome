@@ -452,7 +452,7 @@ struct KaraokeGameView: View {
     /// to read as a color glow on the dark backdrop.
     static func backdropTint(_ color: Color) -> Color {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        guard UIColor(color).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
+        guard UIColor(color).readHSBA(&hue, &saturation, &brightness, &alpha) else {
             return color
         }
         // A gray cover stays gray rather than turning a random hue.

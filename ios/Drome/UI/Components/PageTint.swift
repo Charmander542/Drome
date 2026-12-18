@@ -48,7 +48,7 @@ enum PageTint {
     /// Dark, still-coloured wash behind white Listening Club chrome.
     static func tone(_ color: UIColor) -> UIColor {
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        color.readHSBA(&h, &s, &b, &a)
         let neutral = s < 0.12
         return UIColor(
             hue: h,
@@ -75,7 +75,7 @@ enum PageTint {
             for c in 0..<3 { total[c] += rgb[c] }
             var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
             UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
-                .getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+                .readHSBA(&h, &s, &v, &a)
             guard s > 0.2, v > 0.15 else { continue }
             let bin = min(11, Int(h * 12))
             weights[bin] += s * v

@@ -59,7 +59,7 @@ struct ArcadePalette {
 extension Color {
     func arcadeHue(shift: Double) -> Color {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        guard UIColor(self).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
+        guard UIColor(self).readHSBA(&hue, &saturation, &brightness, &alpha) else {
             return self
         }
         return Color(hue: (Double(hue) + shift).truncatingRemainder(dividingBy: 1),

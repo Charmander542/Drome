@@ -4,7 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Boop (internal codename: Drome) is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS (Drome target), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+Boop (internal codename: Drome) is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS and iPadOS (Drome target), macOS (DromeMac, product "Boop"), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+
+**iPad and Mac layout:** `ios/Drome/UI/Wide/` is the sidebar layout (after Aura's Mac app): a `NavigationSplitView` sidebar, the shared pages in the detail column, an Up Next pane and a player bar along the foot. `RootView` uses it on the Mac and on an iPad in a regular-width window; iPhones and narrow iPad splits keep `MainTabView`.
+
+**Mac target:** DromeMac compiles the whole `ios/Drome` folder (minus CarPlay, Siri, widgets, the Watch bridge, iMessage, onboarding and `MainTabView`; see its exclusion list in the project) plus `ios/DromeMac/`. `ios/DromeMac/Platform/` maps UIKit names onto AppKit (`UIImage` = `NSImage`, `UIColor` = `NSColor`, the image renderer, `UIApplication`, scenes / windows, `AVAudioSession`, iOS-only SwiftUI modifiers) under `#if os(macOS)`, so shared files build unchanged. In shared code, import UIKit as `#if canImport(UIKit) import UIKit #else import AppKit #endif`; a feature file guarded `#if os(iOS)` is invisible to the Mac, so use `#if os(iOS) || os(macOS)` for anything the Mac should have. A UIKit-only bridge gets a Mac version in an `#if os(macOS) … #else … #endif` pair.
 
 **Naming:** the app is branded **Boop** (home-screen label "Boop"); user-visible text should say Boop. The old name **Drome** is kept on purpose in internal identifiers: Xcode target and scheme names, the `ios/Drome/` folders, bundle IDs (`drome.app*`), the `drome://` URL scheme, the `group.drome.app` app group, Application Support folder names, `DROME_*` server settings, `X-Drome-*` headers, `#DROME-MANAGED` playlist markers, and Swift type names. Don't rename those without a migration plan.
 
@@ -20,6 +24,9 @@ xcodebuild -scheme Drome -configuration Debug
 
 # Build for tvOS
 xcodebuild -scheme DromeTV -configuration Debug
+
+# Build the Mac app (macOS 26+)
+xcodebuild -scheme DromeMac -configuration Debug -destination generic/platform=macOS
 
 # Build for watchOS (Simulator)
 xcodebuild -scheme "Drome (Watch Sim)" -configuration Debug
@@ -113,9 +120,14 @@ ios/scripts/run-listen-recs-tests.sh
 # Audiobook read-along (EPUB / ZIP reading, sentence lines, lining speech up with the text, saved timings, per-book store)
 ios/scripts/run-read-along-tests.sh
 
+# Clean mode (masking swear words in lyrics, skipping explicit songs)
+ios/scripts/run-clean-mode-tests.sh
+
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```
+
+**CI** — `.github/workflows/apple-build.yml` compiles iOS (iPhone + iPad), tvOS and macOS unsigned on GitHub's `macos-26` runners and runs every `ios/scripts/run-*-tests.sh`. The job log's "Errors" group lists every compiler error. iOS 27-only SDK calls are fenced with `#if compiler(>=6.4)` so the Xcode 26 runners can build them.
 
 **UI Tests** — Use XCTest with the DecisionTree approach for complex user flows.
 

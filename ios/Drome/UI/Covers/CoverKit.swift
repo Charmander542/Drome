@@ -172,7 +172,7 @@ enum CoverPalette {
 
     static func luminance(_ c: UIColor) -> CGFloat {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        c.readRGBA(&r, &g, &b, &a)
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
@@ -192,7 +192,7 @@ enum CoverPalette {
             let c = UIColor(red: CGFloat(px[i * 4]) / 255, green: CGFloat(px[i * 4 + 1]) / 255,
                             blue: CGFloat(px[i * 4 + 2]) / 255, alpha: 1)
             var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
-            c.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+            c.readHSBA(&h, &s, &v, &a)
             guard s > 0.28, v > 0.25 else { continue }
             if h < 0.12 && s < 0.75 { continue } // skin
             bins[min(17, Int(h * 18))] += s * v
@@ -205,7 +205,7 @@ enum CoverPalette {
 
     private static func hueDistance(_ c: UIColor, _ hue: CGFloat) -> CGFloat {
         var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
-        c.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+        c.readHSBA(&h, &s, &v, &a)
         let d = abs(h - hue)
         return min(d, 1 - d)
     }
