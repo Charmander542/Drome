@@ -44,10 +44,12 @@ jobs:
       - name: Build
         run: |
           set +e
-          # One architecture (the runner's) is enough to find compile errors.
+          # One architecture (the runner's) is enough to find compile errors,
+          # and keep compiling after the first so the log lists them all.
           xcodebuild -project ios/Drome.xcodeproj -scheme "${{ matrix.scheme }}" \
             -configuration Debug -destination "${{ matrix.destination }}" \
             -derivedDataPath "$RUNNER_TEMP/dd" ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
+            -IDEBuildingContinueBuildingAfterErrors=YES \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > build.log 2>&1
           status=$?

@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// The transport across the foot of the iPad / Mac window: what's playing on
 /// the left (click it for Now Playing), the controls and the scrubber in the
@@ -222,9 +227,21 @@ struct WidePlayerBar: View {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 
-    // MARK: - Lyrics, queue
+    // MARK: - Lyrics, queue, output
 
     private var trailing: some View {
+        HStack(spacing: 18) {
+            songPanels
+            // Speakers, headphones and AirPlay: the system's own picker, live
+            // with nothing playing too.
+            AirPlayRoutePicker(tintColor: UIColor(DromeTheme.ink), activeTintColor: UIColor(accent))
+                .frame(width: 26, height: 26)
+                .help("AirPlay and audio output")
+                .accessibilityLabel("Audio output")
+        }
+    }
+
+    private var songPanels: some View {
         HStack(spacing: 18) {
             Button(action: openLyrics) {
                 Image(systemName: "quote.bubble")

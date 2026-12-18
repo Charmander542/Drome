@@ -50,7 +50,12 @@ final class ApproxLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     }
 
     var isAllowed: Bool {
+        #if os(macOS)
+        // A Mac grants location as "always"; it has no while-in-use level.
+        authorization == .authorizedAlways
+        #else
         authorization == .authorizedWhenInUse || authorization == .authorizedAlways
+        #endif
     }
 
     var isDenied: Bool {
