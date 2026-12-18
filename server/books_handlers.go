@@ -12,14 +12,30 @@ import (
 	"time"
 )
 
+func normalizeBookKind(k string) string {
+	if strings.EqualFold(strings.TrimSpace(k), "ebook") || strings.EqualFold(strings.TrimSpace(k), "epub") {
+		return "ebook"
+	}
+	return "audiobook"
+}
+
+// GET /books/search?q=…&kind=audiobook|ebook
+// booksService is book search plus the book wishlist, over the audiobook folder.
+type booksService struct {
+	cfg   booksConfig
+	meta  *bookMetaSearch
+	store *wishlistStore
+}
+
+func newBooksService(cfg booksConfig, store *wishlistStore) *booksService {
+	return &booksService{cfg: cfg, meta: newBookMetaSearch(cfg), store: store}
+}
+
 func (s *server) registerBookRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /books/status", s.requireAuth(s.handleBooksStatus))
 	mux.HandleFunc("GET /books/search", s.requireAuth(s.handleBooksSearch))
-	mux.HandleFunc("POST /books/releases", s.requireAuth(s.handleBooksReleases))
-	mux.HandleFunc("GET /books/downloads", s.requireAuth(s.handleBooksDownloads))
-	mux.HandleFunc("POST /books/downloads", s.requireAuth(s.handleBooksEnqueue))
-	mux.HandleFunc("DELETE /books/downloads/{id}", s.requireAuth(s.handleBooksCancel))
-	mux.HandleFunc("POST /books/downloads/{id}/retry", s.requireAuth(s.handleBooksRetry))
+	mux.HandleFunc("GET /books/wishes", s.requireAuth(s.handleBookWishes))
+	mux.HandleFunc("POST /books/wishes", s.requireAuth(s.handleAddBookWish))
+	mux.HandleFunc("DELETE /books/wishes/{id}", s.requireAuth(s.handleDeleteBookWish))
 	mux.HandleFunc("GET /books/shelf", s.requireAuth(s.handleBooksShelf))
 	mux.HandleFunc("GET /books/shelf/match", s.requireAuth(s.handleBooksShelfMatch))
 	mux.HandleFunc("GET /books/shelf/{id}/file", s.requireAuth(s.handleBooksShelfFile))
@@ -28,44 +44,117 @@ func (s *server) registerBookRoutes(mux *http.ServeMux) {
 
 func (s *server) booksReady(w http.ResponseWriter) bool {
 	if s.books == nil || !s.books.cfg.enabled() {
-		writeError(w, http.StatusServiceUnavailable, "book downloads are not set up on the companion (DROME_BOOKS_DIR)")
+		writeError(w, http.StatusServiceUnavailable, "books are not set up on the companion (DROME_BOOKS_DIR)")
 		return false
 	}
 	return true
 }
 
-func normalizeBookKind(k string) string {
-	if strings.EqualFold(strings.TrimSpace(k), "ebook") || strings.EqualFold(strings.TrimSpace(k), "epub") {
-		return "ebook"
+// refreshBookWishes marks wishes whose book is now in the folder and drops
+// ones that have been there a week. owner "" checks everyone's.
+func (b *booksService) refreshBookWishes(owner string) ([]bookWish, error) {
+	now := time.Now()
+	_ = b.store.pruneBookWishes(now)
+	wishes, err := b.store.bookWishes(owner)
+	if err != nil {
+		return nil, err
 	}
-	return "audiobook"
+	var shelf []shelfBook
+	scanned := false
+	for i := range wishes {
+		if wishes[i].Status == bookWishInLibrary {
+			continue
+		}
+		if !scanned {
+			shelf, scanned = scanShelf(b.cfg), true
+		}
+		if bookWishInFolder(b.cfg, shelf, wishes[i]) {
+			if err := b.store.markBookWishInLibrary(wishes[i].ID, now); err == nil {
+				wishes[i].Status = bookWishInLibrary
+				wishes[i].InLibraryAt = now
+			}
+		}
+	}
+	return wishes, nil
 }
 
-// GET /books/status — what's configured, so the app can explain setup gaps.
-func (s *server) handleBooksStatus(w http.ResponseWriter, r *http.Request) {
-	if s.books == nil || !s.books.cfg.enabled() {
-		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+func bookWishInFolder(cfg booksConfig, shelf []shelfBook, w bookWish) bool {
+	for _, f := range ownedFormats(cfg, shelf, w.Book) {
+		if f == w.Kind {
+			return true
+		}
+	}
+	return false
+}
+
+// GET /books/wishes
+func (s *server) handleBookWishes(w http.ResponseWriter, r *http.Request) {
+	if !s.booksReady(w) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	defer cancel()
-	qb := map[string]any{"url": s.books.cfg.QbitURL}
-	if v, err := s.books.qbit.version(ctx); err != nil {
-		qb["ok"] = false
-		qb["error"] = err.Error()
-	} else {
-		qb["ok"] = true
-		qb["version"] = v
+	wishes, err := s.books.refreshBookWishes(requestUser(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":     true,
-		"qbittorrent": qb,
-		"sources":     s.books.search.describe(ctx),
-		"metadata":    s.books.meta.providers(),
-	})
+	if wishes == nil {
+		wishes = []bookWish{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"wishes": wishes})
 }
 
-// GET /books/search?q=…&kind=audiobook|ebook
+// POST /books/wishes {"book": {...}, "kind": "audiobook"|"ebook"}
+func (s *server) handleAddBookWish(w http.ResponseWriter, r *http.Request) {
+	if !s.booksReady(w) {
+		return
+	}
+	var body struct {
+		Book bookMeta `json:"book"`
+		Kind string   `json:"kind"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Book.Title) == "" {
+		writeError(w, http.StatusBadRequest, "body must be JSON with a \"book\" that has a title")
+		return
+	}
+	body.Book.Owned = nil
+	wish, existed, err := s.store.addBookWish(requestUser(r), normalizeBookKind(body.Kind), body.Book, time.Now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if bookWishInFolder(s.books.cfg, scanShelf(s.books.cfg), *wish) {
+		_ = s.store.markBookWishInLibrary(wish.ID, time.Now())
+		wish.Status = bookWishInLibrary
+	}
+	status := http.StatusCreated
+	if existed {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, wish)
+}
+
+// DELETE /books/wishes/{id}
+func (s *server) handleDeleteBookWish(w http.ResponseWriter, r *http.Request) {
+	if !s.booksReady(w) {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	wish, err := s.store.bookWish(id)
+	if err != nil || !strings.EqualFold(wish.Owner, requestUser(r)) {
+		writeError(w, http.StatusNotFound, "book wish not found")
+		return
+	}
+	if err := s.store.deleteBookWish(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *server) handleBooksSearch(w http.ResponseWriter, r *http.Request) {
 	if !s.booksReady(w) {
 		return
@@ -89,136 +178,6 @@ func (s *server) handleBooksSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"results": results, "errors": errs})
 }
 
-// POST /books/releases {"book": {...}, "kind": "audiobook"}
-func (s *server) handleBooksReleases(w http.ResponseWriter, r *http.Request) {
-	if !s.booksReady(w) {
-		return
-	}
-	var body struct {
-		Book bookMeta `json:"book"`
-		Kind string   `json:"kind"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Book.Title) == "" {
-		writeError(w, http.StatusBadRequest, "body must be JSON with a \"book\" that has a title")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-	defer cancel()
-	releases, errs := s.books.search.find(ctx, body.Book, normalizeBookKind(body.Kind))
-	if releases == nil {
-		releases = []bookRelease{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"releases": releases, "errors": errs})
-}
-
-func (s *server) handleBooksDownloads(w http.ResponseWriter, r *http.Request) {
-	if !s.booksReady(w) {
-		return
-	}
-	jobs, err := s.books.store.bookJobs("owner = ? COLLATE NOCASE", requestUser(r))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	jobs = s.books.withLive(jobs)
-	if jobs == nil {
-		jobs = []bookJob{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"downloads": jobs})
-}
-
-// POST /books/downloads {"book": {...}, "kind": "ebook", "releaseId": "…"}
-func (s *server) handleBooksEnqueue(w http.ResponseWriter, r *http.Request) {
-	if !s.booksReady(w) {
-		return
-	}
-	var body struct {
-		Book      bookMeta `json:"book"`
-		Kind      string   `json:"kind"`
-		ReleaseID string   `json:"releaseId"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ReleaseID == "" || strings.TrimSpace(body.Book.Title) == "" {
-		writeError(w, http.StatusBadRequest, "body must be JSON with \"book\" and \"releaseId\"")
-		return
-	}
-	rel, link, ok := s.books.search.lookup(body.ReleaseID)
-	if !ok {
-		writeError(w, http.StatusGone, "that search result expired — search for releases again")
-		return
-	}
-	job := bookJob{
-		Owner:    requestUser(r),
-		Kind:     normalizeBookKind(body.Kind),
-		Book:     body.Book,
-		Release:  rel,
-		Link:     link,
-		InfoHash: rel.InfoHash,
-	}
-	if err := s.books.store.insertBookJob(&job); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	logf("books: %s queued %s %q from %s", job.Owner, job.Kind, job.Book.Title, rel.Source)
-	s.books.poke()
-	job.ETA = -1
-	writeJSON(w, http.StatusCreated, job)
-}
-
-func (s *server) ownBookJob(w http.ResponseWriter, r *http.Request) (bookJob, bool) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad id")
-		return bookJob{}, false
-	}
-	j, err := s.books.store.bookJob(id)
-	if err != nil || !strings.EqualFold(j.Owner, requestUser(r)) {
-		writeError(w, http.StatusNotFound, errBookJobNotFound.Error())
-		return bookJob{}, false
-	}
-	return j, true
-}
-
-func (s *server) handleBooksCancel(w http.ResponseWriter, r *http.Request) {
-	if !s.booksReady(w) {
-		return
-	}
-	j, ok := s.ownBookJob(w, r)
-	if !ok {
-		return
-	}
-	if err := s.books.cancel(r.Context(), j); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *server) handleBooksRetry(w http.ResponseWriter, r *http.Request) {
-	if !s.booksReady(w) {
-		return
-	}
-	j, ok := s.ownBookJob(w, r)
-	if !ok {
-		return
-	}
-	if j.Status != bookJobFailed {
-		writeError(w, http.StatusConflict, "only failed downloads can be retried")
-		return
-	}
-	// A torrent already in qBittorrent just gets polled (and re-imported);
-	// otherwise it is sent again.
-	next := bookJobQueued
-	if j.InfoHash != "" {
-		if ts, err := s.books.qbit.torrents(r.Context(), []string{j.InfoHash}, ""); err == nil && len(ts) > 0 {
-			next = bookJobDownloading
-		}
-	}
-	_ = s.books.store.updateBookJob(j.ID, map[string]any{"status": next, "error": ""})
-	s.books.poke()
-	j, _ = s.books.store.bookJob(j.ID)
-	writeJSON(w, http.StatusOK, j)
-}
-
 func (s *server) handleBooksShelf(w http.ResponseWriter, r *http.Request) {
 	if !s.booksReady(w) {
 		return
@@ -231,9 +190,6 @@ func (s *server) handleBooksShelf(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /books/shelf/match?title=…&author=… — does this audiobook have an EPUB?
-// When it doesn't yet, "pending" is the caller's ebook download for it that
-// is still on its way (or failed), so read along can show its progress and
-// pick the EPUB up the moment it lands.
 func (s *server) handleBooksShelfMatch(w http.ResponseWriter, r *http.Request) {
 	if !s.booksReady(w) {
 		return
@@ -243,14 +199,7 @@ func (s *server) handleBooksShelfMatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"found": true, "book": b})
 		return
 	}
-	resp := map[string]any{"found": false}
-	jobs, err := s.books.store.bookJobs("owner = ? COLLATE NOCASE AND kind = ?", requestUser(r), "ebook")
-	if err == nil {
-		if j, ok := matchPendingEbook(s.books.withLive(jobs), title, author); ok {
-			resp["pending"] = j
-		}
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, map[string]any{"found": false})
 }
 
 func (s *server) handleBooksShelfFile(w http.ResponseWriter, r *http.Request) {

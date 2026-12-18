@@ -5,76 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
 
-// booksConfig wires book search + download. The library folder is the one
-// Navidrome serves as its "Audiobooks" library: one folder per book holding
-// the audiobook files and/or the EPUB (as a sidecar, like .lrc lyrics).
+// booksConfig points at the folder Navidrome serves as its "Audiobooks"
+// library: one folder per book holding the audiobook files and/or the EPUB
+// (as a sidecar, like .lrc lyrics). Book search uses public catalogues.
 type booksConfig struct {
-	Dir      string // library root inside this container (/audiobooks)
-	HostDir  string // same folder as qBittorrent (on the host) sees it
-	Incoming string // staging subfolder under Dir/HostDir (hidden from Navidrome)
-
-	QbitURL      string
-	QbitUser     string
-	QbitPass     string
-	QbitCategory string
-	QbitSearch   bool // use qBittorrent's installed search plugins as a source
-
-	ProwlarrURL    string
-	ProwlarrKey    string
-	JackettURL     string
-	JackettKey     string
-	TorznabFeeds   []torznabFeed
+	Dir string // library root inside this container (/audiobooks)
+	// Incoming is a hidden staging subfolder other tools may use; the shelf
+	// scan skips it.
+	Incoming       string
 	HardcoverToken string
 	GoogleBooksKey string
 	Language       string // preferred book language (ISO 639-1), "" = any
 }
 
-type torznabFeed struct {
-	Name, URL, Key string
-}
-
 func booksConfigFromEnv() booksConfig {
-	cfg := booksConfig{
+	return booksConfig{
 		Dir:            envOr("DROME_BOOKS_DIR", ""),
-		HostDir:        envOr("DROME_BOOKS_HOST_DIR", ""),
 		Incoming:       envOr("DROME_BOOKS_INCOMING", ".incoming"),
-		QbitURL:        envOr("DROME_QBIT_URL", "http://host.docker.internal:8080"),
-		QbitUser:       os.Getenv("DROME_QBIT_USER"),
-		QbitPass:       os.Getenv("DROME_QBIT_PASS"),
-		QbitCategory:   envOr("DROME_QBIT_CATEGORY", "drome-books"),
-		QbitSearch:     envBool("DROME_BOOKS_QBIT_SEARCH", true),
-		ProwlarrURL:    strings.TrimRight(os.Getenv("DROME_PROWLARR_URL"), "/"),
-		ProwlarrKey:    os.Getenv("DROME_PROWLARR_API_KEY"),
-		JackettURL:     strings.TrimRight(os.Getenv("DROME_JACKETT_URL"), "/"),
-		JackettKey:     os.Getenv("DROME_JACKETT_API_KEY"),
 		HardcoverToken: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(os.Getenv("DROME_HARDCOVER_TOKEN")), "Bearer ")),
 		GoogleBooksKey: os.Getenv("DROME_GOOGLE_BOOKS_API_KEY"),
 		Language:       strings.ToLower(envOr("DROME_BOOKS_LANGUAGE", "en")),
 	}
-	if cfg.HostDir == "" {
-		cfg.HostDir = cfg.Dir
-	}
-	// DROME_TORZNAB_FEEDS="Name|https://host/api|apikey;Other|https://…|key"
-	for _, part := range strings.Split(os.Getenv("DROME_TORZNAB_FEEDS"), ";") {
-		f := strings.Split(strings.TrimSpace(part), "|")
-		if len(f) < 2 || strings.TrimSpace(f[1]) == "" {
-			continue
-		}
-		feed := torznabFeed{Name: strings.TrimSpace(f[0]), URL: strings.TrimRight(strings.TrimSpace(f[1]), "/")}
-		if len(f) > 2 {
-			feed.Key = strings.TrimSpace(f[2])
-		}
-		if feed.Name == "" {
-			feed.Name = "Torznab"
-		}
-		cfg.TorznabFeeds = append(cfg.TorznabFeeds, feed)
-	}
-	return cfg
 }
 
 func envBool(key string, fallback bool) bool {
@@ -95,139 +50,141 @@ func (c booksConfig) enabled() bool {
 	return err == nil && st.IsDir()
 }
 
-func (c booksConfig) incomingDir() string     { return filepath.Join(c.Dir, c.Incoming) }
-func (c booksConfig) incomingHostDir() string { return filepath.Join(c.HostDir, c.Incoming) }
-
-// --- persistence -----------------------------------------------------------
-
+// Book wish states. A wish turns inLibrary once a matching book is in the
+// folder, and is dropped a week after that.
 const (
-	bookJobQueued      = "queued"
-	bookJobDownloading = "downloading"
-	bookJobImporting   = "importing"
-	bookJobDone        = "done"
-	bookJobFailed      = "failed"
+	bookWishWanted    = "wanted"
+	bookWishInLibrary = "inLibrary"
+	bookWishKeepFor   = 7 * 24 * time.Hour
 )
 
-type bookJob struct {
-	ID        int64       `json:"id"`
-	Owner     string      `json:"owner"`
-	Kind      string      `json:"kind"` // audiobook | ebook
-	Status    string      `json:"status"`
-	Error     string      `json:"error,omitempty"`
-	Progress  float64     `json:"progress"`
-	Speed     int64       `json:"speed"` // bytes/s
-	ETA       int64       `json:"eta"`   // seconds, -1 unknown
-	Book      bookMeta    `json:"book"`
-	Release   bookRelease `json:"release"`
-	InfoHash  string      `json:"-"`
-	Link      string      `json:"-"` // magnet/.torrent URL (may carry indexer API keys)
-	Dest      string      `json:"dest,omitempty"`
-	CreatedAt string      `json:"createdAt"`
-	UpdatedAt string      `json:"updatedAt"`
+type bookWish struct {
+	ID          int64     `json:"id"`
+	Owner       string    `json:"owner"`
+	Kind        string    `json:"kind"` // audiobook | ebook
+	Book        bookMeta  `json:"book"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"createdAt"`
+	InLibraryAt time.Time `json:"-"`
 }
+
+var errBookWishNotFound = errors.New("book wish not found")
 
 func (s *wishlistStore) migrateBooks() error {
 	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS book_jobs (
-	id         INTEGER PRIMARY KEY AUTOINCREMENT,
-	owner      TEXT NOT NULL,
-	kind       TEXT NOT NULL,
-	status     TEXT NOT NULL,
-	error      TEXT NOT NULL DEFAULT '',
-	progress   REAL NOT NULL DEFAULT 0,
-	book_json  TEXT NOT NULL,
-	release_json TEXT NOT NULL,
-	link       TEXT NOT NULL,
-	info_hash  TEXT NOT NULL DEFAULT '',
-	dest       TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS book_jobs_status_idx ON book_jobs(status);`)
+CREATE TABLE IF NOT EXISTS book_wishes (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	owner         TEXT NOT NULL,
+	kind          TEXT NOT NULL,
+	book_key      TEXT NOT NULL,
+	book_json     TEXT NOT NULL,
+	created_at    TEXT NOT NULL,
+	in_library_at TEXT NOT NULL DEFAULT '',
+	UNIQUE (owner, kind, book_key)
+);`)
 	return err
 }
 
-const bookJobCols = `id, owner, kind, status, error, progress, book_json, release_json, link, info_hash, dest, created_at, updated_at`
+// bookWishKey identifies a book across catalogues well enough to stop the
+// same wish being added twice.
+func bookWishKey(b bookMeta) string {
+	author := ""
+	if len(b.Authors) > 0 {
+		author = b.Authors[0]
+	}
+	return foldText(b.Title) + "|" + foldText(author)
+}
 
-func scanBookJob(row interface{ Scan(...any) error }) (bookJob, error) {
-	var j bookJob
-	var bookJSON, relJSON string
-	err := row.Scan(&j.ID, &j.Owner, &j.Kind, &j.Status, &j.Error, &j.Progress, &bookJSON, &relJSON, &j.Link, &j.InfoHash, &j.Dest, &j.CreatedAt, &j.UpdatedAt)
+// addBookWish stores a wish, or returns the existing one for the same book.
+func (s *wishlistStore) addBookWish(owner, kind string, b bookMeta, now time.Time) (*bookWish, bool, error) {
+	raw, err := json.Marshal(b)
 	if err != nil {
-		return j, err
+		return nil, false, err
 	}
-	_ = json.Unmarshal([]byte(bookJSON), &j.Book)
-	_ = json.Unmarshal([]byte(relJSON), &j.Release)
-	j.ETA = -1
-	return j, nil
-}
-
-func (s *wishlistStore) insertBookJob(j *bookJob) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	bookJSON, _ := json.Marshal(j.Book)
-	relJSON, _ := json.Marshal(j.Release)
-	res, err := s.db.Exec(`INSERT INTO book_jobs (owner, kind, status, book_json, release_json, link, info_hash, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, j.Owner, j.Kind, bookJobQueued, string(bookJSON), string(relJSON), j.Link, j.InfoHash, now, now)
+	key := bookWishKey(b)
+	if existing, err := s.findBookWish(owner, kind, key); err == nil {
+		return existing, true, nil
+	} else if !errors.Is(err, errBookWishNotFound) {
+		return nil, false, err
+	}
+	res, err := s.db.Exec(`INSERT INTO book_wishes (owner, kind, book_key, book_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+		strings.ToLower(owner), kind, key, string(raw), now.UTC().Format(time.RFC3339))
 	if err != nil {
-		return err
+		return nil, false, err
 	}
-	j.ID, _ = res.LastInsertId()
-	j.Status = bookJobQueued
-	j.CreatedAt, j.UpdatedAt = now, now
-	return nil
+	id, _ := res.LastInsertId()
+	return &bookWish{ID: id, Owner: strings.ToLower(owner), Kind: kind, Book: b, Status: bookWishWanted, CreatedAt: now.UTC()}, false, nil
 }
 
-func (s *wishlistStore) bookJob(id int64) (bookJob, error) {
-	return scanBookJob(s.db.QueryRow(`SELECT `+bookJobCols+` FROM book_jobs WHERE id = ?`, id))
+const bookWishCols = `id, owner, kind, book_json, created_at, in_library_at`
+
+func scanBookWish(row interface{ Scan(...any) error }) (*bookWish, error) {
+	var w bookWish
+	var raw, created, inLib string
+	if err := row.Scan(&w.ID, &w.Owner, &w.Kind, &raw, &created, &inLib); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errBookWishNotFound
+		}
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(raw), &w.Book)
+	w.CreatedAt, _ = time.Parse(time.RFC3339, created)
+	w.Status = bookWishWanted
+	if inLib != "" {
+		w.InLibraryAt, _ = time.Parse(time.RFC3339, inLib)
+		w.Status = bookWishInLibrary
+	}
+	return &w, nil
 }
 
-func (s *wishlistStore) bookJobs(where string, args ...any) ([]bookJob, error) {
-	q := `SELECT ` + bookJobCols + ` FROM book_jobs`
-	if where != "" {
-		q += " WHERE " + where
+func (s *wishlistStore) findBookWish(owner, kind, key string) (*bookWish, error) {
+	return scanBookWish(s.db.QueryRow(`SELECT `+bookWishCols+` FROM book_wishes WHERE owner = ? AND kind = ? AND book_key = ?`,
+		strings.ToLower(owner), kind, key))
+}
+
+func (s *wishlistStore) bookWish(id int64) (*bookWish, error) {
+	return scanBookWish(s.db.QueryRow(`SELECT `+bookWishCols+` FROM book_wishes WHERE id = ?`, id))
+}
+
+// bookWishes lists one owner's wishes, or everyone's when owner is "".
+func (s *wishlistStore) bookWishes(owner string) ([]bookWish, error) {
+	q := `SELECT ` + bookWishCols + ` FROM book_wishes`
+	var args []any
+	if owner != "" {
+		q += ` WHERE owner = ?`
+		args = append(args, strings.ToLower(owner))
 	}
-	q += " ORDER BY id DESC LIMIT 200"
+	q += ` ORDER BY id DESC`
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []bookJob
+	var out []bookWish
 	for rows.Next() {
-		j, err := scanBookJob(rows)
+		w, err := scanBookWish(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, j)
+		out = append(out, *w)
 	}
 	return out, rows.Err()
 }
 
-func (s *wishlistStore) updateBookJob(id int64, fields map[string]any) error {
-	if len(fields) == 0 {
-		return nil
-	}
-	var sets []string
-	var args []any
-	for k, v := range fields {
-		sets = append(sets, k+" = ?")
-		args = append(args, v)
-	}
-	sets = append(sets, "updated_at = ?")
-	args = append(args, time.Now().UTC().Format(time.RFC3339), id)
-	res, err := s.db.Exec(`UPDATE book_jobs SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
-func (s *wishlistStore) deleteBookJob(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM book_jobs WHERE id = ?`, id)
+func (s *wishlistStore) markBookWishInLibrary(id int64, now time.Time) error {
+	_, err := s.db.Exec(`UPDATE book_wishes SET in_library_at = ? WHERE id = ? AND in_library_at = ''`,
+		now.UTC().Format(time.RFC3339), id)
 	return err
 }
 
-var errBookJobNotFound = errors.New("download not found")
+func (s *wishlistStore) deleteBookWish(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM book_wishes WHERE id = ?`, id)
+	return err
+}
+
+// pruneBookWishes drops wishes that have been in the library for a week.
+func (s *wishlistStore) pruneBookWishes(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM book_wishes WHERE in_library_at != '' AND in_library_at < ?`,
+		now.Add(-bookWishKeepFor).UTC().Format(time.RFC3339))
+	return err
+}

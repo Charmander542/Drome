@@ -7,8 +7,8 @@ the source. Safe to run from cron.
 
 Example:
   ./scripts/pretranscode-remote-library.py \\
-    --source /srv/storage/Media/Music \\
-    --dest /srv/storage/Media/Music-Remote
+    --source /srv/media/Music \\
+    --dest /srv/media/Music-Remote
 """
 from __future__ import annotations
 
@@ -99,8 +99,8 @@ def iter_audio(root: Path):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--source", type=Path, default=Path("/srv/storage/Media/Music"))
-    ap.add_argument("--dest", type=Path, default=Path("/srv/storage/Media/Music-Remote"))
+    ap.add_argument("--source", type=Path, default=Path("/srv/media/Music"))
+    ap.add_argument("--dest", type=Path, default=Path("/srv/media/Music-Remote"))
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
     ap.add_argument(
         "--limit",

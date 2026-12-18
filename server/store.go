@@ -10,28 +10,28 @@ import (
 )
 
 type entry struct {
-	ID             int64     `json:"id"`
-	Owner          string    `json:"owner"`
-	Kind           string    `json:"kind"` // "track", "album", or "playlist"
-	SpotifyID      string    `json:"spotifyId"`
-	SpotifyURL     string    `json:"spotifyUrl"`
-	Title          string    `json:"title"`
-	Artist         string    `json:"artist"`
-	AlbumArtist    string    `json:"albumArtist,omitempty"` // primary only — for Navidrome album grouping
-	Album          string    `json:"album"`
-	UPC            string    `json:"upc,omitempty"`
-	ISRC           string    `json:"isrc,omitempty"`           // recording identity (same audio across albums)
-	SpotifyAlbumID string    `json:"spotifyAlbumId,omitempty"` // release identity
-	CoverURL       string    `json:"coverUrl"`
-	Acquired       bool      `json:"acquired"`
-	Status         string    `json:"status,omitempty"` // queued|downloading|done|failed|skipped
-	StatusMsg      string    `json:"statusMessage,omitempty"`
-	Attempts       int       `json:"attempts,omitempty"`
-	NextRetry      time.Time `json:"nextRetryAt,omitempty"`
-	// TransientAttempts counts verification/timeout/network failures, which
-	// auto-retry without burning Attempts. Reset on manual retry.
-	TransientAttempts int `json:"transientAttempts,omitempty"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID             int64  `json:"id"`
+	Owner          string `json:"owner"`
+	Kind           string `json:"kind"` // "track", "album", or "playlist"
+	SpotifyID      string `json:"spotifyId"`
+	SpotifyURL     string `json:"spotifyUrl"`
+	Title          string `json:"title"`
+	Artist         string `json:"artist"`
+	AlbumArtist    string `json:"albumArtist,omitempty"` // primary only — for Navidrome album grouping
+	Album          string `json:"album"`
+	UPC            string `json:"upc,omitempty"`
+	ISRC           string `json:"isrc,omitempty"`           // recording identity (same audio across albums)
+	SpotifyAlbumID string `json:"spotifyAlbumId,omitempty"` // release identity
+	CoverURL       string `json:"coverUrl"`
+	Acquired       bool   `json:"acquired"`
+	// Status is always "wanted" to the app: an item leaves the list when it
+	// turns up in the library. The column also held older download states.
+	Status            string    `json:"status"`
+	StatusMsg         string    `json:"-"`
+	Attempts          int       `json:"-"`
+	NextRetry         time.Time `json:"-"`
+	TransientAttempts int       `json:"-"`
+	CreatedAt         time.Time `json:"createdAt"`
 	// SourcePlaylistID/Name tag tracks imported from a Spotify playlist.
 	SourcePlaylistID   string `json:"sourcePlaylistId,omitempty"`
 	SourcePlaylistName string `json:"sourcePlaylistName,omitempty"`
@@ -42,6 +42,13 @@ type entry struct {
 	// to the requester through a share.
 	SharedBy string `json:"sharedBy,omitempty"`
 }
+
+// statusWanted is the only state an entry has: wanted until it's in the library.
+const statusWanted = "wanted"
+
+// statusInLibrary answers a wish for something the library already has; such
+// an entry is never stored.
+const statusInLibrary = "inLibrary"
 
 type wishlistStore struct {
 	db *sql.DB
@@ -228,9 +235,7 @@ func (s *wishlistStore) findActiveByTitleArtistAlbum(owner, kind, title, artist,
 }
 
 func (s *wishlistStore) insert(e *entry) error {
-	if e.Status == "" {
-		e.Status = statusQueued
-	}
+	e.Status = statusWanted
 	res, err := s.db.Exec(`
 		INSERT INTO entries (owner, kind, spotify_id, spotify_url, title, artist, album, cover_url, status, status_msg, source_playlist_id, source_playlist_name, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -310,6 +315,7 @@ func (s *wishlistStore) listFor(user string) ([]entry, error) {
 		if nextRetry != "" {
 			e.NextRetry, _ = time.Parse(time.RFC3339, nextRetry)
 		}
+		e.Status = statusWanted
 		if e.Owner != user {
 			e.SharedBy = e.Owner
 		}
@@ -387,22 +393,6 @@ func (s *wishlistStore) deleteBySourcePlaylist(owner, playlistID string) (int64,
 	return res.RowsAffected()
 }
 
-// countActiveBySourcePlaylist counts unfinished wishlist rows still tied to a
-// Spotify playlist import (queued / downloading / failed-retrying).
-func (s *wishlistStore) countActiveBySourcePlaylist(owner, playlistID string) (int, error) {
-	if owner == "" || playlistID == "" {
-		return 0, nil
-	}
-	var n int
-	err := s.db.QueryRow(`
-		SELECT COUNT(*) FROM entries
-		WHERE owner = ? AND source_playlist_id = ? AND acquired = 0
-		  AND status IN (?, ?, ?)`,
-		owner, playlistID, statusQueued, statusDownloading, statusFailed,
-	).Scan(&n)
-	return n, err
-}
-
 func (s *wishlistStore) setAcquired(id int64, acquired bool) error {
 	if acquired {
 		// “Got it” / downloaded — drop from the active wishlist.
@@ -412,8 +402,7 @@ func (s *wishlistStore) setAcquired(id int64, acquired bool) error {
 	return err
 }
 
-// purgeCompleted removes historically acquired / done rows so they no longer
-// clutter the wishlist UI after the “leave on download” behavior shipped.
+// purgeCompleted removes rows marked acquired or done by older versions.
 func (s *wishlistStore) purgeCompleted() (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM entries WHERE acquired = 1 OR status = 'done'`)
 	if err != nil {
@@ -433,95 +422,6 @@ func (s *wishlistStore) updateMetadata(e *entry) error {
 		e.Title, e.Artist, e.Album, e.CoverURL,
 		e.AlbumArtist, e.UPC, e.ISRC, e.SpotifyAlbumID, e.ID)
 	return err
-}
-
-func (s *wishlistStore) setStatus(id int64, status, msg string) error {
-	_, err := s.db.Exec(`UPDATE entries SET status = ?, status_msg = ? WHERE id = ?`, status, msg, id)
-	return err
-}
-
-// resetForRetry clears failure state and attempt budget for a manual re-queue.
-func (s *wishlistStore) resetForRetry(id int64) error {
-	_, err := s.db.Exec(`
-		UPDATE entries SET status = ?, status_msg = '', attempts = 0, transient_attempts = 0, next_retry_at = ''
-		WHERE id = ?`, statusQueued, id)
-	return err
-}
-
-// markFailed increments attempts and either schedules a retry or leaves the
-// entry failed permanently once maxAttempts is reached.
-func (s *wishlistStore) markFailed(id int64, msg string, attempts, maxAttempts int, retryAfter time.Duration) error {
-	if attempts < maxAttempts {
-		return s.scheduleRetry(id, msg, attempts, retryAfter)
-	}
-	_, err := s.db.Exec(`
-		UPDATE entries SET status = ?, status_msg = ?, attempts = ?, next_retry_at = ''
-		WHERE id = ?`, statusFailed, msg, attempts, id)
-	return err
-}
-
-// scheduleTransientRetry parks a job for an infrastructure failure
-// (verification pause, timeout, Mornye critical error) without burning the
-// real attempt budget. transientAttempts is tracked separately so repeated
-// blips escalate backoff and eventually escalate to an agent incident.
-func (s *wishlistStore) scheduleTransientRetry(id int64, msg string, attempts, transientAttempts int, retryAfter time.Duration) error {
-	if retryAfter < time.Second {
-		retryAfter = time.Second
-	}
-	next := time.Now().UTC().Add(retryAfter).Format(time.RFC3339)
-	_, err := s.db.Exec(`
-		UPDATE entries SET status = ?, status_msg = ?, attempts = ?, transient_attempts = ?, next_retry_at = ?
-		WHERE id = ?`, statusFailed, msg, attempts, transientAttempts, next, id)
-	return err
-}
-
-// scheduleRetry parks a job as failed with a future next_retry_at without
-// changing the attempt semantics beyond the provided attempts value. Used for
-// provider cooldown waits so we don't burn the attempt budget while paused.
-func (s *wishlistStore) scheduleRetry(id int64, msg string, attempts int, retryAfter time.Duration) error {
-	if retryAfter < time.Second {
-		retryAfter = time.Second
-	}
-	next := time.Now().UTC().Add(retryAfter).Format(time.RFC3339)
-	_, err := s.db.Exec(`
-		UPDATE entries SET status = ?, status_msg = ?, attempts = ?, next_retry_at = ?
-		WHERE id = ?`, statusFailed, msg, attempts, next, id)
-	return err
-}
-
-// requeueDueRetries moves failed jobs whose next_retry_at has passed back to queued.
-func (s *wishlistStore) requeueDueRetries(maxAttempts int) (int64, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := s.db.Exec(`
-		UPDATE entries SET status = ?, status_msg = '', next_retry_at = ''
-		WHERE status = ? AND attempts < ? AND next_retry_at != '' AND next_retry_at <= ?`,
-		statusQueued, statusFailed, maxAttempts, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
-// nextQueued returns the oldest queued entry, or nil if the queue is empty.
-func (s *wishlistStore) nextQueued() (*entry, error) {
-	var id int64
-	err := s.db.QueryRow(`SELECT id FROM entries WHERE status = ? ORDER BY id ASC LIMIT 1`, statusQueued).Scan(&id)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.get(id)
-}
-
-// requeueDownloading resets interrupted downloads back to queued after a restart.
-func (s *wishlistStore) requeueDownloading() (int64, error) {
-	res, err := s.db.Exec(`UPDATE entries SET status = ?, status_msg = '' WHERE status = ?`, statusQueued, statusDownloading)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
 }
 
 func (s *wishlistStore) shareEntry(id int64, username string) error {
@@ -596,144 +496,4 @@ func (s *wishlistStore) listPlaylistMirrors() ([]playlistMirrorRow, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
-}
-
-// downloadQueueStats counts the caller's active download-related wishlist rows.
-func (s *wishlistStore) downloadQueueStats(owner string) (downloadQueueStats, error) {
-	var st downloadQueueStats
-	rows, err := s.db.Query(`
-		SELECT status,
-		       SUM(CASE WHEN next_retry_at != '' THEN 1 ELSE 0 END) AS retrying,
-		       COUNT(*)
-		FROM entries
-		WHERE owner = ? AND acquired = 0 AND status IN (?, ?, ?)
-		GROUP BY status`,
-		owner, statusQueued, statusDownloading, statusFailed)
-	if err != nil {
-		return st, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var status string
-		var retrying, n int
-		if err := rows.Scan(&status, &retrying, &n); err != nil {
-			return st, err
-		}
-		switch status {
-		case statusQueued:
-			st.Queued = n
-		case statusDownloading:
-			st.Downloading = n
-		case statusFailed:
-			st.Failed = n
-			st.Retrying = retrying
-		}
-	}
-	st.Total = st.Queued + st.Downloading + st.Failed
-	return st, rows.Err()
-}
-
-// playlistDownloadProgress groups remaining playlist-import tracks by source playlist.
-func (s *wishlistStore) playlistDownloadProgress(owner string) ([]playlistDownloadProgress, error) {
-	rows, err := s.db.Query(`
-		SELECT source_playlist_id, source_playlist_name, status, COUNT(*)
-		FROM entries
-		WHERE owner = ? AND acquired = 0
-		  AND source_playlist_id != ''
-		  AND status IN (?, ?, ?)
-		GROUP BY source_playlist_id, source_playlist_name, status
-		ORDER BY source_playlist_name COLLATE NOCASE, source_playlist_id`,
-		owner, statusQueued, statusDownloading, statusFailed)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	byID := map[string]*playlistDownloadProgress{}
-	var order []string
-	for rows.Next() {
-		var id, name, status string
-		var n int
-		if err := rows.Scan(&id, &name, &status, &n); err != nil {
-			return nil, err
-		}
-		p, ok := byID[id]
-		if !ok {
-			p = &playlistDownloadProgress{PlaylistID: id, PlaylistName: name}
-			byID[id] = p
-			order = append(order, id)
-		}
-		if p.PlaylistName == "" && name != "" {
-			p.PlaylistName = name
-		}
-		switch status {
-		case statusQueued:
-			p.Queued += n
-		case statusDownloading:
-			p.Downloading += n
-		case statusFailed:
-			p.Failed += n
-		}
-		p.Total = p.Queued + p.Downloading + p.Failed
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]playlistDownloadProgress, 0, len(order))
-	for _, id := range order {
-		p := byID[id]
-		// Done rows are deleted, so this is progress through the remaining queue
-		// (downloading/failed have left pure “queued”).
-		if p.Total > 0 {
-			advanced := p.Downloading + p.Failed
-			p.Percent = int(float64(advanced) / float64(p.Total) * 100)
-			if p.Percent > 100 {
-				p.Percent = 100
-			}
-		}
-		out = append(out, *p)
-	}
-	return out, nil
-}
-
-// listDownloadQueue returns the caller's queued / downloading / failed entries
-// (oldest first) so the progress page can show what is left to process.
-func (s *wishlistStore) listDownloadQueue(owner string) ([]entry, error) {
-	rows, err := s.db.Query(`
-		SELECT id, owner, kind, spotify_id, spotify_url, title, artist, album, cover_url,
-		       acquired, status, status_msg, attempts, next_retry_at,
-		       source_playlist_id, source_playlist_name, created_at, transient_attempts
-		FROM entries
-		WHERE owner = ? AND acquired = 0 AND status IN (?, ?, ?)
-		ORDER BY
-			CASE status
-				WHEN 'downloading' THEN 0
-				WHEN 'queued' THEN 1
-				ELSE 2
-			END,
-			id ASC`,
-		owner, statusQueued, statusDownloading, statusFailed)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var entries []entry
-	for rows.Next() {
-		var e entry
-		var acquired int
-		var createdAt, nextRetry string
-		if err := rows.Scan(&e.ID, &e.Owner, &e.Kind, &e.SpotifyID, &e.SpotifyURL,
-			&e.Title, &e.Artist, &e.Album, &e.CoverURL, &acquired, &e.Status, &e.StatusMsg,
-			&e.Attempts, &nextRetry, &e.SourcePlaylistID, &e.SourcePlaylistName, &createdAt, &e.TransientAttempts); err != nil {
-			return nil, err
-		}
-		e.Acquired = acquired != 0
-		e.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-		if nextRetry != "" {
-			e.NextRetry, _ = time.Parse(time.RFC3339, nextRetry)
-		}
-		entries = append(entries, e)
-	}
-	return entries, rows.Err()
 }

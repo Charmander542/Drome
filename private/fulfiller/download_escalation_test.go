@@ -51,7 +51,7 @@ func TestFailTransientDoesNotBurnAttemptsAndEscalates(t *testing.T) {
 	e := &entry{
 		Owner: "t", Kind: "track", SpotifyID: "4uLU6hMCjMI75M1A2tKUQC",
 		SpotifyURL: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
-		Title: "Dancing In the Dark", Artist: "Bruce Springsteen", Status: statusQueued,
+		Title:      "Dancing In the Dark", Artist: "Bruce Springsteen", Status: statusQueued,
 	}
 	if err := store.insert(e); err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestFailTerminalEscalates(t *testing.T) {
 	e := &entry{
 		Owner: "t", Kind: "track", SpotifyID: "4uLU6hMCjMI75M1A2tKUQC",
 		SpotifyURL: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
-		Title: "Nowhere", Artist: "Nobody", Status: statusQueued, Attempts: 4,
+		Title:      "Nowhere", Artist: "Nobody", Status: statusQueued, Attempts: 4,
 	}
 	if err := store.insert(e); err != nil {
 		t.Fatal(err)

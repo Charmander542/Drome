@@ -28,7 +28,6 @@ rm -f smoke-test.db smoke-test.db-wal smoke-test.db-shm
 DROME_NAVIDROME_URL=http://127.0.0.1:19533 \
 DROME_DB_PATH=smoke-test.db \
 DROME_LISTEN_ADDR=127.0.0.1:19534 \
-DROME_AUTO_DOWNLOAD=false \
 ./bin/drome-server &
 SRV_PID=$!
 trap 'kill $FAKE_PID $SRV_PID 2>/dev/null || true' EXIT
@@ -53,7 +52,7 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/wishlist?$AUTH" \
 echo "$code"; test "$code" = "422"
 
 echo "--- add spotify link without API creds (public metadata; expect 201)"
-# With DROME_AUTO_DOWNLOAD=false and no Spotify API key, public OG resolve should succeed.
+# With no Spotify API key, public OG resolve should succeed.
 # This hit needs outbound network; skip gracefully if offline.
 code=$(curl -s -o /tmp/drome-smoke-add.json -w '%{http_code}' -X POST "$BASE/wishlist?$AUTH" \
   -H 'Content-Type: application/json' \

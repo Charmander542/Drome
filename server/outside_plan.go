@@ -222,7 +222,7 @@ func (p *outsidePlanner) runOnce(ctx context.Context, replaceDay bool) {
 		return
 	}
 	// Discover inbox only — never auto-queues wishlist downloads.
-	creds, ok := p.server.downloads.scanCreds()
+	creds, ok := p.server.library.scanCreds()
 	if !ok || p.server.navidrome == nil {
 		logf("outside planner: skip (no Navidrome credentials yet — open the app once or set DROME_NAVIDROME_SCAN_*)")
 		return

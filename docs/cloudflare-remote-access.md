@@ -19,13 +19,13 @@ Home LAN / Docker
 ├── navidrome-remote  :4536  MP3 mirror (Funnel guests)
 └── drome-server      :4534  wishlist companion
 └── Tailscale Funnel:
-    https://cvh-elitemini-series.tail96490e.ts.net       →  :4536 (MP3)
-    https://cvh-elitemini-series.tail96490e.ts.net:10000 →  :4534 (wishlist)
+    https://your-server.your-tailnet.ts.net       →  :4536 (MP3)
+    https://your-server.your-tailnet.ts.net:10000 →  :4534 (wishlist)
 ```
 
 - Funnel is **public** (not Tailscale-only). Guests use:
-  `https://cvh-elitemini-series.tail96490e.ts.net` (MP3 Navidrome — see [`remote-mp3-funnel.md`](remote-mp3-funnel.md)).
-- Companion wishlist Funnel: `https://cvh-elitemini-series.tail96490e.ts.net:10000`.
+  `https://your-server.your-tailnet.ts.net` (MP3 Navidrome — see [`remote-mp3-funnel.md`](remote-mp3-funnel.md)).
+- Companion wishlist Funnel: `https://your-server.your-tailnet.ts.net:10000`.
 - Create matching guest users on **both** Navidrome instances (separate DBs).
 
 Cloudflare Tunnel is the nicer guest UX (short domain like `music.yourdomain.com`). Infra is wired in this repo; you only need a Cloudflare domain + tunnel token to finish.
@@ -38,7 +38,7 @@ Cloudflare Tunnel is the nicer guest UX (short domain like `music.yourdomain.com
 2. Install / open **Drome**.
 3. Server URL:
    ```text
-   https://cvh-elitemini-series.tail96490e.ts.net
+   https://your-server.your-tailnet.ts.net
    ```
 4. Log in with a **non-admin** Navidrome user (e.g. `bubba`) and a strong password.
 5. Play a track. On cellular, Settings should show resilient / compressed streaming.
@@ -55,7 +55,7 @@ Create more guest users in Navidrome web UI → **Settings → Users** (admin lo
 2. A domain on Cloudflare DNS (existing, or buy ~$10/yr in Cloudflare Registrar).
 3. Pick hostnames, for example:
    - `music.example.com` → Navidrome (required for guests)
-   - `drome.example.com` → companion (optional; leaves wishlist/download power on the internet — usually **skip** for guests)
+   - `drome.example.com` → companion (optional; puts your wishlist on the internet — usually **skip** for guests)
 
 ### B. Create the tunnel (Cloudflare dashboard)
 
@@ -141,7 +141,7 @@ App universal links: `applinks:wishlist.charlesvanhook.com` (plus legacy `applin
 - [ ] Strong per-user Navidrome passwords; no shared admin.
 - [ ] Registration closed on Navidrome.
 - [ ] Tunnel token only in `.env`, never git.
-- [ ] Prefer **not** exposing `drome-server` publicly (wishlist downloads write the library).
+- [ ] Prefer **not** exposing `drome-server` publicly (it holds your wishlist).
 - [ ] Consider Cloudflare Bot Fight / rate limiting on free plan.
 - [ ] Bandwidth: resilient / MP3 for remote; raw FLAC chews home upload.
 

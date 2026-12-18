@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,8 +16,7 @@ import (
 
 // spotifyClient resolves pasted Spotify links into track/album metadata.
 // Prefer the official Web API when client credentials are configured; otherwise
-// use Spotify's public pages / oEmbed (no API key required). SpotiFLAC downloads
-// never need the official API.
+// use Spotify's public pages / oEmbed (no API key required).
 type spotifyClient struct {
 	clientID     string
 	clientSecret string
@@ -430,7 +427,7 @@ func copyMissingEntryFields(dst, src *entry) {
 }
 
 // completeEntry fills blank title/artist/album/cover from Spotify (API, public
-// pages, then search) so retag never writes Unknown Album pockets.
+// pages, then search) so wishes never show up as Unknown Album.
 func (c *spotifyClient) completeEntry(ctx context.Context, e *entry) {
 	if c == nil || e == nil || e.Kind == "playlist" {
 		return
@@ -585,7 +582,7 @@ func (c *spotifyClient) albumUPC(ctx context.Context, albumID string) (string, e
 }
 
 // albumTracks lists every track on a Spotify album via the Web API so Drome
-// can queue per-track downloads instead of one brittle whole-album SpotiFLAC job.
+// can wish for just the songs the library is missing.
 func (c *spotifyClient) albumTracks(ctx context.Context, albumID string) (name string, albumArtist string, cover string, tracks []playlistTrack, err error) {
 	if !c.hasAPICreds() {
 		return "", "", "", nil, fmt.Errorf("spotify API credentials required to expand albums")
@@ -686,8 +683,8 @@ func (c *spotifyClient) albumTracks(ctx context.Context, albumID string) (name s
 	return name, albumArtist, cover, tracks, nil
 }
 
-// albumIdentity returns primary album artist + UPC for retagging downloads so
-// Navidrome groups an album as one release even when tracks have guest artists.
+// albumIdentity returns the primary album artist + UPC, which identify the
+// release even when tracks have guest artists.
 func (c *spotifyClient) albumIdentity(ctx context.Context, e *entry) (albumArtist, upc string) {
 	if e.Kind == "playlist" {
 		return "", ""
@@ -898,22 +895,12 @@ func (c *spotifyClient) playlistTracks(ctx context.Context, playlistID string) (
 		}
 	}
 
-	// Same GraphQL fetchPlaylist path as SpotiFLAC's GUI (1000 tracks per page).
-	n, t, e := c.playlistTracksSpotiFLAC(ctx, playlistID)
-	consider("spotiflac-gui", n, t, e)
-	if e == nil && len(t) > 0 {
-		if name == "" {
-			name = "Spotify playlist"
-		}
-		return name, best, nil
-	}
-
 	if c.hasAPICreds() {
 		n, t, e := c.playlistTracksAPI(ctx, playlistID)
 		consider("client-credentials", n, t, e)
 	}
 
-	n, t, e = c.playlistTracksWebToken(ctx, playlistID)
+	n, t, e := c.playlistTracksWebToken(ctx, playlistID)
 	consider("web-token", n, t, e)
 
 	if len(best) < 101 {
@@ -925,74 +912,14 @@ func (c *spotifyClient) playlistTracks(ctx context.Context, playlistID string) (
 		name = "Spotify playlist"
 	}
 	if len(best) == 0 {
-		return name, nil, errPlaylistDirectDownload
+		return name, nil, errPlaylistNotListed
 	}
 	return name, best, nil
 }
 
-var errPlaylistDirectDownload = fmt.Errorf("playlist is not enumerable; download the playlist URL directly")
-
-func spotiflacListBin() string {
-	if v := strings.TrimSpace(os.Getenv("DROME_SPOTIFLAC_LIST_BIN")); v != "" {
-		return v
-	}
-	return "drome-list-playlist"
-}
-
-func (c *spotifyClient) playlistTracksSpotiFLAC(ctx context.Context, playlistID string) (string, []playlistTrack, error) {
-	bin := spotiflacListBin()
-	if _, err := exec.LookPath(bin); err != nil {
-		return "", nil, err
-	}
-	playlistURL := "https://open.spotify.com/playlist/" + playlistID
-	cmd := exec.CommandContext(ctx, bin, playlistURL)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return "", nil, fmt.Errorf("%s: %s", err, msg)
-		}
-		return "", nil, err
-	}
-	var parsed struct {
-		Name   string `json:"name"`
-		Tracks []struct {
-			ID          string `json:"id"`
-			URL         string `json:"url"`
-			Title       string `json:"title"`
-			Artist      string `json:"artist"`
-			AlbumArtist string `json:"albumArtist"`
-			Album       string `json:"album"`
-			Cover       string `json:"cover"`
-		} `json:"tracks"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		return "", nil, err
-	}
-	tracks := make([]playlistTrack, 0, len(parsed.Tracks))
-	for _, t := range parsed.Tracks {
-		id := strings.TrimSpace(t.ID)
-		if id == "" {
-			continue
-		}
-		u := strings.TrimSpace(t.URL)
-		if u == "" {
-			u = "https://open.spotify.com/track/" + id
-		}
-		tracks = append(tracks, playlistTrack{
-			SpotifyID:   id,
-			SpotifyURL:  u,
-			Title:       t.Title,
-			Artist:      t.Artist,
-			AlbumArtist: t.AlbumArtist,
-			Album:       t.Album,
-			CoverURL:    t.Cover,
-		})
-	}
-	return parsed.Name, tracks, nil
-}
+// errPlaylistNotListed means Spotify wouldn't list the playlist's tracks
+// (editorial playlists, mostly); the playlist is wished for as one item.
+var errPlaylistNotListed = fmt.Errorf("could not list this playlist's tracks")
 
 func (c *spotifyClient) playlistTracksAPI(ctx context.Context, playlistID string) (name string, tracks []playlistTrack, err error) {
 	if !c.hasAPICreds() {
@@ -1440,6 +1367,7 @@ func extractPlaylistTracksFromHTML(html string) []playlistTrack {
 }
 
 var nextDataRe = regexp.MustCompile(`(?s)<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>`)
+
 var jsonScriptRe = regexp.MustCompile(`(?s)<script[^>]*type="application/json"[^>]*>(.*?)</script>`)
 
 func collectTracksFromJSONBlobs(html string, out *[]playlistTrack) {
@@ -2049,4 +1977,15 @@ func htmlUnescape(s string) string {
 		"&gt;", ">",
 	)
 	return replacer.Replace(s)
+}
+
+// isRealSpotifyCatalogID is true for Spotify base62 track/album/playlist ids.
+// Synthetic Drome ids like "drome:auto-picks" / "drome:discover" must never be
+// sent to the Spotify API.
+func isRealSpotifyCatalogID(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.Contains(id, ":") {
+		return false
+	}
+	return spotifyIDPattern.MatchString(id)
 }

@@ -15,116 +15,53 @@ Some Made for you UI (templated mix covers) is adapted from
 
 ## Companion server
 
-The iOS app can paste Spotify track/album links into **Library → Wishlist**.
-The companion:
+The companion is a small Go server that keeps a household wishlist next to
+your Navidrome server. Paste a Spotify track, album or playlist link into
+**Library → Wishlist** in the app (or tap "Add to Wishlist" on a song you
+don't have), and the companion:
 
-1. Resolves metadata from Spotify's public page / oEmbed (no API key required)
-2. Queues a Mornye download into your Navidrome music library (`Artist/Album/NN - Title.flac`)
-3. Marks the entry acquired (Navidrome picks it up on the next scheduled scan)
+1. Reads the title, artist and album from Spotify's public page / oEmbed
+   (no API key needed)
+2. Keeps it on the wishlist until a matching song turns up in your library,
+   checking Navidrome and the music folder every few minutes
+3. Clears the wish when it arrives (and, for a wished-for playlist, adds the
+   song to the matching Navidrome playlist)
+
+How songs get into your library is up to you: buy them, rip them, or copy them
+in. The companion never fetches music itself. If you run your own tooling, it
+can read the wishlist and mark wishes done through the token-protected
+`/integrations/*` routes; see [`docs/wishlist-protocol.md`](docs/wishlist-protocol.md).
+
+Books work the same way: search Hardcover / Google Books in the app, add a
+book to your wishlist, and the wish clears when a matching folder shows up in
+your book library.
 
 ### Deploy next to an existing Navidrome
 
 ```bash
-cd /path/to/Drome
-cp .env.example .env   # credentials optional
+cp .env.example .env   # everything is optional except the Navidrome URL
 docker compose up -d --build
+curl http://127.0.0.1:4534/health
 ```
 
-App wishlist URL (on this LAN): `http://192.168.8.193:4534`
-
-Health check: `curl http://127.0.0.1:4534/health`
-
-Wishlist **Downloads** (in the iOS app under Library → Wishlist) polls live
-progress for single-song and playlist SpotiFLAC jobs. The same data is also on
-the companion API:
-
-```bash
-# JSON snapshot of the queue, active job, playlist import progress, live SpotiFLAC log
-curl -s "http://127.0.0.1:4534/wishlist/downloads?u=USER&t=TOKEN&s=SALT"
-```
-
-Connect (multi-device) uses the **same** companion on `:4534`. After pulling
-Connect changes, rebuild so `/connect/devices` exists:
-
-```bash
-docker compose up -d --build
-curl -s -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:4534/connect/devices"
-# expect 401 (auth required), not 404
-```
-
-Both iPhone and Apple TV need the companion URL set (Settings → Wishlist companion /
-pairing). Same Navidrome login on each device.
-
-### Tempo, loudness & mood tags (Vibe Tuner)
-
-After every download the companion writes three standard tags that Navidrome
-passes to Boop, so the Vibe Tuner can tell a sad ballad from a party track:
-
-| Tag | What it holds | Measured with |
-|---|---|---|
-| `BPM` | tempo | Essentia's beat tracker |
-| `REPLAYGAIN_TRACK_GAIN` / `_PEAK` | loudness (also used for volume leveling) | ffmpeg's EBU R128 meter, −18 LUFS reference |
-| `MOOD` | happy, sad, relaxed, aggressive, party, danceable, instrumental, acoustic, electronic | Essentia's mood models |
-
-**Songs already in your library:** run this once after deploying. It walks the
-same music folder Navidrome scans, and it's resumable: stop it any time, run it
-again, and it picks up where it left off.
-
-```bash
-docker compose exec drome-server drome-audio-tag --status   # how much is done
-docker compose exec drome-server drome-audio-tag --all      # tag everything still missing
-```
-
-For a big library, run it in the background and follow the log:
-
-```bash
-docker compose exec -d drome-server sh -c 'drome-audio-tag --all >> /data/audio-tag.log 2>&1'
-tail -f data/drome-server/audio-tag.log
-docker compose exec drome-server drome-audio-tag --stop     # stop it; --all resumes later
-```
-
-- A few seconds per song, 2–4 songs at a time at low priority, so a library of
-  several thousand songs takes a night. Try a handful first:
-  `drome-audio-tag --all --limit 20 --dry-run -v`.
-- BPM and ReplayGain tags a file already has are kept (`--force` redoes them).
-  MOOD values you set yourself are kept.
-- However it stops (Ctrl-C, `--stop`, a container restart, a power cut), no
-  song is left half-written. Tags that fit in a file's spare tag room go in as
-  one small write, and a file that has to grow gets the tags on a copy that
-  replaces it in one step.
-- `FAIL` lines name songs it couldn't read or write, usually files the
-  companion's user (uid 1000) can't write. Fix the ownership, then run
-  `drome-audio-tag --all --retry-failed`.
-- Each file keeps its modified time, so the download pipeline and the MP3 mirror
-  don't mistake old songs for new ones. That's also why Navidrome needs a
-  **full** scan to see the new tags: the pass starts one when it finishes if
-  `DROME_NAVIDROME_SCAN_USER` / `_PASSWORD` are set; otherwise start a Full Scan
-  from Navidrome's Activity menu.
-- Tempo and mood need Essentia, which only ships for x86_64. On ARM servers only
-  loudness is written.
-- The mood models are CC BY-NC-SA 4.0 (non-commercial use; see [NOTICE](NOTICE)).
-  `DROME_AUDIO_MOODS=false` turns them off.
+In the app, set Settings → Connections → Wishlist companion to
+`http://<server>:4534`. Connect (multi-device pairing) uses the same companion.
+Each device signs in with the same Navidrome login.
 
 ### Environment
 
 | Variable | Purpose |
 |---|---|
 | `DROME_NAVIDROME_URL` | Where this container reaches Navidrome (default `http://navidrome:4533`) |
-| `DROME_SPOTIFY_CLIENT_ID` / `SECRET` | Required for in-app Spotify search; also improves link metadata |
-| `DROME_SPOTIFY_MARKET` | ISO country for Search (default `US`; needed with client-credentials) |
-| `DROME_MUSIC_DIR` | Shared library mount (default `/music`) |
-| `DROME_AUTO_DOWNLOAD` | Queue Mornye on every wishlist add (`true`/`false`) |
-| `DROME_SPOTIFLAC_SERVICES` | Provider priority (`tidal,qobuz,amazon,deezer,youtube`) |
-| `DROME_SPOTIFY_SINGLE_ALTERNATES` | On Spotify Singles misses, download nearest non-exclusive recording (`true`/`false`) |
-| `DROME_NAVIDROME_SCAN_USER` / `_PASSWORD` | Lets background downloads append tracks to Navidrome playlists (also rewrites `Playlists/*.m3u8`) |
-| `MORNYE_REGISTRIES` | Extension registry JSON URLs (required; Mornye has no built-in providers) |
-| `DROME_SPOTIFLAC_EXTENSIONS` | Extensions to install on boot (`utilities,tidal-web,…`) |
-| `DROME_NAVIDROME_SCAN_USER` / `PASSWORD` | Optional; triggers immediate library scan |
-| `DROME_LYRICS_SYNC` | After each download, write an LRCLIB `.lrc` sidecar next to the file (default `true`; prefers word-synced) |
-| `DROME_LYRICS_BACKFILL` | One-shot walk of the existing library for missing/upgradable sidecars (default `true`; marks done in `lyrics-backfill-v1.done`) |
-| `DROME_AUDIO_TAG` | After each download, write BPM / ReplayGain / MOOD tags (default `true`). Existing songs: `drome-audio-tag --all` |
-| `DROME_AUDIO_MOODS` | Use Essentia's mood models for MOOD tags (default `true`; CC BY-NC-SA 4.0) |
-| `DROME_TICKETMASTER_API_KEY` | Optional. Ticketmaster Discovery API key (free Consumer Key from developer.ticketmaster.com) for Listen ▸ Concerts: one key gives everyone on the server shows near them. Without it the app uses the listener's own key, else MusicBrainz |
+| `DROME_MUSIC_HOST_DIR` | Your music folder on the host, mounted at `/music` (the server only writes lyrics sidecars there) |
+| `DROME_WISHLIST_CHECK_INTERVAL` | How often wishes are checked against the library (default `5m`) |
+| `DROME_SPOTIFY_CLIENT_ID` / `SECRET` | Optional. In-app Spotify search and fuller playlist / album reads |
+| `DROME_SPOTIFY_MARKET` | ISO country for Search (default `US`) |
+| `DROME_NAVIDROME_SCAN_USER` / `_PASSWORD` | Optional. Starts library scans and keeps wished-for playlists up to date |
+| `DROME_INTEGRATION_TOKEN` | Optional. Turns on `/integrations/*` for your own tools (empty = off) |
+| `DROME_BOOKS_HOST_DIR` | Optional. Your book library, checked for wished-for books |
+| `DROME_LYRICS_SYNC` | Write an LRCLIB `.lrc` sidecar when a wished-for song arrives (default `true`) |
+| `DROME_LYRICS_BACKFILL` | One-shot walk of the library for missing sidecars (default `true`) |
 
 Auth reuses Subsonic `u` / `t` / `s` query params — same credentials as Navidrome login.
 

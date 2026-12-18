@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bootstrap Mornye extensions (once per volume) then start drome-server.
+# Bootstrap Mornye extensions (once per volume) then start drome-fulfiller.
 set -euo pipefail
 
 if [[ -x /usr/local/bin/drome-bootstrap-spotiflac ]]; then
@@ -14,4 +14,4 @@ if [[ -x /usr/local/bin/drome-bootstrap-spotiflac ]]; then
   fi
 fi
 
-exec drome-server "$@"
+exec drome-fulfiller "$@"

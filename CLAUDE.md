@@ -14,7 +14,9 @@ Boop (internal codename: Drome) is a native iOS streaming client for self-hosted
 
 **Naming:** the app is branded **Boop** (home-screen label "Boop"); user-visible text should say Boop. The old name **Drome** is kept on purpose in internal identifiers: Xcode target and scheme names, the `ios/Drome/` folders, bundle IDs (`drome.app*`), the `drome://` URL scheme, the `group.drome.app` app group, Application Support folder names, `DROME_*` server settings, `X-Drome-*` headers, `#DROME-MANAGED` playlist markers, and Swift type names. Don't rename those without a migration plan.
 
-The iOS app uses SwiftUI with a modular architecture separating Core (business logic), UI (views), and Shared (utilities). The Go backend handles Spotify link resolution, music downloads, and device pairing.
+The iOS app uses SwiftUI with a modular architecture separating Core (business logic), UI (views), and Shared (utilities). The Go backend (`server/`) is the public wishlist companion: it resolves Spotify links, keeps the household wishlist, notices when wished-for songs and books turn up in the library, and handles device pairing. It never fetches music; how songs reach the library is up to the listener. Its contract with the app and with outside tools is `docs/wishlist-protocol.md`.
+
+**Local extras:** if this checkout has a `private/` folder, read `private/CLAUDE.md` before touching the server, compose files or CI.
 
 ## Build System & Commands
 
@@ -47,7 +49,7 @@ xcodebuild -scheme Drome -configuration Debug -destination generic/platform=iOS
 xcodebuild -scheme Drome -configuration Debug -destination generic/platform=iOS install
 ```
 
-**Go Backend** — Companion server for wishlist/downloads.
+**Go Backend** — Companion server for the wishlist (the private fulfiller is `private/fulfiller`, same commands).
 
 ```bash
 # Build Go server
@@ -143,9 +145,6 @@ xcodebuild -scheme Drome -configuration Debug test -testNamePattern "OnboardingW
 ```bash
 cd server && go test ./... -v
 
-# Audio tagger (BPM / ReplayGain / MOOD tags); ffmpeg / Essentia parts skip when missing
-python3 server/audio_tag_test.py
-
 # Meditation tagger titles (layers vs lengths); mutagen is stubbed when missing
 python3 server/meditation_tag_test.py
 
@@ -196,7 +195,7 @@ AppDatabase (GRDB) stores:
 
 **Remote Data:**
 SubsonicClient communicates with Navidrome using Subsonic protocol (u/t/s auth params).
-WishlistClient communicates with companion Go backend for wishlist/download operations.
+WishlistClient communicates with the companion Go backend for wishlist operations.
 
 **Image Loading:**
 ImageLoader with StreamCache-backed HTTP caching for album art and covers.
@@ -226,8 +225,9 @@ New CachedAsyncImage component wraps AsyncImage with disk cache support.
 | `ios/Drome/Shared/ImageLoader.swift` | Async image loading with caching |
 | `ios/Drome/Core/API/SubsonicClient.swift` | Navidrome/Subsonic protocol implementation |
 | `ios/Drome/App/AppEnvironment.swift` | Dependency injection container |
-| `server/download.go` | Spotify → Mornye download orchestration |
-| `server/handlers.go` | HTTP endpoint handlers for wishes/downloads |
+| `server/handlers.go` | HTTP endpoint handlers for the wishlist |
+| `server/wishlist_check.go` | Checks wishes against Navidrome / the music folder and clears arrivals |
+| `server/integrations.go` | Token-protected `/integrations/*` routes for outside tools |
 
 ## Development Notes
 
@@ -241,7 +241,7 @@ New CachedAsyncImage component wraps AsyncImage with disk cache support.
 
 **Multi-Target:** Code shared across iOS/tvOS/Watch must be platform-agnostic. Use conditional compilation (#if os(iOS)) sparingly.
 
-**Companion Backend:** Requires Docker environment for full testing (Navidrome + Mornye + Go server). See `docker-compose.yml` and `.env.example`.
+**Companion Backend:** Requires Docker environment for full testing (Navidrome + Go server). See `docker-compose.yml` and `.env.example`.
 
 ## File Conventions
 
@@ -259,7 +259,7 @@ New CachedAsyncImage component wraps AsyncImage with disk cache support.
 | Add local setting | Add property to `Shared/PlaybackPreferences.swift` → persist via AppDatabase @AppStorage |
 | Add image caching | Use new `CachedAsyncImage` component in `Components/CachedAsyncImage.swift` |
 | Fix playback bug | Check `Core/Player/PlayerEngine.swift` state machine + `PlaybackResilience.swift` for recovery logic |
-| Add download feature | Extend `Core/Services/DownloadManager.swift` → communicate via WishlistClient |
+| Add offline-download feature | Extend `Core/Services/DownloadManager.swift` |
 | Debug database issue | Check `Core/Database/AppDatabase.swift` for query and use GRDB's `.debugPrint()` |
 
 ## Git Workflow
@@ -273,6 +273,5 @@ New CachedAsyncImage component wraps AsyncImage with disk cache support.
 - **GRDB.swift** (local in `ios/Vendor/GRDB.swift`)
 - **Subsonic protocol** (implemented in Core/API)
 - **Navidrome** (music server, requires network)
-- **Mornye** (audio downloader, run via companion server)
 - **LyricSync** (LRCLIB API for synced lyrics)
 - **Spotify OAuth** (wishlist link resolution via oEmbed)

@@ -1,8 +1,9 @@
-# Drome companion (wishlist + Connect + Mornye auto-download) next to an existing Navidrome.
+# Boop companion server (wishlist, karaoke, lyrics, handoff, recommendations,
+# books) next to an existing Navidrome.
 #
-# Your Navidrome already runs as container `navidrome` on network `navidrome_default`
-# with music at /srv/storage/Media/Music. This compose joins that network and writes
-# new FLACs into the same library.
+# Navidrome is expected to run as container `navidrome` on the Docker network
+# `navidrome_default`. Point the *_HOST_DIR settings in .env at the folders
+# Navidrome serves.
 services:
   drome-server:
     build: ./server
@@ -19,38 +20,21 @@ services:
       DROME_DB_PATH: /data/drome.db
       DROME_LISTEN_ADDR: :4534
       DROME_MUSIC_DIR: /music
-      # Pre-transcoded MP3 mirror for Funnel guests — kept in sync when we
-      # place a recording under a second album without re-downloading.
-      DROME_REMOTE_MUSIC_DIR: ${DROME_REMOTE_MUSIC_DIR:-/music-remote}
-      DROME_AUTO_DOWNLOAD: ${DROME_AUTO_DOWNLOAD:-true}
-      # Lossless providers only. YouTube is omitted on purpose: with Mornye
-      # --quality LOSSLESS --no-fallback it cannot satisfy the tier and used to
-      # leave WebM-as-.opus junk that poisoned "already have".
-      DROME_SPOTIFLAC_SERVICES: ${DROME_SPOTIFLAC_SERVICES:-tidal,qobuz,amazon,deezer}
-      # Mornye needs an extension registry (no built-in providers).
-      MORNYE_REGISTRIES: ${MORNYE_REGISTRIES:-https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json,https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry-python.json}
-      DROME_SPOTIFLAC_EXTENSIONS: ${DROME_SPOTIFLAC_EXTENSIONS:-utilities,tidal-web,qobuz-web,amazon,deezer,ytmusic-spotiflac}
-      DROME_SPOTIFY_SINGLE_ALTERNATES: ${DROME_SPOTIFY_SINGLE_ALTERNATES:-true}
-      # Download auto-retry / escalation: transient errors retry without
-      # burning attempts; terminal or repeated failures write an incident
-      # JSON for scripts/download_incident_agent.py (Cursor agent) and can
-      # also POST to an optional webhook (e.g. a Cursor Automation trigger).
-      DROME_DOWNLOAD_MAX_TRANSIENT_RETRIES: ${DROME_DOWNLOAD_MAX_TRANSIENT_RETRIES:-10}
-      DROME_DOWNLOAD_INCIDENT_DIR: ${DROME_DOWNLOAD_INCIDENT_DIR:-/data/download-incidents}
-      DROME_DOWNLOAD_ESCALATION_WEBHOOK: ${DROME_DOWNLOAD_ESCALATION_WEBHOOK:-}
       DROME_PUBLIC_URL: ${DROME_PUBLIC_URL:-}
-      # Optional: Discogs personal access token for genre lookups on new artists.
-      DROME_DISCOGS_TOKEN: ${DROME_DISCOGS_TOKEN:-}
-      # Optional: Ticketmaster key for Listen > Concerts (one key for everyone).
-      DROME_TICKETMASTER_API_KEY: ${DROME_TICKETMASTER_API_KEY:-}
-      # Optional: admin (or any user allowed to scan) so downloads appear immediately.
+      # How often wanted songs are looked for in the library.
+      DROME_WISHLIST_CHECK_INTERVAL: ${DROME_WISHLIST_CHECK_INTERVAL:-5m}
+      # Lets other software read the wishlist (docs/wishlist-protocol.md).
+      # Empty turns the integration API off.
+      DROME_INTEGRATION_TOKEN: ${DROME_INTEGRATION_TOKEN:-}
+      # Optional: a Navidrome user allowed to scan and edit playlists, so
+      # imported albums / playlists stay in step without an open app.
       DROME_NAVIDROME_SCAN_USER: ${DROME_NAVIDROME_SCAN_USER:-}
       DROME_NAVIDROME_SCAN_PASSWORD: ${DROME_NAVIDROME_SCAN_PASSWORD:-}
       # Discover inbox planner — builds picks at day-start; app only serves them.
       DROME_OUTSIDE_PLAN_ENABLED: ${DROME_OUTSIDE_PLAN_ENABLED:-false}
-      DROME_OUTSIDE_PLAN_USERS: ${DROME_OUTSIDE_PLAN_USERS:-cvanhook}
+      DROME_OUTSIDE_PLAN_USERS: ${DROME_OUTSIDE_PLAN_USERS:-}
       DROME_OUTSIDE_PLAN_AT: ${DROME_OUTSIDE_PLAN_AT:-5:00}
-      DROME_OUTSIDE_PLAN_TZ: ${DROME_OUTSIDE_PLAN_TZ:-America/Los_Angeles}
+      DROME_OUTSIDE_PLAN_TZ: ${DROME_OUTSIDE_PLAN_TZ:-UTC}
       DROME_OUTSIDE_PLAN_INTERVAL: ${DROME_OUTSIDE_PLAN_INTERVAL:-24h}
       DROME_OUTSIDE_PLAN_ON_START: ${DROME_OUTSIDE_PLAN_ON_START:-true}
       DROME_OUTSIDE_PLAN_PER_RUN: ${DROME_OUTSIDE_PLAN_PER_RUN:-50}
@@ -62,78 +46,39 @@ services:
       DROME_LYRICS_BACKFILL: ${DROME_LYRICS_BACKFILL:-true}
       DROME_LYRICS_SYNC_DELAY: ${DROME_LYRICS_SYNC_DELAY:-400ms}
       DROME_LYRICS_BACKFILL_MAX: ${DROME_LYRICS_BACKFILL_MAX:-0}
-      # Tempo (BPM), loudness (ReplayGain) and mood tags for the Vibe Tuner,
-      # written after each download. For songs already in the library run:
-      #   docker compose exec drome-server drome-audio-tag --all
-      DROME_AUDIO_TAG: ${DROME_AUDIO_TAG:-true}
-      DROME_AUDIO_MOODS: ${DROME_AUDIO_MOODS:-true}
-      # Segment-constrained CTC word timing (Demucs + MMS_FA). Off by default until
-      # a valid synthetic ground-truth eval clears the soft p90≈150 ms bar.
-      # Opt in: DROME_LYRICS_ALIGN=true (needs torch/demucs; else keep_lrclib).
+      # Segment-constrained CTC word timing (Demucs + MMS_FA). Off by default.
       DROME_LYRICS_ALIGN: ${DROME_LYRICS_ALIGN:-false}
       DROME_LYRICS_ALIGN_LINE_SEARCH_MS: ${DROME_LYRICS_ALIGN_LINE_SEARCH_MS:-1500}
       DROME_LYRICS_ALIGN_GAP: ${DROME_LYRICS_ALIGN_GAP:-5s}
       DROME_LYRICS_ALIGN_NICE: ${DROME_LYRICS_ALIGN_NICE:-true}
       # Karaoke: instrumentals (vocals removed) made on request with Demucs, cached
-      # under /data/singalong (model weights in /data/singalong/models). auto = on
-      # when torch/demucs import. ~1-3 min of CPU per song; one at a time.
+      # under /data/singalong. auto = on when torch/demucs import.
       DROME_SINGALONG: ${DROME_SINGALONG:-auto}
-      # Vocal levels (percent) premixed per song for the app's Vocals slider;
-      # 0 = instrumental. Each level is ~8 MB per 4-minute song.
       DROME_SINGALONG_LEVELS: ${DROME_SINGALONG_LEVELS:-0,20,45}
       DROME_SINGALONG_CACHE_MB: ${DROME_SINGALONG_CACHE_MB:-8192}
-      # Torch threads for separation (default: all cores).
       DROME_SINGALONG_THREADS: ${DROME_SINGALONG_THREADS:-}
-      # Books: search (Hardcover / Open Library / Google Books), find releases
-      # (Prowlarr / Jackett / Torznab / qBittorrent search plugins), download
-      # with qBittorrent on the host, import into the Navidrome "Audiobooks"
-      # library as Author/Title/ (audiobook files and/or the EPUB sidecar).
+      # Books: search public catalogues (Hardcover / Open Library / Google
+      # Books), keep a book wishlist, and read the Navidrome "Audiobooks"
+      # library (Author/Title/ folders with audiobook files and/or an EPUB).
       DROME_BOOKS_DIR: /audiobooks
-      # The same folder as qBittorrent (running on the host) sees it.
-      DROME_BOOKS_HOST_DIR: ${DROME_BOOKS_HOST_DIR:-/srv/storage/Media/Audiobooks}
       DROME_BOOKS_LANGUAGE: ${DROME_BOOKS_LANGUAGE:-en}
+      DROME_HARDCOVER_TOKEN: ${DROME_HARDCOVER_TOKEN:-}
+      DROME_GOOGLE_BOOKS_API_KEY: ${DROME_GOOGLE_BOOKS_API_KEY:-}
       # Meditation library upkeep: tag untagged packs/sessions, then rescan.
       DROME_MEDITATION_DIR: /meditation
       DROME_MEDITATION_AUTOTAG: ${DROME_MEDITATION_AUTOTAG:-true}
-      DROME_QBIT_URL: ${DROME_QBIT_URL:-http://host.docker.internal:8080}
-      DROME_QBIT_USER: ${DROME_QBIT_USER:-}
-      DROME_QBIT_PASS: ${DROME_QBIT_PASS:-}
-      DROME_QBIT_CATEGORY: ${DROME_QBIT_CATEGORY:-drome-books}
-      DROME_BOOKS_QBIT_SEARCH: ${DROME_BOOKS_QBIT_SEARCH:-true}
-      DROME_PROWLARR_URL: ${DROME_PROWLARR_URL:-}
-      DROME_PROWLARR_API_KEY: ${DROME_PROWLARR_API_KEY:-}
-      DROME_JACKETT_URL: ${DROME_JACKETT_URL:-}
-      DROME_JACKETT_API_KEY: ${DROME_JACKETT_API_KEY:-}
-      # "Name|https://host/api|apikey;Other|https://…/api|key"
-      DROME_TORZNAB_FEEDS: ${DROME_TORZNAB_FEEDS:-}
-      DROME_HARDCOVER_TOKEN: ${DROME_HARDCOVER_TOKEN:-}
-      DROME_GOOGLE_BOOKS_API_KEY: ${DROME_GOOGLE_BOOKS_API_KEY:-}
     volumes:
       - ./data/drome-server:/data
-      # Persist Mornye extensions + signed sessions across recreates.
-      # Host path kept as spotiflac/ for existing installs; container uses ~/.mornye.
-      - ./data/drome-server/spotiflac:/home/drome/.mornye
-      - /srv/storage/Media/Music:/music
-      # Navidrome's Audiobooks library; downloads stage in its hidden .incoming/
-      # (same filesystem, so finished torrents are hardlinked, not copied).
-      - /srv/storage/Media/Audiobooks:/audiobooks
-      # Navidrome's Meditation library (<Category>/<Pack>/<files>); untagged
-      # exports get pack/session tags written here (meditation_tag.py).
-      - ${DROME_MEDITATION_HOST_DIR:-/srv/storage/Media/Meditation}:/meditation
+      - ${DROME_MUSIC_HOST_DIR:-./music}:/music
+      - ${DROME_BOOKS_HOST_DIR:-./audiobooks}:/audiobooks
+      - ${DROME_MEDITATION_HOST_DIR:-./meditation}:/meditation
     networks:
       - navidrome_default
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    # Host has no working IPv6 default route; Spotify AAAA answers cause
-    # ENETUNREACH / long hangs in search + Mornye metadata. Prefer IPv4.
-    sysctls:
-      net.ipv6.conf.all.disable_ipv6: "1"
-      net.ipv6.conf.default.disable_ipv6: "1"
 
   # Guest remote access (Cloudflare Tunnel). Start with:
   #   CLOUDFLARE_TUNNEL_TOKEN=... docker compose --profile cloudflare up -d
-  # Public hostnames are configured in the Cloudflare Zero Trust tunnel UI
-  # (music.example.com → http://navidrome:4533). See docs/cloudflare-remote-access.md.
+  # Public hostnames are configured in the Cloudflare Zero Trust tunnel UI.
+  # See docs/cloudflare-remote-access.md.
   cloudflared:
     profiles: ["cloudflare"]
     image: cloudflare/cloudflared:latest
@@ -144,28 +89,6 @@ services:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - navidrome_default
-
-  # Jackett — Torznab proxy for book/audiobook torrent indexers.
-  # Web UI: http://localhost:9117 — add indexers there, then copy the API key below.
-  jackett:
-    image: lscr.io/linuxserver/jackett:latest
-    container_name: jackett
-    restart: unless-stopped
-    environment:
-      - PUID=1000
-      - PGID=1000
-      - TZ=America/Los_Angeles
-      - AUTO_UPDATE=true
-    volumes:
-      - ./data/jackett:/config
-      - /home/cvh/Downloads:/downloads
-    ports:
-      - "9117:9117"
-    networks:
-      - navidrome_default
-    sysctls:
-      net.ipv6.conf.all.disable_ipv6: "1"
-      net.ipv6.conf.default.disable_ipv6: "1"
 
 networks:
   navidrome_default:

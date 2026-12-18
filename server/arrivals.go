@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Arrivals: wishlist songs the download worker finished. The wishlist row is
-// deleted on success, so without this nothing remembers what just landed.
+// Arrivals: wished songs that have turned up in the library. The wishlist row
+// is deleted when that happens, so without this nothing remembers what landed.
 // The app shows these first in "New in your library" — Navidrome's newest-albums
 // list misses a song that joins an album you already had.
 
@@ -45,7 +45,8 @@ CREATE INDEX IF NOT EXISTS arrivals_owner_idx ON arrivals(owner, id);`)
 	return err
 }
 
-// recordArrival remembers a finished track download and trims old rows.
+// recordArrival remembers a wished track that reached the library and trims
+// old rows.
 // Only tracks count (album/playlist rows expand into track rows first).
 func (s *wishlistStore) recordArrival(e *entry, at time.Time) error {
 	if e == nil || e.Kind != "track" || strings.TrimSpace(e.Owner) == "" || strings.TrimSpace(e.Title) == "" {
@@ -99,8 +100,8 @@ func (s *server) registerArrivalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /wishlist/arrivals", s.requireAuth(s.handleArrivals))
 }
 
-// GET /wishlist/arrivals?limit=50 — songs from your wishlist that finished
-// downloading, newest first.
+// GET /wishlist/arrivals?limit=50 — songs from your wishlist that reached the
+// library, newest first.
 func (s *server) handleArrivals(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	list, err := s.store.recentArrivals(requestUser(r), limit)

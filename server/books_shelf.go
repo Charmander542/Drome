@@ -219,32 +219,6 @@ func matchShelfBook(books []shelfBook, title, author string) (shelfBook, bool) {
 	return best, bestScore > 0
 }
 
-// matchPendingEbook finds the caller's ebook download for an audiobook that
-// hasn't reached the shelf yet: still on its way, or failed. Jobs come
-// newest first (as bookJobs lists them), so of equal matches the newest
-// wins; when that one finished, its EPUB is on the shelf and nothing is
-// pending.
-func matchPendingEbook(jobs []bookJob, title, author string) (bookJob, bool) {
-	wantTitle := lrclibNormalize(stripBookTitleNoise(title))
-	if wantTitle == "" {
-		return bookJob{}, false
-	}
-	wantAuthor := lrclibNormalize(author)
-	best, bestScore := bookJob{}, 0
-	for _, j := range jobs {
-		if j.Kind != "ebook" {
-			continue
-		}
-		if score := bookMatchScore(j.Book.Title, j.Book.Authors, wantTitle, wantAuthor); score > bestScore {
-			best, bestScore = j, score
-		}
-	}
-	if bestScore == 0 || best.Status == bookJobDone {
-		return bookJob{}, false
-	}
-	return best, true
-}
-
 // bookMatchScore rates a book (title and authors) against an audiobook's
 // title and author, both normalized already: 0 when the titles differ, 2
 // for a near title, 3 for the same one, plus 2 when the author agrees.

@@ -4,8 +4,8 @@
 # exit 2 when a newer release is available (notice left for Charlie).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DOCKERFILE="${ROOT}/server/Dockerfile"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DOCKERFILE="${ROOT}/private/fulfiller/Dockerfile"
 DATA="${ROOT}/data"
 STATUS_FILE="${DATA}/mornye-update.status"
 LOG_FILE="${DATA}/mornye-update.log"
@@ -42,9 +42,9 @@ fi
 
 running=""
 if command -v docker >/dev/null 2>&1 \
-  && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx drome-server; then
+  && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx drome-fulfiller; then
   running="$(
-    docker exec drome-server pip show mornye 2>/dev/null \
+    docker exec drome-fulfiller pip show mornye 2>/dev/null \
       | awk -F': ' '/^Version:/{print $2; exit}'
   )" || true
 fi
@@ -102,8 +102,8 @@ Mornye update available
   Container now  : ${running:-unknown}
   Checked        : $STAMP
 
-Bump server/Dockerfile (mornye==$latest), then:
-  docker compose up -d --build --force-recreate drome-server
+Bump private/fulfiller/Dockerfile (mornye==$latest), then:
+  docker compose up -d --build --force-recreate drome-fulfiller
 EOF
     log "UPDATE AVAILABLE: pinned=$pinned latest=$latest running=${running:-unknown} — see $NOTICE_FILE"
     exit 2

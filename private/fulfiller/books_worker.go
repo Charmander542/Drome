@@ -25,6 +25,8 @@ type booksService struct {
 	// first time a downloading job's torrent went missing from qBittorrent
 	missingSince map[int64]time.Time
 	wake         chan struct{}
+	// remote is the Boop server whose book wishlist feeds this queue.
+	remote *wishlistSource
 }
 
 func newBooksService(cfg booksConfig, store *wishlistStore, scan func(context.Context) error) *booksService {
@@ -171,6 +173,11 @@ func (b *booksService) finish(ctx context.Context, j bookJob) {
 	delete(b.live, j.ID)
 	b.mu.Unlock()
 	logf("books: job %d imported → %s", j.ID, rel)
+	if b.remote != nil {
+		if wishID, _ := b.store.bookJobRemoteWish(j.ID); wishID != 0 {
+			go b.remote.reportBookDone(context.Background(), wishID)
+		}
+	}
 	if b.scan != nil && j.Kind == "audiobook" {
 		if err := b.scan(ctx); err != nil {
 			logf("books: navidrome scan: %v (picked up on the next scheduled scan)", err)

@@ -19,7 +19,8 @@ Links are Spotify track, album or playlist links; a pasted block of text is
 searched for links.
 
 - A track link answers `201` (or `200` if it was already wanted) with one
-  **entry**.
+  **entry**. A song the library already has answers `200` with
+  `"status": "inLibrary"` and isn't added.
 - An album or playlist link adds each track that isn't already in the library
   and answers with an **import**:
 
@@ -42,13 +43,16 @@ searched for links.
 ```json
 {
   "id": 12,
+  "owner": "ann",
   "kind": "track",                  // track | album | playlist
   "spotifyId": "…", "spotifyUrl": "…",
   "title": "…", "artist": "…", "album": "…",
   "coverUrl": "…",
   "status": "wanted",
+  "acquired": false,
   "createdAt": "2026-12-18T20:00:00Z",
-  "sourcePlaylistId": "…", "sourcePlaylistName": "…"
+  "sourcePlaylistId": "…", "sourcePlaylistName": "…",
+  "sharedWith": ["bob"], "sharedBy": "…" // see sharing below
 }
 ```
 
@@ -66,11 +70,17 @@ that came from one imported album or playlist.
 Body `{"acquired": true}`: the listener says they have it now ("Got it"). The
 entry is removed.
 
-### `GET /wishlist/arrivals?since=<RFC 3339>`
+### `GET /wishlist/arrivals?limit=50`
 
-Wished songs that have since appeared in the library:
-`{"arrivals": [{"title", "artist", "album", "songId", "albumId", "arrivedAt"}]}`.
+Wished songs that have since appeared in the library, newest first:
+`{"arrivals": [{"id", "title", "artist", "album", "albumArtist", "coverUrl", "spotifyUrl", "arrivedAt"}]}`.
 Home's "New in your library" uses it.
+
+### Sharing
+
+`POST /wishlist/{id}/share` and `POST /wishlist/share` with
+`{"user": "name", "remove": false}` share one entry, or the whole list, with
+another listener on the same server.
 
 ### Finding things to wish for
 
@@ -120,6 +130,8 @@ call sends `Authorization: Bearer <token>`.
 - `POST /integrations/wishes/{id}/check`: look for the item in the library
   now instead of waiting for the next periodic check. Answers
   `{"inLibrary": true|false}`.
+- `POST /integrations/wishes/{id}/done`: the item is in the library. For
+  wished playlists, which the check can't match song by song.
 - `GET /integrations/books`: every wanted book wish, with `owner`.
 - `POST /integrations/books/{id}/check`: same, for a book.
 - `POST /integrations/scan`: ask Navidrome to rescan the library.

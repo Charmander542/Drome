@@ -1,11 +1,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"io/fs"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -274,81 +271,6 @@ print(json.dumps({"title":g("title"),"artist":g("artist"),"albumartist":g("album
 	}
 }
 
-type placeCopyResult struct {
-	Action string `json:"action"`
-	Source string `json:"source"`
-	Dest   string `json:"dest"`
-	Remote string `json:"remote"`
-}
-
-func (w *downloadWorker) placeRecordingCopy(ctx context.Context, e *entry, src string) (*placeCopyResult, error) {
-	if w == nil || e == nil || src == "" {
-		return nil, fmt.Errorf("place recording: missing worker/entry/source")
-	}
-	bin := envOr("DROME_PLACE_RECORDING_BIN", "drome-place-recording")
-	if _, err := exec.LookPath(bin); err != nil {
-		candidates := []string{
-			"/usr/local/bin/drome-place-recording",
-			filepath.Join(filepath.Dir(w.cfg.RetagBin), "place_recording_copy.py"),
-			"place_recording_copy.py",
-			filepath.Join(filepath.Dir(w.cfg.SpotiflacBin), "place_recording_copy.py"),
-		}
-		found := ""
-		for _, c := range candidates {
-			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				found = c
-				break
-			}
-		}
-		if found == "" {
-			return nil, fmt.Errorf("place-recording binary not found (%s)", bin)
-		}
-		bin = found
-	}
-
-	albumArtist := e.AlbumArtist
-	if albumArtist == "" {
-		albumArtist = e.Artist
-	}
-	args := []string{
-		"--source", src,
-		"--music-dir", w.cfg.MusicDir,
-		"--title", e.Title,
-		"--artist", e.Artist,
-		"--album-artist", albumArtist,
-		"--album", e.Album,
-		"--upc", e.UPC,
-		"--isrc", e.ISRC,
-		"--cover-url", e.CoverURL,
-	}
-	if w.cfg.RemoteMusicDir != "" {
-		args = append(args, "--remote-music-dir", w.cfg.RemoteMusicDir)
-	}
-
-	var cmd *exec.Cmd
-	if strings.HasSuffix(bin, ".py") {
-		cmd = exec.CommandContext(ctx, "python3", append([]string{bin}, args...)...)
-	} else {
-		cmd = exec.CommandContext(ctx, bin, args...)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("place recording: %w: %s", err, truncate(strings.TrimSpace(string(out)), 500))
-	}
-	var res placeCopyResult
-	if jsonErr := json.Unmarshal(out, &res); jsonErr != nil {
-		// Script may have printed warnings before JSON — find the last object.
-		s := strings.TrimSpace(string(out))
-		if i := strings.LastIndex(s, "{"); i >= 0 {
-			_ = json.Unmarshal([]byte(s[i:]), &res)
-		}
-		if res.Action == "" {
-			return nil, fmt.Errorf("place recording: bad json: %v (%s)", jsonErr, truncate(s, 300))
-		}
-	}
-	return &res, nil
-}
-
 // recordingOwnedOnAlbum reports whether the library already has this recording
 // under the destination album (skip download + skip place-copy).
 func recordingOwnedOnAlbum(musicDir string, q recordingQuery) bool {
@@ -357,7 +279,7 @@ func recordingOwnedOnAlbum(musicDir string, q recordingQuery) bool {
 }
 
 // recordingExistsElsewhere reports whether audio exists but under another album
-// (caller should place a tagged copy instead of SpotiFLAC).
+// (the same recording on a different release).
 func recordingExistsElsewhere(musicDir string, q recordingQuery) *libraryRecording {
 	hit := findLibraryRecording(musicDir, q)
 	if hit == nil || hit.SameAlbum {

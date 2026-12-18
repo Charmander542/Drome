@@ -53,8 +53,8 @@ Error: %s
 
 Investigate on this host and fix the root cause:
 1. Check live logs: docker logs drome-server --since 2h | grep 'id=%d'
-2. Check the entry row in data/drome-server/drome.db and any file under /srv/storage/Media/Music for this track.
-3. Classify: provider unavailable (genuinely not on TIDAL/Qobuz/Amazon/Deezer), transient infra, or a code bug in server/ (download.go, download-entry.sh, retag.py, lyrics/genre steps).
+2. Check the job row in data/drome-fulfiller/fulfiller.db and any file under /srv/storage/Media/Music for this track.
+3. Classify: provider unavailable (genuinely not on TIDAL/Qobuz/Amazon/Deezer), transient infra, or a code bug in fulfiller/ (download.go, download-entry.sh, retag.py, lyrics/genre steps).
 4. If it is a code bug: make the minimal fix on a new branch cursor/download-incident-%d, add/adjust tests, run the server Go tests, rebuild and redeploy drome-server (docker compose build/up drome-server), then requeue this entry and verify it completes (or fails with a clearer, correct reason).
 5. If the track is genuinely unavailable everywhere, leave the entry failed with a clear status message — do not force a lossy/junk file into the library.
 6. Never delete or overwrite the protected Father Stretch custom tracks, and never accept WebM-as-.opus or other junk audio as success.
