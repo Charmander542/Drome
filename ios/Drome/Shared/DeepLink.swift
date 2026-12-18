@@ -165,7 +165,7 @@ enum DeepLink {
 
     @MainActor
     static func open(_ url: URL, env: AppEnvironment) {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         if url.scheme == "drome", url.host == "identify" {
             IdentifyCenter.shared.present()
             return

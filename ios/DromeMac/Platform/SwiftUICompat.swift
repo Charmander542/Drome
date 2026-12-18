@@ -122,7 +122,9 @@ extension View {
     }
 }
 
-enum NavigationBarDrawerDisplayMode {
+/// SearchFieldPlacement's own drawer modes are iPhone-only, so the Mac's
+/// `navigationBarDrawer(displayMode:)` takes this instead.
+enum MacNavigationBarDrawerDisplayMode {
     case automatic, always
 }
 
@@ -130,8 +132,30 @@ extension SearchFieldPlacement {
     /// The iPhone's pull-down search field sits in the Mac window's toolbar.
     static var navigationBarDrawer: SearchFieldPlacement { .toolbar }
 
-    static func navigationBarDrawer(displayMode: NavigationBarDrawerDisplayMode) -> SearchFieldPlacement {
+    static func navigationBarDrawer(displayMode: MacNavigationBarDrawerDisplayMode) -> SearchFieldPlacement {
         .toolbar
+    }
+}
+
+// MARK: - Hover and container backgrounds
+
+extension View {
+    /// Mac pointers don't lift or highlight what they pass over, so there's
+    /// no iPad-style hover effect to turn off.
+    func hoverEffectDisabled(_ disabled: Bool = true) -> some View {
+        self
+    }
+}
+
+/// iOS's navigation-container background. A Mac window draws its own, so
+/// clearing it (as the full players do) leaves the window alone.
+struct MacNavigationContainerPlacement: Sendable {
+    static let navigation = MacNavigationContainerPlacement()
+}
+
+extension View {
+    func containerBackground<S: ShapeStyle>(_ style: S, for container: MacNavigationContainerPlacement) -> some View {
+        self
     }
 }
 #endif

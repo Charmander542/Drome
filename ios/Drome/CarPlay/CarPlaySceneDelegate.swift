@@ -3380,10 +3380,3 @@ final class CarPlaySceneDelegate: UIResponder,
         return SearchResult3(artist: artists, album: result.album, song: result.song)
     }
 }
-
-extension Notification.Name {
-    /// Focus the iPhone Search field so CarPlay can mirror a real QWERTY keyboard.
-    static let dromeFocusCarPlaySearch = Notification.Name("drome.focusCarPlaySearch")
-    /// CarPlay observes this while mirroring; `userInfo["query"]` is a String.
-    static let dromeCarPlaySearchQuery = Notification.Name("drome.carPlaySearchQuery")
-}

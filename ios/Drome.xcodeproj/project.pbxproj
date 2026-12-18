@@ -317,7 +317,6 @@
 				CarPlay/CarPlayTemplateDump.swift,
 				CarPlay/DromeExceptionCatcher.m,
 				Info.plist,
-				Shared/MessagesShareBridge.swift,
 				Shared/SongIMessage.swift,
 				Shared/SongShare.swift,
 				Shared/WatchBridge/PhoneWatchSession.swift,

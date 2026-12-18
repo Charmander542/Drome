@@ -46,6 +46,7 @@ final class AVAudioSession: NSObject, @unchecked Sendable {
         static let allowBluetoothA2DP = CategoryOptions(rawValue: 0x20)
         static let allowAirPlay = CategoryOptions(rawValue: 0x40)
         static let overrideMutedMicrophoneInterruption = CategoryOptions(rawValue: 0x80)
+        static let bluetoothHighQualityRecording = CategoryOptions(rawValue: 1 << 19)
     }
 
     struct SetActiveOptions: OptionSet, Sendable {
@@ -219,4 +220,7 @@ let AVAudioSessionInterruptionWasSuspendedKey = "AVAudioSessionInterruptionWasSu
 let AVAudioSessionRouteChangeReasonKey = "AVAudioSessionRouteChangeReasonKey"
 let AVAudioSessionRouteChangePreviousRouteKey = "AVAudioSessionRouteChangePreviousRouteKey"
 let AVAudioSessionSilenceSecondaryAudioHintTypeKey = "AVAudioSessionSilenceSecondaryAudioHintTypeKey"
+/// The Objective-C names some code uses for the route types.
+typealias AVAudioSessionRouteDescription = AVAudioSession.RouteDescription
+typealias AVAudioSessionPortDescription = AVAudioSession.PortDescription
 #endif

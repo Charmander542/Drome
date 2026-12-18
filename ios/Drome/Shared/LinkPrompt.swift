@@ -38,7 +38,7 @@ enum LinkPrompt {
             alert.informativeText = message
             alert.addButton(withTitle: "OK")
             if let window = NSApp.keyWindow ?? NSApp.mainWindow {
-                alert.beginSheetModal(for: window)
+                alert.beginSheetModal(for: window) { _ in }
             } else {
                 alert.runModal()
             }

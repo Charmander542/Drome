@@ -250,6 +250,8 @@ final class AppEnvironment: ObservableObject {
         NotificationCenter.default.post(name: .dromeSessionChanged, object: nil)
         #if os(iOS)
         PhoneWatchSession.shared.pushFromStoredSnapshot()
+        #endif
+        #if os(iOS) || os(macOS)
         consumePendingDeepLink()
         #endif
     }
@@ -262,7 +264,7 @@ final class AppEnvironment: ObservableObject {
         NotificationCenter.default.post(name: .dromeSessionChanged, object: nil)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     func handleDeepLink(_ url: URL) {
         pendingDeepLink = url
         isHandlingDeepLink = true
@@ -501,6 +503,7 @@ final class AppEnvironment: ObservableObject {
             session: session)
     }
 
+    #if os(iOS)
     /// Instant Mix / Song Radio kicked off from Apple Watch.
     func startWatchSongRadio() async {
         guard let session else { return }
@@ -522,6 +525,7 @@ final class AppEnvironment: ObservableObject {
         PhoneWatchSession.shared.broadcast(
             session: session, database: database, priority: .full)
     }
+    #endif
 
     /// A shared album opens its page (when it's on this server).
     private func openSharedAlbum(_ id: String, session: AppSession) async {

@@ -23,6 +23,10 @@ extension Notification.Name {
     /// now (e.g. the app switched between the home and away address).
     /// `RemoteImage` views without a picture try again.
     static let dromeImagesShouldRetry = Notification.Name("drome.imagesShouldRetry")
+    /// Focus the iPhone Search field so CarPlay can mirror a real QWERTY keyboard.
+    static let dromeFocusCarPlaySearch = Notification.Name("drome.focusCarPlaySearch")
+    /// CarPlay observes this while mirroring; `userInfo["query"]` is a String.
+    static let dromeCarPlaySearchQuery = Notification.Name("drome.carPlaySearchQuery")
 }
 
 #if !os(tvOS)

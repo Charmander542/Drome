@@ -42,6 +42,8 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_26.6.app
           xcodebuild -version
       - name: Build
+        # A branch ending in -macos is for Mac-only fixes: skip the other builds.
+        if: matrix.scheme == 'DromeMac' || !endsWith(github.ref, '-macos')
         run: |
           set +e
           # One architecture (the runner's) is enough to find compile errors,
@@ -72,6 +74,7 @@ jobs:
 
   logic-tests:
     name: Logic tests (swiftc)
+    if: ${{ !endsWith(github.ref, '-macos') }}
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:

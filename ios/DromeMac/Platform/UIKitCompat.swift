@@ -108,7 +108,7 @@ extension Image {
 
 extension ImageRenderer {
     /// UIKit's name for the rendered bitmap.
-    var uiImage: NSImage? { nsImage }
+    @MainActor var uiImage: NSImage? { nsImage }
 }
 
 /// UIKit's image renderer: a top-left-origin context like UIKit's, drawn into
