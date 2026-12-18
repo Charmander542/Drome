@@ -27,7 +27,6 @@ struct HomeView: View {
     @State private var showTuneSheet = false
     @State private var screen = ScreenMetrics.window
     @StateObject private var handoffs = HandoffInbox()
-    @StateObject private var housemates = HousematesShelf()
     @StateObject private var shelves = HomeShelves()
     @Environment(\.scenePhase) private var scenePhase
     /// Home stays mounted behind the other tabs (MainTabView's ZStack), so
@@ -72,8 +71,7 @@ struct HomeView: View {
                         onRetry: { Task { await loadMixes(force: true) } },
                         inbox: handoffs,
                         inboxCard: handoffs.card,
-                        inboxUnseen: handoffs.unseen,
-                        mixtapes: housemates.mixtapes
+                        inboxUnseen: handoffs.unseen
                     )
 
                     if !recentEntries.isEmpty {
@@ -83,13 +81,6 @@ struct HomeView: View {
                             dailyMixes: visibleMixes)
                     } else if isLoading {
                         HomeRailPlaceholder(title: "Continue")
-                    }
-
-                    // Opt-in housemates: what other people on the server have been playing.
-                    ForEach(housemates.housemates) { person in
-                        HorizontalSongRail(
-                            title: "What \(person.displayName)'s been playing",
-                            songs: person.plays.map(\.song))
                     }
 
                     if !homePlaylists.isEmpty {
@@ -184,7 +175,6 @@ struct HomeView: View {
             // Pick up songs sent while the app was in the background.
             guard phase == .active else { return }
             Task { await handoffs.refresh(session.wishlist, sessionKey: session.account.userKey) }
-            Task { await housemates.refresh(session) }
             // "New in your library" used to load once per launch; songs added
             // while the app stayed alive never showed up. The 60s cache
             // throttle in loadHome keeps this cheap.
@@ -262,10 +252,7 @@ struct HomeView: View {
             .presentationDragIndicator(.visible)
             .presentationBackground(Color.black)
         }
-        .sheet(isPresented: $showSettings, onDismiss: {
-            // Sharing may have just been turned on or off.
-            Task { await housemates.refresh(session) }
-        }) {
+        .sheet(isPresented: $showSettings) {
             SettingsView()
                 .dromeSession(session)
                 .environmentObject(env)
@@ -323,12 +310,10 @@ struct HomeView: View {
         async let home: Void = loadHome(force: force)
         async let mixes: Void = loadMixes(force: force)
         async let inbox: Void = handoffs.refresh(session.wishlist, sessionKey: session.account.userKey)
-        async let shelf: Void = housemates.refresh(session)
         async let library: Void = shelves.load(session, force: force)
         await home
         await mixes
         await inbox
-        await shelf
         await library
         refreshTunePrompt()
     }

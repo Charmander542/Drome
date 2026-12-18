@@ -161,7 +161,8 @@ CREATE TABLE IF NOT EXISTS playlist_mirrors (
 		db.Close()
 		return nil, err
 	}
-	if err := store.migrateHousemates(); err != nil {
+	// Housemates (shared plays) was removed; drop what it stored.
+	if _, err := db.Exec(`DROP TABLE IF EXISTS shared_plays; DROP TABLE IF EXISTS shared_plays_hidden`); err != nil {
 		db.Close()
 		return nil, err
 	}

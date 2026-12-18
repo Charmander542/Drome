@@ -58,7 +58,6 @@ func (s *server) routes() http.Handler {
 	s.registerMixRoutes(mux)
 	s.registerLyricsRoutes(mux)
 	s.registerHandoffRoutes(mux)
-	s.registerHousemateRoutes(mux)
 	s.registerSingalongRoutes(mux)
 	s.registerBookRoutes(mux)
 	s.registerArrivalRoutes(mux)
