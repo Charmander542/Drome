@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.repository == 'Charmander542/Boop'
     name: Build number
     runs-on: ubuntu-latest
     outputs:
@@ -52,6 +53,7 @@ jobs:
           echo "matrix=$(jq -c --arg p "$pick" '[.[] | select($p == "all" or .key == $p)]' <<<"$all")" >> "$GITHUB_OUTPUT"
 
   upload:
+    if: github.repository == 'Charmander542/Boop'
     name: ${{ matrix.name }}
     needs: prepare
     # Same image as apple-build.yml (Xcode 26.6 on Intel).

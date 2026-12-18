@@ -1,0 +1,52 @@
+# Private repo only (this file is left out of the public mirror).
+# Pushes a snapshot of everything except private/ to the public Boop repo,
+# where the Apple CI and TestFlight run.
+name: Publish to Boop
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-boop
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Charmander542/Drome'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - name: Snapshot without private files
+        run: |
+          rm -rf src/.git src/private src/.github/workflows/publish-boop.yml
+          # Refuse to publish anything that looks like acquisition code.
+          if grep -rIl -i -E 'mornye|spotiflac|qbittorrent|jackett|torznab|prowlarr' src; then
+            echo "::error::Private terms found in the public snapshot (files above)."
+            exit 1
+          fi
+      - name: Push to Boop
+        env:
+          BOOP_DEPLOY_KEY: ${{ secrets.BOOP_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$BOOP_DEPLOY_KEY" > ~/.ssh/boop && chmod 600 ~/.ssh/boop
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/boop -o IdentitiesOnly=yes"
+          url=git@github.com:Charmander542/Boop.git
+          if git ls-remote --exit-code --heads "$url" main >/dev/null; then
+            git clone --depth 1 --branch main "$url" boop
+          else
+            git init -b main boop && git -C boop remote add origin "$url"
+          fi
+          find boop -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a src/. boop/
+          cd boop
+          git add -A
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git -c user.name="Boop" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Update Boop ($(date -u +%Y-%m-%d))"
+          git push origin main

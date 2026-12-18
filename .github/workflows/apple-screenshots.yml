@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   mac:
+    if: github.repository == 'Charmander542/Boop'
     name: Mac screenshots
     runs-on: macos-26-intel
     timeout-minutes: 60
@@ -36,6 +37,7 @@ jobs:
           retention-days: 7
 
   ipad:
+    if: github.repository == 'Charmander542/Boop'
     name: iPad screenshots
     runs-on: macos-26-intel
     timeout-minutes: 60
