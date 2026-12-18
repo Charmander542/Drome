@@ -61,14 +61,26 @@ enum NowPlayingPresenter {
     }
 }
 
+@MainActor
 enum PlaylistPresenter {
     static let playlistIDKey = "playlistId"
 
+    /// The playlist last asked for, kept until a Library page takes it. The
+    /// notification alone can miss: the iPad / Mac sidebar mounts one page at
+    /// a time, and the phone's Library tab may not have been opened yet.
+    private(set) static var pending: String?
+
     static func open(playlistId: String) {
+        pending = playlistId
         NotificationCenter.default.post(
             name: .dromeOpenPlaylist,
             object: nil,
             userInfo: [playlistIDKey: playlistId])
+    }
+
+    static func consume() -> String? {
+        defer { pending = nil }
+        return pending
     }
 }
 

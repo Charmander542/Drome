@@ -33,4 +33,6 @@ shoot nowplaying home false -UITestOpenNowPlaying
 shoot artists artists false
 shoot album albums false -UITestOpenAlbum
 shoot artist artists false -UITestOpenArtist
+shoot playlist playlists false -UITestOpenPlaylist
+shoot songs songs false
 ls -la "$OUT"

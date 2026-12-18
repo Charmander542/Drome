@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The signed-in window on iPad (regular width) and Mac: Boop's sidebar, the
 /// page, Up Next on the right when open, and the player bar across the foot.
@@ -139,7 +142,7 @@ struct WideRootView: View {
                 toggleQueue()
             }
             .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
-                select(.playlists)
+                showPlaylistsForLink()
             }
             .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenSection)) { note in
                 openListenSection(named: note.object as? String)
@@ -228,6 +231,11 @@ struct WideRootView: View {
         if arguments.contains("-UITestOpenNowPlaying") {
             fullPlayer = .music
         }
+        if arguments.contains("-UITestOpenPlaylist") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                PlaylistPresenter.open(playlistId: UITestLibraryFixtures.playlistID)
+            }
+        }
         var opened: LibraryDestination?
         if arguments.contains("-UITestOpenAlbum") {
             opened = .album(SongNavigation.AlbumRoute(song: UITestLibraryFixtures.song))
@@ -256,6 +264,14 @@ struct WideRootView: View {
         } else {
             storedSection = picked.rawValue
         }
+    }
+
+    /// A playlist link: show the Playlists page, which opens it. Not
+    /// select(), which pops the row you're on to its root and would drop the
+    /// playlist the page is opening.
+    private func showPlaylistsForLink() {
+        if fullPlayer != nil { fullPlayer = nil }
+        if section != .playlists { storedSection = WideSection.playlists.rawValue }
     }
 
     private func toggleQueue() {
@@ -455,7 +471,10 @@ extension View {
     @ViewBuilder
     func macWindowToolbarHidden(_ hidden: Bool) -> some View {
         #if os(macOS)
-        toolbar(hidden ? .hidden : .automatic, for: .windowToolbar)
+        // AppKit's toolbar visibility, not SwiftUI's `.toolbar(.hidden, for:
+        // .windowToolbar)`: that hides the whole title bar, traffic lights
+        // included, so the full player left no way to close the window.
+        background(MacToolbarVisibility(hidden: hidden))
         #else
         self
         #endif
@@ -502,3 +521,23 @@ extension Notification.Name {
     /// Up Next (⌥⌘U) from the Mac's View menu.
     static let boopToggleUpNext = Notification.Name("boop.toggleUpNext")
 }
+
+#if os(macOS)
+/// Hides the window's toolbar items (the page's back button and menus) under
+/// the full player while keeping the title bar and its window buttons.
+private struct MacToolbarVisibility: NSViewRepresentable {
+    var hidden: Bool
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let hidden = hidden
+        // The view joins its window after the first update.
+        DispatchQueue.main.async {
+            guard let window = view.window, let toolbar = window.toolbar,
+                  toolbar.isVisible == hidden else { return }
+            toolbar.isVisible = !hidden
+        }
+    }
+}
+#endif

@@ -190,6 +190,8 @@ struct LibraryView: View {
             await importLegacyLibraryIndexIfNeeded()
             await hydratePlaylistsFromCache()
             await ensureActiveTabReady(forceNetwork: false)
+            // A playlist link that came in before this page was on screen.
+            await openPendingPlaylist()
         }
         .task(id: filter) {
             await ensureActiveTabReady(forceNetwork: false)
@@ -226,11 +228,8 @@ struct LibraryView: View {
                 await ensureActiveTabReady(forceNetwork: false)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { note in
-            guard let id = note.userInfo?[PlaylistPresenter.playlistIDKey] as? String,
-                  !id.isEmpty else { return }
-            filter = .playlists
-            Task { await openPlaylist(id: id) }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
+            Task { await openPendingPlaylist() }
         }
         .navigationDestination(item: $openedPlaylist) { playlist in
             PlaylistDetailView(playlistID: playlist.id, placeholder: playlist) { kind in
@@ -985,7 +984,7 @@ struct LibraryView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 if let count = artist.albumCount {
-                    Text("\(count) albums")
+                    Text(count == 1 ? "1 album" : "\(count) albums")
                         .font(.caption)
                         .foregroundStyle(DromeTheme.muted)
                         .lineLimit(1)
@@ -1037,7 +1036,7 @@ struct LibraryView: View {
                                                 Text(artist.name).font(DromeTheme.rowTitle)
                                                     .foregroundStyle(.white)
                                                 if let count = artist.albumCount {
-                                                    Text("\(count) albums")
+                                                    Text(count == 1 ? "1 album" : "\(count) albums")
                                                         .font(.caption)
                                                         .foregroundStyle(DromeTheme.muted)
                                                 }
@@ -2443,6 +2442,15 @@ struct LibraryView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Opens the playlist a link or widget asked for, if this page shows
+    /// playlists (the sidebar's Albums page leaves it for the Playlists one).
+    private func openPendingPlaylist() async {
+        guard fixedFilter == nil || fixedFilter == .playlists,
+              let id = PlaylistPresenter.consume(), !id.isEmpty else { return }
+        filter = .playlists
+        await openPlaylist(id: id)
     }
 
     private func openPlaylist(id: String) async {

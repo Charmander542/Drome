@@ -68,4 +68,5 @@ shoot landscape-home home false
 shoot landscape-albums albums true
 shoot landscape-nowplaying home false -UITestOpenNowPlaying
 shoot landscape-album albums false -UITestOpenAlbum
+shoot landscape-playlist playlists false -UITestOpenPlaylist
 ls -la "$OUT"
