@@ -26,7 +26,6 @@ enum CloudSettingsPolicy {
         "audiobooks.sort", "audiobooks.hideFinished", "podcast.playbackSpeed",
         "karaoke.guide", "karaoke.difficulty",
         "arcade.useChoices", "arcade.partyNames",
-        "concerts.ticketmaster.apiKey", "concerts.setupCardHidden",
     ]
 
     /// Per-account library choices, keyed by account (and playlist / vibe / song).

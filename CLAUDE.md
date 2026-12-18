@@ -113,9 +113,6 @@ ios/scripts/run-listen-cards-tests.sh
 # Radio directory (stream cleanup, dedupe, shelves, labels)
 ios/scripts/run-radio-directory-tests.sh
 
-# Concerts (artist matching, Ticketmaster / MusicBrainz / companion parsing, dates, distance)
-ios/scripts/run-concerts-tests.sh
-
 # Recommended podcasts and audiobooks (Apple genres, title / author matching, chart parsing, pick pipelines)
 ios/scripts/run-listen-recs-tests.sh
 

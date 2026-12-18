@@ -342,7 +342,7 @@ struct WideRootView: View {
                 DownloadsView()
             case .wishlist:
                 WishlistView()
-            case .podcasts, .books, .meditate, .radio, .concerts, .arcade:
+            case .podcasts, .books, .meditate, .radio, .arcade:
                 ListenView(fixedSection: section.listenSection)
                     .environmentObject(podcastManager)
                     .environmentObject(podcastPlayer)

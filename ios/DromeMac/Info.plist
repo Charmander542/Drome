@@ -33,9 +33,9 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Boop listens for a few seconds to identify the song playing around you, and hears your singing in Karaoke to score it on this Mac.</string>
 	<key>NSLocationUsageDescription</key>
-	<string>Boop uses your approximate location for weather mixes, local radio stations and concerts near you.</string>
+	<string>Boop uses your approximate location for weather mixes and local radio stations near you.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Boop uses your approximate location for weather mixes, local radio stations and concerts near you.</string>
+	<string>Boop uses your approximate location for weather mixes and local radio stations near you.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Boop listens to an audiobook's narration, never to you, to follow along in the book's text.</string>
 </dict>

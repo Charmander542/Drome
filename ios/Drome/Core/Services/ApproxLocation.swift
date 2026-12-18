@@ -2,8 +2,8 @@
 import CoreLocation
 import Foundation
 
-/// Approximate location for "near you" features (local radio stations,
-/// concerts). Reduced accuracy only, and it never prompts on its own: call
+/// Approximate location for "near you" features (local radio stations).
+/// Reduced accuracy only, and it never prompts on its own: call
 /// `requestAccess()` from a tap that needs it. Weather keeps its own fetcher.
 @MainActor
 final class ApproxLocation: NSObject, ObservableObject, CLLocationManagerDelegate {

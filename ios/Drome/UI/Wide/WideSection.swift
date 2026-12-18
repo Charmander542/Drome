@@ -8,7 +8,7 @@ import SwiftUI
 enum WideSection: String, Hashable, CaseIterable, Identifiable {
     case home, search
     case playlists, artists, albums, songs, genres, topRated, downloads, wishlist
-    case podcasts, books, meditate, radio, concerts, arcade
+    case podcasts, books, meditate, radio, arcade
     case settings
 
     var id: String { rawValue }
@@ -17,7 +17,7 @@ enum WideSection: String, Hashable, CaseIterable, Identifiable {
     static let library: [WideSection] = [
         .playlists, .artists, .albums, .songs, .genres, .topRated, .downloads, .wishlist,
     ]
-    static let listen: [WideSection] = [.podcasts, .books, .meditate, .radio, .concerts, .arcade]
+    static let listen: [WideSection] = [.podcasts, .books, .meditate, .radio, .arcade]
 
     var title: String {
         switch self {
@@ -35,7 +35,6 @@ enum WideSection: String, Hashable, CaseIterable, Identifiable {
         case .books: return "Books"
         case .meditate: return "Meditate"
         case .radio: return "Radio"
-        case .concerts: return "Concerts"
         case .arcade: return "Arcade"
         case .settings: return "Settings"
         }
@@ -57,7 +56,6 @@ enum WideSection: String, Hashable, CaseIterable, Identifiable {
         case .books: return "book.closed.fill"
         case .meditate: return "leaf.fill"
         case .radio: return "dot.radiowaves.left.and.right"
-        case .concerts: return "ticket.fill"
         case .arcade: return "gamecontroller.fill"
         case .settings: return "gearshape.fill"
         }
@@ -82,7 +80,6 @@ enum WideSection: String, Hashable, CaseIterable, Identifiable {
         case .books: return .books
         case .meditate: return .meditate
         case .radio: return .radio
-        case .concerts: return .concerts
         case .arcade: return .arcade
         default: return nil
         }
@@ -100,7 +97,7 @@ enum WideSection: String, Hashable, CaseIterable, Identifiable {
         case .home, .settings: return .home
         case .search: return .search
         case .playlists, .artists, .albums, .songs, .genres, .topRated, .downloads, .wishlist: return .library
-        case .podcasts, .books, .meditate, .radio, .concerts, .arcade: return .podcasts
+        case .podcasts, .books, .meditate, .radio, .arcade: return .podcasts
         }
     }
 

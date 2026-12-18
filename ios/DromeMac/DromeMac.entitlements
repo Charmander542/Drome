@@ -12,7 +12,7 @@
 	<!-- Identify and Karaoke. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
-	<!-- Weather mixes, local radio and concerts. -->
+	<!-- Weather mixes and local radio. -->
 	<key>com.apple.security.personal-information.location</key>
 	<true/>
 	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
