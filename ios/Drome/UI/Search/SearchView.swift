@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 struct SearchView: View {
     private enum Source: String, CaseIterable {
@@ -1536,6 +1538,18 @@ private struct AnyShape: Shape {
     func path(in rect: CGRect) -> Path { builder(rect) }
 }
 
+#if os(macOS)
+/// The Mac search field has no system Cancel button or translucent bar to
+/// patch, so both UIKit bridges are empty there.
+private struct SearchCancelBridge: View {
+    var onCancel: () -> Void
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+
+private struct SearchChromeOpaqueFix: View {
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+#else
 /// Hooks the system search Cancel / far-right ✕ so empty Recently Searched
 /// (keyboard already down) still returns to Browse Genres when SwiftUI’s
 /// `isPresented` binding doesn’t flip.
@@ -1703,3 +1717,4 @@ private struct SearchChromeOpaqueFix: UIViewRepresentable {
         }
     }
 }
+#endif

@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 
 struct QueueView: View {
     @EnvironmentObject private var player: PlayerEngine
@@ -228,6 +230,56 @@ struct QueueView: View {
     }
 }
 
+#if os(macOS)
+/// Close for the queue sheet. The Mac has no navigation-bar bridging
+/// quirks, so it is a plain SwiftUI button with the same label and id.
+private struct QueueSheetCloseButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .semibold))
+        }
+        .help("Close")
+        .accessibilityLabel("Close")
+        .accessibilityIdentifier("drome.queue.close")
+    }
+}
+
+private struct HandleDrag {
+    var id: UUID
+    var origin: Int
+    var inUserQueue: Bool
+}
+
+/// The grip reorders with a plain drag on the Mac: lists there scroll with
+/// the wheel / trackpad, so a drag never competes with scrolling.
+private struct QueueDragHandle: View {
+    var onBegan: () -> Void
+    var onChanged: (CGFloat) -> Void
+    var onEnded: () -> Void
+    @State private var dragging = false
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        if !dragging {
+                            dragging = true
+                            onBegan()
+                        }
+                        onChanged(value.translation.height)
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        onEnded()
+                    })
+    }
+}
+#else
 /// Close for the queue sheet.
 ///
 /// Sleep, EQ, and Connect use `DromeSheetCloseButton` on a plain
@@ -517,3 +569,4 @@ private final class AttachView: UIView {
         }
     }
 }
+#endif
