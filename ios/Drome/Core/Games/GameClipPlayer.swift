@@ -35,47 +35,26 @@ final class GameClipPlayer: ObservableObject {
     private let streamURL: (String) -> URL?
     private var slots: [String: Slot] = [:]
     private var order: [String] = []
-    /// The song the last `play` was for (which card is playing).
-    private(set) var activeID: String?
+    private var activeID: String?
     private var observer: Any?
     private weak var observed: AVPlayer?
     private var watchdog: Task<Void, Never>?
     private var starter: Task<Void, Never>?
     /// Times this clip went back to its start after playing from short of it.
     private var reseeks = 0
-    /// How far from the clip start a seek may land.
-    private static let landingSlack = 0.08
 
     init(streamURL: @escaping (String) -> URL?) {
         self.streamURL = streamURL
     }
 
-    /// Starts loading clips ahead of time. Keeps the last few players alive
-    /// (the ones asked for most recently, so a song still on screen stays).
+    /// Starts loading clips ahead of time. Keeps the last few players alive.
     func prepare(_ tracks: [GameTrack]) {
-        for track in tracks {
-            if slots[track.id] != nil {
-                order.removeAll { $0 == track.id }
-                order.append(track.id)
-                continue
-            }
+        for track in tracks where slots[track.id] == nil {
             guard let url = streamURL(track.id) else { continue }
-            // Precise timing: without it, seeks in VBR MP3 and FLAC are
-            // estimated from a byte offset that changes as more of the file
-            // loads, so the same clip started in a slightly different spot
-            // each time and a replay gave away more of the song.
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 24
             let player = AVPlayer(playerItem: item)
-            // Kept on so a clip that runs out of audio waits for more
-            // (with it off, AVPlayer plays on through the gap as silence).
-            // Starting is handled by `start`, which waits for exactly the
-            // clip's seconds and then plays immediately: left to itself,
-            // AVPlayer waits until the rest of the *song* can play without
-            // stalling, which on a link slower than the file's bitrate
-            // (lossless, away from home) held a replay of an already-heard
-            // clip until the watchdog failed it.
             player.automaticallyWaitsToMinimizeStalling = true
             slots[track.id] = Slot(player: player, start: track.clipStart)
             order.append(track.id)
@@ -112,31 +91,11 @@ final class GameClipPlayer: ObservableObject {
         }
         watchdog?.cancel()
         watchdog = Task { @MainActor [weak self] in
-            // Precise timing reads all of an MP3 or FLAC before the song is
-            // ready (that's what lands the clip on the right second), which
-            // on a slow link takes a while: up to 25s while preparing. Once
-            // ready, it gives up after 9s only if audio stopped arriving.
-            let began = Date()
-            var lastLoaded = 0.0
-            var lastGrowth = Date()
-            while true {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let self, !Task.isCancelled, self.activeID == track.id, self.state == .loading else { return }
-                let loaded = Self.loadedSeconds(slot.player.currentItem)
-                if loaded > lastLoaded + 0.05 {
-                    lastLoaded = loaded
-                    lastGrowth = Date()
-                }
-                let waited = Date().timeIntervalSince(began)
-                let ready = slot.player.currentItem?.status == .readyToPlay
-                let stuck = Date().timeIntervalSince(lastGrowth) > 3
-                if waited >= 25 || (ready && waited >= 9 && stuck) {
-                    self.starter?.cancel()
-                    slot.player.pause()
-                    self.state = .failed
-                    return
-                }
-            }
+            try? await Task.sleep(nanoseconds: 9_000_000_000)
+            guard let self, !Task.isCancelled, self.activeID == track.id, self.state == .loading else { return }
+            self.starter?.cancel()
+            slot.player.pause()
+            self.state = .failed
         }
     }
 
@@ -158,47 +117,11 @@ final class GameClipPlayer: ObservableObject {
         if duration.isFinite, duration > slot.start + 1 {
             length = min(length, duration - slot.start)
         }
-        // The item stops itself exactly at the clip's end, so every play of
-        // a 1s clip is the same 1s (a timer pausing it overshoots a little,
-        // and by a different amount each time).
-        item.forwardPlaybackEndTime = CMTime(seconds: slot.start + length, preferredTimescale: 600)
         let target = CMTime(seconds: slot.start, preferredTimescale: 600)
-        for _ in 0..<3 {
-            _ = await slot.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-            guard !Task.isCancelled, activeID == trackID, state == .loading else { return }
-            if abs(slot.player.currentTime().seconds - slot.start) <= Self.landingSlack { break }
-        }
-        // Play once the clip's opening seconds are in: all of a 1s or 2s
-        // guessing clip, so it never stalls partway (a gap mid-clip changes
-        // what you hear). Longer clips start sooner and ride out stalls.
-        let need = min(length, 2) + 0.25
-        while !Self.buffered(item, from: slot.start, seconds: need) {
-            try? await Task.sleep(nanoseconds: 40_000_000)
-            guard !Task.isCancelled, activeID == trackID, state == .loading else { return }
-        }
-        // Warm the audio pipeline so play() starts on time, every time.
-        if slot.player.status == .readyToPlay, slot.player.rate == 0 {
-            _ = await slot.player.preroll(atRate: 1)
-            guard !Task.isCancelled, activeID == trackID, state == .loading else { return }
-        }
-        // If it still didn't land, `tick` sends it back to the clip start.
-        slot.player.playImmediately(atRate: 1)
-    }
-
-    /// Total seconds loaded so far, for telling a slow download from a dead one.
-    private static func loadedSeconds(_ item: AVPlayerItem?) -> Double {
-        (item?.loadedTimeRanges ?? []).reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
-    }
-
-    /// Whether `seconds` from `start` are loaded (or the song ends first).
-    private static func buffered(_ item: AVPlayerItem, from start: Double, seconds: Double) -> Bool {
-        var end = start + seconds
-        let duration = item.duration.seconds
-        if duration.isFinite, duration > 0 { end = min(end, duration - 0.05) }
-        return item.loadedTimeRanges.contains { value in
-            let range = value.timeRangeValue
-            return range.start.seconds <= start + 0.05 && range.end.seconds >= end
-        }
+        _ = await slot.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        guard !Task.isCancelled, activeID == trackID, state == .loading else { return }
+        // If that seek didn't land, `tick` sends it back to the clip start.
+        slot.player.play()
     }
 
     /// Stops the clip early (a guess came in, or the round moved on).
@@ -284,7 +207,7 @@ final class GameClipPlayer: ObservableObject {
         guard state == .playing else { return }
         // Playing from short of the clip (a seek that didn't land) would
         // give away the song's opening: go back to the clip start.
-        if time < start - Self.landingSlack {
+        if time < start - 0.3 {
             reseeks += 1
             if reseeks > 2 {
                 player.pause()
@@ -304,7 +227,6 @@ final class GameClipPlayer: ObservableObject {
         // and it never leaves the state at .playing.
         if time - start >= length || player.timeControlStatus == .paused {
             player.pause()
-            elapsed = length
             pulse = 0
             state = .finished
         }

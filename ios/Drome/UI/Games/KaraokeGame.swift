@@ -57,9 +57,6 @@ final class KaraokeGameModel: ObservableObject {
     @Published private(set) var result: KaraokeResult?
     @Published private(set) var players: [PlayerScore] = []
     @Published private(set) var lyrics: [LRCParser.Line] = []
-    /// The sync set for this song in the player's lyrics, added to the clock
-    /// the lyrics read (as the player does).
-    @Published private(set) var lyricsOffsetMs = 0
     @Published private(set) var xpEarned = 0
     @Published private(set) var newBest = false
     @Published private(set) var hasArtistVoice = false
@@ -80,9 +77,6 @@ final class KaraokeGameModel: ObservableObject {
     var artistName: String { launch.song.artist ?? "" }
     var isLive: Bool { phase == .singing || phase.isCountdown }
     var nowMs: Double { phase == .singing || isPaused ? engine.heardMs : 0 }
-
-    /// Where the lyrics are: the heard position plus the song's lyrics sync.
-    var lyricsNowMs: Double { nowMs + Double(lyricsOffsetMs) }
     var isPaused: Bool {
         if case .paused = phase { return true }
         return false
@@ -189,16 +183,8 @@ final class KaraokeGameModel: ObservableObject {
         displayRange = Self.range(for: melody)
         if isParty { turns = judge.turns(players: launch.players.count) }
         // Lyrics come in when they come; the song doesn't wait for them.
-        // Timed the way the player's lyrics are: re-fit to this file's
-        // length, then shifted by the sync you set for the song there.
-        let lengthSec = engine.durationMs > 1000 ? Int((engine.durationMs / 1000).rounded()) : song.duration ?? 0
-        let serverKey = session.account.serverKey
         Task { [weak self] in
-            guard let fetched = await lyricsTask.value, fetched.synced else { return }
-            let document = fetched.realigned(toDurationSec: lengthSec)
-            let offset = LyricsSyncOffsets.loadOffset(serverKey: serverKey, songId: song.id,
-                                                      source: document.source, stamp: document.timingStamp)
-            self?.lyricsOffsetMs = offset
+            guard let document = await lyricsTask.value, document.synced else { return }
             self?.lyrics = document.lines.filter { $0.startMs != nil && !$0.text.isEmpty }
         }
         if let voice = package.voice {
@@ -354,8 +340,6 @@ struct KaraokeGameView: View {
     @Environment(\.dromeAccent) private var accent
     @State private var guide: Double
     @State private var confirmEnd = false
-    /// The cover's color, for the backdrop (the Arcade green until it loads).
-    @State private var albumColor: Color?
 
     init(launch: KaraokeLaunch, session: AppSession, stopOtherAudio: @escaping () -> Void,
          onPlayAgain: (() -> Void)?) {
@@ -367,27 +351,11 @@ struct KaraokeGameView: View {
 
     var body: some View {
         ZStack {
-            ArcadeBackdrop(accent: albumColor ?? accent)
-                .animation(.easeInOut(duration: 0.8), value: albumColor)
+            ArcadeBackdrop(accent: accent)
             switch model.phase {
             case .loading:
                 KaraokeLoadingView(loader: model.loader, song: model.launch.song, artwork: model.artworkURL,
-                                   accent: albumColor ?? accent)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .topLeading) {
-                        // A new song can take the companion minutes; never trap
-                        // anyone here. The companion keeps making it.
-                        Button(action: close) {
-                            Image(systemName: "xmark")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(Color.white.opacity(0.12)))
-                        }
-                        .accessibilityLabel("Close")
-                        .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                    }
+                                   accent: accent)
             case .failed(let message):
                 failure(message)
             case .results, .scoring:
@@ -412,12 +380,6 @@ struct KaraokeGameView: View {
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(model.phase == .singing)
-        .onChange(of: model.phase == .singing) { _, singing in
-            // "Sing again" swaps games in place, and the last one's
-            // onDisappear can land after this one appeared.
-            if singing { UIApplication.shared.isIdleTimerDisabled = true }
-        }
-        .task { await loadAlbumColor() }
         .onAppear {
             stopOtherAudio()
             UIApplication.shared.isIdleTimerDisabled = true
@@ -439,25 +401,6 @@ struct KaraokeGameView: View {
     private func close() {
         model.close()
         dismiss()
-    }
-
-    private func loadAlbumColor() async {
-        guard albumColor == nil, let url = model.artworkURL,
-              let image = await ImageLoader.shared.image(for: url),
-              let color = ArtworkPalette.dominantColor(from: image) else { return }
-        albumColor = Self.backdropTint(color)
-    }
-
-    /// Covers average out muddy or near-black: keep the hue, lift it enough
-    /// to read as a color glow on the dark backdrop.
-    static func backdropTint(_ color: Color) -> Color {
-        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        guard UIColor(color).readHSBA(&hue, &saturation, &brightness, &alpha) else {
-            return color
-        }
-        // A gray cover stays gray rather than turning a random hue.
-        let lifted = saturation < 0.08 ? saturation : max(saturation, 0.5)
-        return Color(hue: Double(hue), saturation: Double(lifted), brightness: Double(max(brightness, 0.75)))
     }
 
     private func failure(_ message: String) -> some View {
@@ -496,7 +439,7 @@ struct KaraokeGameView: View {
             }
             .frame(maxHeight: .infinity)
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !model.isLive)) { _ in
-                KaraokeLyricsPanel(lines: model.lyrics, nowMs: model.lyricsNowMs)
+                KaraokeLyricsPanel(lines: model.lyrics, nowMs: model.nowMs)
                     .padding(.horizontal, 20)
             }
             .frame(minHeight: 110)
@@ -712,16 +655,18 @@ struct KaraokeLoadingView: View {
             VStack(spacing: 10) {
                 switch loader.phase {
                 case .preparing(let text, let progress):
-                    stepLabel("Step 1 of 2 · At the companion")
-                    bar(progress ?? 0)
+                    if let progress {
+                        ProgressView(value: min(max(progress, 0), 1)).tint(accent).frame(maxWidth: 240)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
                     Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    Text("A new song takes the companion a minute or two. You can close this: it keeps going, and it'll be instant next time.")
+                    Text("A new song takes the companion a minute or two. It'll be instant next time.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                         .multilineTextAlignment(.center)
                 case .downloading(let fraction):
-                    stepLabel("Step 2 of 2 · Downloading")
-                    bar(fraction)
+                    ProgressView(value: fraction).tint(accent).frame(maxWidth: 240)
                     Text("Getting the track").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 default:
                     ProgressView().tint(.white)
@@ -730,30 +675,6 @@ struct KaraokeLoadingView: View {
             }
         }
         .padding(32)
-    }
-
-    private func stepLabel(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(ArcadeStyle.label(10))
-            .foregroundStyle(.white.opacity(0.55))
-    }
-
-    /// A bar with its percentage, easing between updates.
-    private func bar(_ value: Double) -> some View {
-        let clamped = min(max(value, 0), 1)
-        return HStack(spacing: 10) {
-            ProgressView(value: clamped)
-                .tint(accent)
-                .animation(.easeOut(duration: 0.6), value: clamped)
-            Text("\(Int((clamped * 100).rounded()))%")
-                .font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.8))
-                .frame(width: 38, alignment: .trailing)
-        }
-        .frame(maxWidth: 260)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Progress")
-        .accessibilityValue("\(Int((clamped * 100).rounded())) percent")
     }
 }
 

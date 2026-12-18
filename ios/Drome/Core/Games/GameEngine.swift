@@ -66,34 +66,16 @@ struct GameRandom: RandomNumberGenerator, Sendable {
         return seed("daily|\(serverKey)|\(day.year ?? 0)-\(day.month ?? 0)-\(day.day ?? 0)")
     }
 
-    /// The Daily's number: days since the Arcade opened. Stats, streaks and
-    /// seeds key on it; screens show the date (`dailyLabel`).
+    /// "Daily #N": days since the Arcade opened.
     static func dailyNumber(date: Date, calendar: Calendar = .current) -> Int {
-        guard let origin = dailyOrigin(calendar) else { return 1 }
-        let days = calendar.dateComponents([.day], from: origin, to: calendar.startOfDay(for: date)).day ?? 0
-        return max(1, days + 1)
-    }
-
-    /// The day a Daily number belongs to (the inverse of `dailyNumber`).
-    static func dailyDate(number: Int, calendar: Calendar = .current) -> Date {
-        let origin = dailyOrigin(calendar) ?? calendar.startOfDay(for: Date())
-        return calendar.date(byAdding: .day, value: max(1, number) - 1, to: origin) ?? origin
-    }
-
-    /// How a Daily is named on screen and in shares: its date, "Dec 16".
-    static func dailyLabel(number: Int, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-            .month(.abbreviated)
-            .day()
-        return dailyDate(number: number, calendar: calendar).formatted(style)
-    }
-
-    private static func dailyOrigin(_ calendar: Calendar) -> Date? {
         var start = DateComponents()
         start.year = 2026
         start.month = 12
         start.day = 1
-        return calendar.date(from: start).map { calendar.startOfDay(for: $0) }
+        guard let origin = calendar.date(from: start) else { return 1 }
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: origin), to: calendar.startOfDay(for: date)).day ?? 0
+        return max(1, days + 1)
     }
 }
 
@@ -406,11 +388,6 @@ enum SnippetScoring {
         return Int((base * (rarity?.multiplier ?? 1) / 10).rounded()) * 10
     }
 
-    /// Year drop: guesses within this many years still score.
-    static let yearBand = 7
-    /// Year drop: within this many years counts as close and keeps a streak.
-    static let yearClose = 2
-
     /// The Daily: seven rounds, a different twist each time.
     static let dailyPlan: [SnippetRoundKind] = [.intro, .hook, .artist, .hook, .year, .hook, .flash]
 
@@ -423,72 +400,6 @@ enum SnippetScoring {
         if count >= 6, hasYears { plan[count - 2] = .year }
         if count >= 5 { plan[0] = .intro }
         return plan
-    }
-}
-
-/// How close a Year drop guess landed, for the reveal: the tier picks the
-/// colour and words, the window is the stretch of years its timeline shows.
-struct YearVerdict: Equatable, Sendable {
-    enum Tier: Equatable, Sendable {
-        /// Dead on.
-        case exact
-        /// Within `SnippetScoring.yearClose`: keeps a streak going.
-        case close
-        /// Still inside the scoring band.
-        case near
-        /// Outside the band: no points.
-        case far
-    }
-
-    let guess: Int
-    let actual: Int
-
-    var off: Int { abs(guess - actual) }
-
-    var tier: Tier {
-        switch off {
-        case 0: return .exact
-        case ...SnippetScoring.yearClose: return .close
-        case ...SnippetScoring.yearBand: return .near
-        default: return .far
-        }
-    }
-
-    /// The round's square in the results grid, matching a song round's.
-    var step: Int {
-        switch tier {
-        case .exact: return 0
-        case .close: return 1
-        case .near: return 3
-        case .far: return -1
-        }
-    }
-
-    /// "Spot on", "1 year off", "12 years off".
-    var headline: String {
-        off == 0 ? "Spot on" : "\(off) year\(off == 1 ? "" : "s") off"
-    }
-
-    /// "You said 1994 · too early".
-    var detail: String {
-        guard off > 0 else { return "You said \(guess)" }
-        return "You said \(guess) · too \(guess < actual ? "early" : "late")"
-    }
-
-    /// The years the timeline spans: both years, the whole scoring band around
-    /// the real one, and a little room past the ends.
-    var window: ClosedRange<Int> {
-        let low = min(guess, actual - SnippetScoring.yearBand)
-        let high = max(guess, actual + SnippetScoring.yearBand)
-        let pad = max(2, (high - low) / 10)
-        return (low - pad)...(high + pad)
-    }
-
-    /// Where a year falls across the timeline, 0…1.
-    func position(of year: Int) -> Double {
-        let span = Double(window.upperBound - window.lowerBound)
-        guard span > 0 else { return 0.5 }
-        return min(1, max(0, Double(year - window.lowerBound) / span))
     }
 }
 

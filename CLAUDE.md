@@ -101,7 +101,7 @@ ios/scripts/run-home-shelves-tests.sh
 # ReplayGain levelling (Navidrome placeholders, album gain from track gains) + tagged BPM crossfades
 ios/scripts/run-replay-gain-tests.sh
 
-# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links incl. karaoke, party, Bigger Hit + Deezer popularity matching, Year drop reveal, Daily dates, Cover Peek boards / decks / placeholder covers)
+# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links incl. karaoke, party)
 ios/scripts/run-games-tests.sh
 
 # Karaoke scoring (pitch tracker, melody files, note judging, lag calibration, vibrato / slides, rap mode, party turns, voice match)

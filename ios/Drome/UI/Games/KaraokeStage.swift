@@ -301,7 +301,7 @@ struct KaraokeStageView: View {
             }
             .frame(maxHeight: .infinity)
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !model.isLive)) { _ in
-                KaraokeLyricsPanel(lines: model.lyrics, nowMs: model.lyricsNowMs, big: true)
+                KaraokeLyricsPanel(lines: model.lyrics, nowMs: model.nowMs, big: true)
                     .padding(.horizontal, 80)
             }
             .frame(height: 200)

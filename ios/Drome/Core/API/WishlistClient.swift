@@ -685,14 +685,10 @@ struct DromeWishlistClient {
     }
 
     /// Downloads a karaoke file to `destination`, replacing what's there.
-    /// `progress` gets the fraction of bytes received (when the server
-    /// sends a length), on any thread.
-    func downloadSingAlongFile(from remote: URL, to destination: URL,
-                               progress: (@Sendable (Double) -> Void)? = nil) async throws {
+    func downloadSingAlongFile(from remote: URL, to destination: URL) async throws {
         var request = URLRequest(url: remote)
         request.timeoutInterval = 120
-        let delegate = progress.map(DownloadProgressDelegate.init)
-        let (tmp, response) = try await session.download(for: request, delegate: delegate)
+        let (tmp, response) = try await session.download(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw WishlistError.server("Couldn't download the karaoke track (HTTP \(status)).")
@@ -1049,22 +1045,5 @@ extension DromeWishlistClient {
             throw WishlistError.server("Companion server error (HTTP \(status)).")
         }
         return data
-    }
-}
-
-/// Reports a download's byte progress (async `download(for:)` has no
-/// progress of its own). Trust challenges still go to the session delegate.
-private final class DownloadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let onProgress: @Sendable (Double) -> Void
-    private var observation: NSKeyValueObservation?
-
-    init(_ onProgress: @escaping @Sendable (Double) -> Void) {
-        self.onProgress = onProgress
-    }
-
-    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        observation = task.progress.observe(\.fractionCompleted, options: [.new]) { [onProgress] progress, _ in
-            onProgress(progress.fractionCompleted)
-        }
     }
 }
