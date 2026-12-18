@@ -1,6 +1,10 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Shared pieces for Boop Arcade. The look borrows from the rest of Boop on
 /// purpose: the logo's bars are the audio visualiser, Archivo (the
@@ -161,30 +165,28 @@ struct GameChoiceButton: View {
     var subtitle: String?
     var mark: Mark
     var tint: Color
-    /// Shorter, for screens that also hold a board.
-    var compact = false
     var action: () -> Void
 
     @State private var shake: CGFloat = 0
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: compact ? 2 : 3) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(compact ? .subheadline.weight(.semibold) : .headline)
+                    .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(compact ? .caption : .subheadline)
+                        .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.65))
                         .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: compact ? 46 : 64, alignment: .leading)
-            .padding(.horizontal, compact ? 12 : 16)
-            .padding(.vertical, compact ? 8 : 12)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: DromeTheme.Radius.lg, style: .continuous)
                     .fill(background)
@@ -414,6 +416,9 @@ enum GameShare {
     static func present(text: String, url: URL?) {
         var items: [Any] = [text]
         if let url { items.append(url) }
+        #if os(macOS)
+        MacSharePicker.show(items: items)
+        #else
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
         guard let presenter = SongShare.topViewController() else { return }
         if let popover = sheet.popoverPresentationController {
@@ -422,6 +427,7 @@ enum GameShare {
             popover.permittedArrowDirections = []
         }
         presenter.present(sheet, animated: true)
+        #endif
     }
 }
 #endif

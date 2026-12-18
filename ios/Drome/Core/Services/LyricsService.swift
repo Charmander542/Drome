@@ -142,7 +142,15 @@ actor LyricsService {
         try? database.clearLyrics(serverKey: serverKey)
     }
 
+    /// Lyrics for the song, with swear words hidden while Clean mode is on.
     func lyrics(for song: Song, allowNetwork: Bool = true) async -> LyricsDocument? {
+        guard let document = await unfilteredLyrics(for: song, allowNetwork: allowNetwork) else {
+            return nil
+        }
+        return CleanMode.masksLyrics ? CleanMode.masked(document) : document
+    }
+
+    private func unfilteredLyrics(for song: Song, allowNetwork: Bool) async -> LyricsDocument? {
         if let entry = memory[song.id] {
             switch entry {
             case .hit(let document): return document
@@ -409,6 +417,9 @@ actor LyricsService {
         }
         memory[songId] = document.map { .hit($0) } ?? .miss
         touched[songId] = Date()
+        if let document {
+            CleanMode.noteLyrics(document, songId: songId)
+        }
         while memoryOrder.count > Self.memoryCap {
             guard let idx = memoryOrder.firstIndex(where: { !pinned.contains($0) }) else { break }
             let evicted = memoryOrder.remove(at: idx)
@@ -489,103 +500,5 @@ actor LyricsService {
             matchedDurationSec: alignedDurationSec,
             alignedMarker: parsed.alignedMarker,
             lrclibId: resolvedId)
-    }
-}
-
-/// The per-song lyrics sync the listener sets in the player ("Sync",
-/// listen-to-align). Shared so Karaoke lights lines when the player would.
-enum LyricsSyncOffsets {
-    static func offsetKey(serverKey: String, songId: String) -> String {
-        "drome.lyricsSyncOffset.\(serverKey).\(songId)"
-    }
-
-    static func loadOffset(
-        serverKey: String,
-        songId: String,
-        source: String?,
-        stamp: String
-    ) -> Int {
-        let key = offsetKey(serverKey: serverKey, songId: songId)
-        guard let stored = UserDefaults.standard.dictionary(forKey: key) else {
-            // Legacy unscoped Int — migrate once, then drop.
-            let legacyKey = "drome.lyricsSyncOffset.\(songId)"
-            let legacy = UserDefaults.standard.integer(forKey: legacyKey)
-            if legacy != 0 {
-                saveOffset(
-                    legacy,
-                    serverKey: serverKey,
-                    songId: songId,
-                    source: source,
-                    stamp: stamp)
-                UserDefaults.standard.removeObject(forKey: legacyKey)
-            }
-            return legacy
-        }
-        let ms = stored["ms"] as? Int ?? 0
-        guard ms != 0 else { return 0 }
-        if let savedStamp = stored["stamp"] as? String {
-            // Reset only when the stamp fingerprint changes (companion rewrite).
-            if savedStamp != stamp {
-                return 0
-            }
-            return ms
-        }
-        // Migrated {ms, source} without stamp — keep once, then persist stamp.
-        saveOffset(ms, serverKey: serverKey, songId: songId, source: source, stamp: stamp)
-        return ms
-    }
-
-    static func saveOffset(
-        _ ms: Int,
-        serverKey: String,
-        songId: String,
-        source: String?,
-        stamp: String?
-    ) {
-        let key = offsetKey(serverKey: serverKey, songId: songId)
-        if ms == 0 {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            var payload: [String: Any] = ["ms": ms]
-            if let source {
-                payload["source"] = source
-            }
-            if let stamp, !stamp.isEmpty {
-                payload["stamp"] = stamp
-            }
-            UserDefaults.standard.set(payload, forKey: key)
-        }
-    }
-}
-
-extension LyricsDocument {
-    /// LRCLIB stamps re-timed once to the length of the file actually
-    /// playing, when LRCLIB's timed master is a slightly different cut.
-    ///
-    /// `matchedDurationSec` is the timebase the stamps already live on
-    /// (master, or an earlier library-duration align), so this never
-    /// re-stretches from the raw LRCLIB length after `LyricsService` scaled.
-    func realigned(toDurationSec toSec: Int) -> LyricsDocument {
-        guard source.hasPrefix("lrclib"),
-              let fromSec = matchedDurationSec, fromSec > 0,
-              toSec > 0, toSec != fromSec
-        else { return self }
-        let scaled = LRCParser.scale(lines, fromDurationMs: fromSec * 1000, toDurationMs: toSec * 1000)
-        guard scaled.map(\.startMs) != lines.map(\.startMs) else {
-            // Within the no-op band: still remember the live duration so a
-            // later duration refine doesn't scale from a stale master.
-            var copy = self
-            copy.matchedDurationSec = toSec
-            return copy
-        }
-        return LyricsDocument(
-            lines: scaled,
-            synced: synced,
-            source: source,
-            timingOffsetMs: timingOffsetMs,
-            matchedDurationSec: toSec,
-            wordTiming: wordTiming,
-            alignedMarker: alignedMarker,
-            lrclibId: lrclibId)
     }
 }

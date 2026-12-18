@@ -2,7 +2,11 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaPlayer
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 #if os(iOS)
 import CallKit
 #endif

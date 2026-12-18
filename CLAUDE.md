@@ -4,7 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Boop (internal codename: Drome) is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS (Drome target), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+Boop (internal codename: Drome) is a native iOS streaming client for self-hosted Navidrome music servers, plus a Go companion backend for playlist wishlist management. It supports multiple platforms: iOS and iPadOS (Drome target), macOS (DromeMac, product "Boop"), tvOS (DromeTV), watchOS (DromeWatch), and includes widgets and iMessage integration.
+
+**iPad and Mac layout:** `ios/Drome/UI/Wide/` is the sidebar layout (after Aura's Mac app): a `NavigationSplitView` sidebar, the shared pages in the detail column, an Up Next pane and a player bar along the foot. `RootView` uses it on the Mac and on an iPad in a regular-width window; iPhones and narrow iPad splits keep `MainTabView`.
+
+**Mac target:** DromeMac compiles the whole `ios/Drome` folder (minus CarPlay, Siri, widgets, the Watch bridge, iMessage, onboarding and `MainTabView`; see its exclusion list in the project) plus `ios/DromeMac/`. `ios/DromeMac/Platform/` maps UIKit names onto AppKit (`UIImage` = `NSImage`, `UIColor` = `NSColor`, the image renderer, `UIApplication`, scenes / windows, `AVAudioSession`, iOS-only SwiftUI modifiers) under `#if os(macOS)`, so shared files build unchanged. In shared code, import UIKit as `#if canImport(UIKit) import UIKit #else import AppKit #endif`; a feature file guarded `#if os(iOS)` is invisible to the Mac, so use `#if os(iOS) || os(macOS)` for anything the Mac should have. A UIKit-only bridge gets a Mac version in an `#if os(macOS) … #else … #endif` pair.
+
+**iCloud sync:** `ios/Drome/Shared/CloudSync.swift` keeps a listener's devices in step through iCloud's key-value store; the iPhone, iPad, Mac and Apple TV apps share one store because they share one bundle ID. What travels: settings on the allowlist in `CloudSettingsPolicy` (`CloudSyncModels.swift`; anything not listed stays on the device, so add a new setting there if it should follow the listener), Tune Your Taste picks and early skips per account (`CloudTaste`), and podcast subscriptions and episode positions (`CloudPodcasts`). The library, playlists, ratings, plays and audiobook positions already sync through Navidrome. Settings → Connections → Sync with iCloud turns it off on a device.
 
 **Naming:** the app is branded **Boop** (home-screen label "Boop"); user-visible text should say Boop. The old name **Drome** is kept on purpose in internal identifiers: Xcode target and scheme names, the `ios/Drome/` folders, bundle IDs (`drome.app*`), the `drome://` URL scheme, the `group.drome.app` app group, Application Support folder names, `DROME_*` server settings, `X-Drome-*` headers, `#DROME-MANAGED` playlist markers, and Swift type names. Don't rename those without a migration plan.
 
@@ -20,6 +26,9 @@ xcodebuild -scheme Drome -configuration Debug
 
 # Build for tvOS
 xcodebuild -scheme DromeTV -configuration Debug
+
+# Build the Mac app (macOS 26+)
+xcodebuild -scheme DromeMac -configuration Debug -destination generic/platform=macOS
 
 # Build for watchOS (Simulator)
 xcodebuild -scheme "Drome (Watch Sim)" -configuration Debug
@@ -92,7 +101,7 @@ ios/scripts/run-home-shelves-tests.sh
 # ReplayGain levelling (Navidrome placeholders, album gain from track gains) + tagged BPM crossfades
 ios/scripts/run-replay-gain-tests.sh
 
-# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links incl. karaoke, party, Bigger Hit + Deezer popularity matching, Year drop reveal, Daily dates, Cover Peek boards / decks / placeholder covers)
+# Arcade games engine (Snippet scoring, decks, answer matching, Blind Rank, challenge links incl. karaoke, party)
 ios/scripts/run-games-tests.sh
 
 # Karaoke scoring (pitch tracker, melody files, note judging, lag calibration, vibrato / slides, rap mode, party turns, voice match)
@@ -104,18 +113,20 @@ ios/scripts/run-listen-cards-tests.sh
 # Radio directory (stream cleanup, dedupe, shelves, labels)
 ios/scripts/run-radio-directory-tests.sh
 
-# Concerts (artist matching, Ticketmaster / MusicBrainz / companion parsing, dates, distance)
-ios/scripts/run-concerts-tests.sh
-
 # Recommended podcasts and audiobooks (Apple genres, title / author matching, chart parsing, pick pipelines)
 ios/scripts/run-listen-recs-tests.sh
 
-# Audiobook read-along (EPUB / ZIP reading, sentence lines, lining speech up with the text, saved timings, per-book store)
-ios/scripts/run-read-along-tests.sh
+# Clean mode (masking swear words in lyrics, skipping explicit songs)
+ios/scripts/run-clean-mode-tests.sh
+
+# iCloud sync (which settings travel, taste / podcast merges)
+ios/scripts/run-cloud-sync-tests.sh
 
 # Lyrics timing tests
 ios/scripts/test-lyrics-timing.sh
 ```
+
+**CI** — `.github/workflows/apple-build.yml` compiles iOS (iPhone + iPad), tvOS and macOS unsigned on GitHub's Intel `macos-26-intel` runners (Xcode 26.6; the Apple-silicon pool often has no capacity) and runs every `ios/scripts/run-*-tests.sh`. The job log's "Errors" group lists every compiler error. iOS 27-only SDK calls are fenced with `#if compiler(>=6.4)` so the Xcode 26 runners can build them. A branch ending in `-macos` builds only the Mac app (quick Mac-only fixes); a branch ending in `-shots` runs `.github/workflows/apple-screenshots.yml` instead, which launches the iPad and Mac apps offline on the UI-test fixture library (`-UITestWalk -UITestSkipOnboarding`, plus `-UITestOpenNowPlaying`, `-UITestOpenAlbum`, `-UITestOpenArtist` or `-UITestOpenPlaylist` to open those pages; `ios/scripts/ci-screenshots-*.sh`) and uploads screenshots of the sidebar layout as an artifact. `.github/workflows/testflight.yml` archives the iPhone / iPad, Mac and Apple TV apps and uploads them to TestFlight: run it from the Actions tab, or push a branch ending in `-testflight`. The three apps share one bundle ID (`drome.app`) and one App Store record, so they're one purchase. Signing is automatic through the App Store Connect API key in the `ASC_KEY_ID` / `ASC_ISSUER_ID` / `ASC_KEY_P8` secrets, and the build number is one more than the highest on App Store Connect (`ios/scripts/asc-next-build.py`). The Mac app is sandboxed for this (`ios/DromeMac/DromeMac.entitlements`). CI signs archives with one shared development certificate (`CI_DEV_CERT_P12` / `CI_DEV_CERT_PASSWORD`); the upload re-signs with Apple's cloud-managed distribution certificate.
 
 **UI Tests** — Use XCTest with the DecisionTree approach for complex user flows.
 

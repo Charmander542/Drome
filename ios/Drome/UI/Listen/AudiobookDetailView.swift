@@ -8,7 +8,6 @@ struct AudiobookDetailView: View {
     @EnvironmentObject private var library: AudiobookLibrary
     @EnvironmentObject private var player: AudiobookPlayer
     @Environment(\.dromeAccent) private var accent
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var loaded: LoadedAudiobook?
     @State private var loadError: String?
     @State private var showAllChapters = false
@@ -18,10 +17,6 @@ struct AudiobookDetailView: View {
     @State private var ebookError: String?
     @State private var fetchedBlurb: BookBlurb?
     @State private var showFullBlurb = false
-    @State private var showReadAlong = false
-    @State private var showFindEbook = false
-    /// Read-along text already saved on this iPhone.
-    @State private var hasReadAlongText = false
 
     private var isCurrent: Bool { player.loaded?.book.id == book.id }
     private var coverURL: URL? { session.client.coverArtURL(id: book.coverArt, size: 800) }
@@ -81,29 +76,6 @@ struct AudiobookDetailView: View {
         }
         .task(id: book.id) { await load() }
         .task(id: book.id) { await loadEbook() }
-        #if os(iOS)
-        .task(id: book.id) { refreshReadAlongText() }
-        .fullScreenCover(isPresented: $showReadAlong) {
-            ReadAlongScreen(book: book)
-                .environmentObject(session)
-                .environmentObject(player)
-        }
-        .sheet(isPresented: $showFindEbook, onDismiss: {
-            refreshReadAlongText()
-            Task { await loadEbook() }
-        }) {
-            ReadAlongSourcesSheet(book: book) {
-                showFindEbook = false
-                Task { @MainActor in
-                    // Let the sheet finish closing before the cover opens.
-                    try? await Task.sleep(nanoseconds: 450_000_000)
-                    openReadAlong()
-                }
-            }
-            .environmentObject(session)
-            .environmentObject(player)
-        }
-        #endif
         .task(id: book.id) {
             guard blurb == nil else { return }
             fetchedBlurb = await BookBlurbs.shared.blurb(title: book.title, author: book.author)
@@ -113,12 +85,7 @@ struct AudiobookDetailView: View {
     // MARK: Header
 
     private var header: some View {
-        // The cover goes above with large text, so the title gets the width.
-        let large = typeSize.isAccessibilitySize
-        let layout = large
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DromeTheme.Space.lg))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: DromeTheme.Space.lg))
-        return layout {
+        HStack(alignment: .top, spacing: DromeTheme.Space.lg) {
             RemoteImage(
                 url: coverURL,
                 placeholderSymbol: "book.closed.fill",
@@ -130,13 +97,12 @@ struct AudiobookDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(book.title)
                     .font(.title3.weight(.bold))
-                    .lineLimit(large ? nil : 4)
+                    .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(book.displayAuthor)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(large ? nil : 2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
                 Text(metaLine)
                     .font(.caption)
                     .foregroundStyle(DromeTheme.muted)
@@ -218,28 +184,31 @@ struct AudiobookDetailView: View {
                     tint: accent)
             }
 
-            #if os(iOS)
-            // Side by side, or stacked when large text would cut the labels off.
-            let pair = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 10))
-                : AnyLayout(HStackLayout(spacing: 10))
-            pair {
-                capsuleButton("Read Along", symbol: "book.pages") { openReadAlong() }
-                    .accessibilityIdentifier("drome.audiobook.readAlong")
-                if let ebook {
-                    ebookButton(ebook)
-                } else if !hasReadAlongText {
-                    capsuleButton("Find EPUB", symbol: "magnifyingglass") { showFindEbook = true }
-                        .accessibilityIdentifier("drome.audiobook.findEbook")
+            if let ebook {
+                Button {
+                    openEbook(ebook)
+                } label: {
+                    HStack(spacing: 10) {
+                        if openingEbook {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "book.pages")
+                        }
+                        Text("Read \(ebook.format.uppercased())")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
                 }
-            }
-            #else
-            if let ebook { ebookButton(ebook) }
-            #endif
-            if let ebookError {
-                Text(ebookError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                .buttonStyle(.plain)
+                .disabled(openingEbook)
+                .accessibilityIdentifier("drome.audiobook.readEbook")
+                if let ebookError {
+                    Text(ebookError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
 
             if let progress, started {
@@ -261,50 +230,6 @@ struct AudiobookDetailView: View {
             }
         }
     }
-
-    private func ebookButton(_ ebook: ShelfBook) -> some View {
-        capsuleButton("Read \(ebook.format.uppercased())", symbol: "book.closed", busy: openingEbook) {
-            openEbook(ebook)
-        }
-        .disabled(openingEbook)
-        .accessibilityIdentifier("drome.audiobook.readEbook")
-    }
-
-    private func capsuleButton(_ title: String, symbol: String, busy: Bool = false,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if busy {
-                    ProgressView()
-                } else {
-                    Image(systemName: symbol)
-                }
-                Text(title)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .minimumScaleFactor(0.85)
-            }
-            .font(.subheadline.weight(.semibold))
-            .padding(.vertical, 8)
-            // The same height side by side, whatever the icons.
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .background(Capsule().fill(Color.white.opacity(0.12)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    #if os(iOS)
-    // MARK: Read along
-
-    /// Read along follows the narrator, so the book starts playing first.
-    private func openReadAlong() {
-        if !isCurrent { player.play(book) }
-        showReadAlong = true
-    }
-
-    private func refreshReadAlongText() {
-        hasReadAlongText = ReadAlongStore(serverKey: session.account.serverKey).hasText(bookID: book.id)
-    }
-    #endif
 
     // MARK: EPUB sidecar
 

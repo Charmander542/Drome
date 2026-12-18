@@ -77,6 +77,8 @@ struct Song: Codable, Identifiable, Hashable {
     @LenientDecoded var bpm: Int? = nil
     /// OpenSubsonic: mood tags ("happy", "melancholic", …) when the file has them.
     @LenientDecoded var moods: [String]? = nil
+    /// OpenSubsonic: "explicit", "clean", or "" when the file has no advisory tag.
+    @LenientDecoded var explicitStatus: String? = nil
 
     /// Thirty-second catalogue preview (not in the library yet).
     var isPreview: Bool {

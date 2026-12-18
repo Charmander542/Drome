@@ -1,6 +1,10 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// "Identify Song": listen with Shazam, then play the song from the library
 /// or add it to the wishlist. Opened from Search, Control Center, Siri /
@@ -48,6 +52,11 @@ struct IdentifySongView: View {
     private var accent: Color { DromeTheme.accent }
 
     var body: some View {
+        sheetContent.macSheetSize(width: 480, height: 600)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DromeTheme.Space.xl) {

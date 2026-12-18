@@ -11,14 +11,12 @@ struct DailyMixRail: View {
     var inbox: HandoffInbox? = nil
     var inboxCard: DailyMix? = nil
     var inboxUnseen: Int = 0
-    /// "You + Sam" daily mixtapes, after the inbox and before the regular mixes.
-    var mixtapes: [Mixtape] = []
 
     /// Aura Home cover size — ~2.5 cards across a phone width.
     private let coverSize: CGFloat = 150
 
     private var hasCards: Bool {
-        !mixes.isEmpty || inboxCard != nil || !mixtapes.isEmpty
+        !mixes.isEmpty || inboxCard != nil
     }
 
     var body: some View {
@@ -26,7 +24,7 @@ struct DailyMixRail: View {
             // The chevron opens every card at once, as a grid of covers.
             if hasCards {
                 NavigationLink {
-                    MadeForYouGridView(title: title, mixes: mixes, inbox: inbox, mixtapes: mixtapes)
+                    MadeForYouGridView(title: title, mixes: mixes, inbox: inbox)
                 } label: {
                     HomeSectionHeader(title: title, showsChevron: true)
                 }
@@ -42,15 +40,6 @@ struct DailyMixRail: View {
                             HandoffInboxView(inbox: inbox)
                         } label: {
                             HandoffInboxCard(card: card, unseen: inboxUnseen, coverSize: coverSize)
-                        }
-                        .buttonStyle(.plain)
-                        .frame(width: coverSize, alignment: .topLeading)
-                    }
-                    ForEach(mixtapes) { tape in
-                        NavigationLink {
-                            DailyMixDetailView(mix: tape.card, savesAs: tape.playlistName)
-                        } label: {
-                            DailyMixCard(mix: tape.card, coverSize: coverSize)
                         }
                         .buttonStyle(.plain)
                         .frame(width: coverSize, alignment: .topLeading)

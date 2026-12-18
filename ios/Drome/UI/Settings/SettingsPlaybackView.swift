@@ -8,6 +8,8 @@ struct SettingsPlaybackView: View {
 
     @State private var mixMode = AudioFXPreferences.mixTransitionMode
     @State private var crossfade = AudioFXPreferences.crossfadeSeconds
+    @State private var cleanMode = CleanMode.level
+    @EnvironmentObject private var session: AppSession
 
     var body: some View {
         List {
@@ -124,6 +126,22 @@ struct SettingsPlaybackView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
+                Picker(selection: Binding<CleanModeLevel>(
+                    get: { cleanMode },
+                    set: { chosen in chooseCleanMode(chosen) }
+                )) {
+                    ForEach(CleanModeLevel.allCases) { level in
+                        Text(level.title).tag(level)
+                    }
+                } label: {
+                    Text("Clean mode")
+                }
+            } footer: {
+                Text(cleanModeFooter)
+            }
+            .listRowBackground(DromeTheme.elevated)
+
+            Section {
                 Toggle(isOn: Binding(
                     get: { PlaybackPreferences.skipLowRatedEverywhere },
                     set: { PlaybackPreferences.skipLowRatedEverywhere = $0 }
@@ -175,8 +193,26 @@ struct SettingsPlaybackView: View {
         .settingsListPage()
         .navigationTitle("Playback")
         .onAppear {
+            cleanMode = CleanMode.level
             mixMode = AudioFXPreferences.mixTransitionMode
             crossfade = AudioFXPreferences.crossfadeSeconds
+        }
+    }
+
+    private func chooseCleanMode(_ chosen: CleanModeLevel) {
+        cleanMode = chosen
+        CleanMode.level = chosen
+        CleanMode.refreshIfNeeded(session.wishlist, force: true)
+    }
+
+    private var cleanModeFooter: String {
+        switch cleanMode {
+        case .off:
+            return "Lyrics and songs as they are."
+        case .hideWords:
+            return "Swear words in lyrics and Karaoke show as ****. Every song still plays."
+        case .skipExplicit:
+            return "Swear words are hidden, and songs whose lyrics have them are skipped in albums, playlists, mixes and shuffle. A song you tap yourself still plays. Songs without lyrics can't be checked."
         }
     }
 }

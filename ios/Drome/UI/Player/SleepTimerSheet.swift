@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Sleep timer sheet — duration chips plus the fade / shake toggles.
 /// Opens tall enough to show every option without scrolling (see
@@ -25,6 +29,11 @@ struct SleepTimerSheet: View {
     @State private var bedtimeMinutes = SleepTimerPreferences.bedtimeMinutes
 
     var body: some View {
+        sheetContent.macSheetSize(width: 400, height: 480)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             ScrollView {
                 optionsColumn

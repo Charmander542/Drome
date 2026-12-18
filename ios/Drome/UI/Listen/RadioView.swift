@@ -519,6 +519,11 @@ struct AddRadioStationSheet: View {
     }
 
     var body: some View {
+        sheetContent.macSheetSize()
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             Form {
                 Section {
@@ -644,6 +649,11 @@ struct RadioNowPlayingView: View {
     }
 
     var body: some View {
+        sheetContent.macSheetSize(width: 480, height: 640)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         VStack(spacing: 24) {
             Capsule()
                 .fill(Color.white.opacity(0.4))

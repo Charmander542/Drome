@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Shared image cache for cover art and artwork to avoid repeated downloads during rapid scrolls.
 /// Uses NSCache for automatic memory management and LRU eviction.

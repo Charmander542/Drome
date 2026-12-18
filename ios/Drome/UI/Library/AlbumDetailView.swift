@@ -9,6 +9,7 @@ struct AlbumDetailView: View {
     @EnvironmentObject private var ratings: RatingsStore
     @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isWideLayout) private var isWideLayout
     @Environment(\.miniPlayerClearance) private var miniPlayerClearance
 
     @State private var album: AlbumWithSongs?
@@ -225,6 +226,7 @@ struct AlbumDetailView: View {
                 }
                 .listSectionSeparator(.hidden)
             } else {
+                songColumnsHeader
                 ForEach(discSections(for: visible, allSongs: allSongs), id: \.id) { section in
                     Section {
                         ForEach(section.rows, id: \.song.id) { row in
@@ -311,6 +313,7 @@ struct AlbumDetailView: View {
             }
         }
         .listStyle(.plain)
+        .wideSongColumns(showsAlbum: false)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
@@ -399,13 +402,72 @@ struct AlbumDetailView: View {
         }
     }
 
+    /// iPad / Mac: the song table's column titles (Aura's album table).
+    @ViewBuilder
+    private var songColumnsHeader: some View {
+        if isWideLayout, !dynamicTypeSize.isAccessibilitySize {
+            Section {
+                WideSongColumnsHeader(numbered: true, showsAlbum: false)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(DromeTheme.DetailInsets.songRow)
+                    .dromeHideListSeparators()
+            }
+            .listSectionSeparator(.hidden)
+        }
+    }
+
     @ViewBuilder
     private func header(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
         if dynamicTypeSize >= .xxxLarge {
             accessibilityHeader(album, canPlay: canPlay, songsReady: songsReady)
+        } else if isWideLayout {
+            wideHeader(album, canPlay: canPlay, songsReady: songsReady)
         } else {
             standardHeader(album, canPlay: canPlay, songsReady: songsReady)
         }
+    }
+
+    /// iPad / Mac: the sleeve beside the title and actions, as Music and
+    /// Aura's Mac app lay out a wide album page, instead of a centred column.
+    private func wideHeader(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+        HStack(alignment: .bottom, spacing: 28) {
+            RemoteImage(url: session.artworkURL(id: album.coverArt ?? album.id, size: 800))
+                .frame(width: 240, height: 240)
+                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+                .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(album.name)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let artist = album.artist, !artist.isEmpty {
+                    accessibilityArtistLink(
+                        artist: ArtistCredits.display(albumArtist: artist, artists: nil),
+                        artistId: album.artistId)
+                }
+
+                if let detail = detailMetaLine(album) {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                }
+
+                StarRatingControl(rating: album.userRating ?? 0, size: 18) { newRating in
+                    Task { await rateAlbum(album, rating: newRating) }
+                }
+
+                albumActionRow(album, canPlay: canPlay, songsReady: songsReady, horizontalPadding: 0)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .padding(.top, 8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, DromeTheme.Space.section)
+        .accessibilityIdentifier("drome.album.screen")
     }
 
     /// Default-size header. Kept identical to the pre-accessibility layout:
@@ -526,7 +588,8 @@ struct AlbumDetailView: View {
         return max(miniPlayerClearance, floor)
     }
 
-    private func albumActionRow(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+    private func albumActionRow(_ album: AlbumWithSongs, canPlay: Bool, songsReady: Bool,
+                                horizontalPadding: CGFloat = DromeTheme.Space.screen) -> some View {
         LibraryAlbumActionRow(
             canPlay: canPlay,
             songsReady: songsReady,
@@ -554,7 +617,7 @@ struct AlbumDetailView: View {
                 downloads.cancel(songIds: album.songs.map(\.id))
             }
         )
-        .padding(.horizontal, DromeTheme.Space.screen)
+        .padding(.horizontal, horizontalPadding)
     }
 
     @ViewBuilder

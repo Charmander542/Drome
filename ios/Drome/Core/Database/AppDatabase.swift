@@ -605,6 +605,35 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Skips from another device; ones already here (same song, same
+    /// second) are left alone.
+    func insertTasteSkips(userKey: String, rows: [TasteSkipRow]) throws {
+        guard !rows.isEmpty else { return }
+        try pool.write { db in
+            for row in rows {
+                try db.execute(sql: """
+                    INSERT INTO taste_skips (user_key, song_id, artist_id, artist_name, genre, skipped_at)
+                    SELECT ?, ?, ?, ?, ?, ?
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM taste_skips
+                        WHERE user_key = ? AND song_id = ? AND CAST(skipped_at AS INTEGER) = ?)
+                    """, arguments: [
+                        userKey, row.songId, row.artistId, row.artistName, row.genre, row.skippedAt,
+                        userKey, row.songId, Int(row.skippedAt),
+                    ])
+            }
+        }
+    }
+
+    /// Drops skips made at or before `time` (a clear on another device).
+    func deleteTasteSkips(userKey: String, through time: TimeInterval) throws {
+        try pool.write { db in
+            try db.execute(
+                sql: "DELETE FROM taste_skips WHERE user_key = ? AND skipped_at <= ?",
+                arguments: [userKey, time])
+        }
+    }
+
     func clearTasteSkips(userKey: String) throws {
         try pool.write { db in
             try db.execute(sql: "DELETE FROM taste_skips WHERE user_key = ?", arguments: [userKey])

@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// "Drome" in the share sheet: pick someone on the server, add a note,
 /// and the song lands in their Home inbox.

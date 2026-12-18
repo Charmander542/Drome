@@ -23,6 +23,7 @@ type lyricsIndex struct {
 	lineCount int
 	buildMS   int64
 	approxMem int64
+	explicit  []string
 }
 
 func newLyricsIndex(musicDir string) *lyricsIndex {
@@ -58,10 +59,11 @@ func (idx *lyricsIndex) search(query string, limit int) []lyricsHit {
 
 func (idx *lyricsIndex) rebuild() error {
 	start := time.Now()
-	docs, err := scanLyricsFromMusicDir(idx.musicDir)
+	docs, raw, err := scanLyricsWithRaw(idx.musicDir)
 	if err != nil {
 		return err
 	}
+	explicit := explicitPaths(docs, raw)
 	buckets := buildLyricsBuckets(docs)
 	lineCount := 0
 	approx := int64(0)
@@ -80,13 +82,14 @@ func (idx *lyricsIndex) rebuild() error {
 	idx.mu.Lock()
 	idx.docs = docs
 	idx.buckets = buckets
+	idx.explicit = explicit
 	idx.docCount = len(docs)
 	idx.lineCount = lineCount
 	idx.approxMem = approx
 	idx.buildMS = time.Since(start).Milliseconds()
 	idx.builtAt = time.Now()
 	idx.mu.Unlock()
-	logf("lyrics index: %d docs / %d lines in %dms (~%dKB)", len(docs), lineCount, idx.buildMS, approx/1024)
+	logf("lyrics index: %d docs / %d lines / %d explicit in %dms (~%dKB)", len(docs), lineCount, len(explicit), idx.buildMS, approx/1024)
 	return nil
 }
 
@@ -106,18 +109,26 @@ func (idx *lyricsIndex) run(ctxDone <-chan struct{}) {
 }
 
 func scanLyricsFromMusicDir(musicDir string) ([]lyricsDocument, error) {
+	docs, _, err := scanLyricsWithRaw(musicDir)
+	return docs, err
+}
+
+// scanLyricsWithRaw also returns each .lrc sidecar's raw text keyed by its
+// library-relative path without extension (lyricsDocument.Path).
+func scanLyricsWithRaw(musicDir string) ([]lyricsDocument, map[string]string, error) {
+	raws := map[string]string{}
 	if musicDir == "" {
-		return nil, nil
+		return nil, raws, nil
 	}
 	info, err := os.Stat(musicDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, raws, nil
 		}
-		return nil, err
+		return nil, raws, err
 	}
 	if !info.IsDir() {
-		return nil, nil
+		return nil, raws, nil
 	}
 
 	var docs []lyricsDocument
@@ -155,10 +166,17 @@ func scanLyricsFromMusicDir(musicDir string) ([]lyricsDocument, error) {
 		if title == "" {
 			title = strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
 		}
-		docs = append(docs, newLyricsDocument("", title, artist, album, plain))
+		doc := newLyricsDocument("", title, artist, album, plain)
+		if ext == ".lrc" {
+			if rel, relErr := filepath.Rel(musicDir, path); relErr == nil {
+				doc.Path = filepath.ToSlash(strings.TrimSuffix(rel, filepath.Ext(rel)))
+				raws[doc.Path] = string(raw)
+			}
+		}
+		docs = append(docs, doc)
 		return nil
 	})
-	return docs, err
+	return docs, raws, err
 }
 
 func looksLikeLyrics(plain string) bool {

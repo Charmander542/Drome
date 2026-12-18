@@ -741,3 +741,36 @@ func TestSingalongReadyRouteBeatsSongID(t *testing.T) {
 		}
 	}
 }
+
+// Songs made before the Karaoke game get their melody and voice when the
+// server starts, without anyone opening them (more than MaxQueue of them).
+func TestSingalongStartupBackfillsEveryOlderSong(t *testing.T) {
+	nd := newFakeNavidrome(t, false, audioFor)
+	old := newTestSingalong(t, nd.URL)
+	t.Setenv("PREV_SEPARATOR", "1")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { old.run(ctx); close(done) }()
+	ids := []string{"song1", "song2", "song3", "song4", "song5"}
+	for _, id := range ids {
+		old.enqueue(id, testCreds, true)
+		if st := waitState(t, old, id, "ready"); st.Melody {
+			t.Fatalf("previous separator made a melody: %+v", st)
+		}
+	}
+	cancel()
+	<-done
+
+	t.Setenv("PREV_SEPARATOR", "")
+	q := newSingalongQueue(old.cfg, nd.URL)
+	runSingalong(t, q)
+	for _, id := range ids {
+		waitExtras(t, q, id)
+		if st := q.status(id); !st.Melody || !st.Voice {
+			t.Fatalf("%s after startup backfill: %+v (missing %v)", id, st, q.missingExtras(id))
+		}
+	}
+	if got := nd.downloads.Load(); got != int32(len(ids)) {
+		t.Fatalf("downloads %d, want %d: the backfill uses the cached originals", got, len(ids))
+	}
+}

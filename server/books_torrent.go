@@ -129,6 +129,8 @@ func bskip(data []byte, pos, depth int) (int, error) {
 
 var pageMagnetRe = regexp.MustCompile(`magnet:\?xt=urn:btih:[A-Za-z0-9]{32,40}[^"'<>\s]*`)
 
+const torrentFetchUserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
 // magnetInPage finds the first usable magnet link in an HTML page.
 func magnetInPage(page []byte) string {
 	for _, m := range pageMagnetRe.FindAll(page, 20) {
@@ -176,6 +178,9 @@ func resolveTorrentLink(ctx context.Context, link string) (*resolvedTorrent, err
 	if err != nil {
 		return nil, err
 	}
+	// Cloudflare-fronted indexers (limetorrents…) answer Go's default
+	// User-Agent with 403 but serve a browser one.
+	req.Header.Set("User-Agent", torrentFetchUserAgent)
 	resp, err := client.Do(req)
 	if err != nil && magnet == "" {
 		return nil, fmt.Errorf("fetch torrent: %w", err)

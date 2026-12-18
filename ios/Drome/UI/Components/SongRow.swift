@@ -38,6 +38,11 @@ struct SongRow: View {
 
     @Environment(\.songNavigator) private var songNavigator
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// iPad / Mac album, playlist and Songs pages: Aura's table columns.
+    @Environment(\.wideSongColumns) private var pageColumns
+
+    /// Columns only for plain rows (a custom trailing view keeps its layout).
+    private var columns: WideSongColumns { trailing == nil ? pageColumns : .off }
 
     var body: some View {
         // Equatable content skips heavy row rebuilds when global stores tick
@@ -64,7 +69,8 @@ struct SongRow: View {
             accentToken: "\(dromeAccent)",
             lightweight: lightweight,
             titleLineLimit: dynamicTypeSize.isAccessibilitySize ? 2 : 1,
-            isPopular: isPopular
+            isPopular: isPopular,
+            columns: columns
         )
         .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -79,6 +85,15 @@ struct SongRow: View {
         .accessibilityAddTraits(playsOnTap ? .isButton : [])
         .accessibilityHint(playsOnTap ? "Plays this song" : "")
         .accessibilityAction(named: "More actions") { presentActions() }
+
+        if columns != .off {
+            WideRowStars(rating: ratings.rating(for: song)) { ratings.setRating($0, for: song) }
+            Text(song.durationText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(DromeTheme.muted)
+                .lineLimit(1)
+                .frame(width: WideSongColumns.timeWidth, alignment: .trailing)
+        }
 
         if trailing == nil {
             Button {
@@ -186,6 +201,7 @@ private struct EquatableSongRowContent: View, Equatable {
     let lightweight: Bool
     var titleLineLimit: Int = 1
     var isPopular: Bool = false
+    var columns: WideSongColumns = .off
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.song.id == rhs.song.id
@@ -206,6 +222,7 @@ private struct EquatableSongRowContent: View, Equatable {
             && lhs.lightweight == rhs.lightweight
             && lhs.titleLineLimit == rhs.titleLineLimit
             && lhs.isPopular == rhs.isPopular
+            && lhs.columns == rhs.columns
             && (lhs.trailing == nil) == (rhs.trailing == nil)
     }
 
@@ -242,7 +259,10 @@ private struct EquatableSongRowContent: View, Equatable {
                         .truncationMode(.tail)
                         .multilineTextAlignment(.leading)
                         .layoutPriority(1)
-                    RatingBadge(rating: rating)
+                    // The columns have the stars themselves.
+                    if columns == .off {
+                        RatingBadge(rating: rating)
+                    }
                     if inRotation {
                         Image(systemName: "lock.fill")
                             .font(.caption2)
@@ -255,12 +275,14 @@ private struct EquatableSongRowContent: View, Equatable {
                             .accessibilityLabel("Downloaded")
                     }
                 }
-                Text(subtitleLine)
-                    .font(.subheadline)
-                    .foregroundStyle(DromeTheme.muted)
-                    .lineLimit(titleLineLimit)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
+                if columns <= .compact {
+                    Text(subtitleLine)
+                        .font(.subheadline)
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(titleLineLimit)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                }
                 if stacksDuration, trailing == nil {
                     Text(song.durationText)
                         .font(.caption.monospacedDigit())
@@ -277,8 +299,26 @@ private struct EquatableSongRowContent: View, Equatable {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
+            if columns >= .artist {
+                Text(song.displayArtist)
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(1)
+                    .frame(width: WideSongColumns.artistWidth, alignment: .leading)
+            }
+            if columns == .full, showAlbum {
+                Text(song.album ?? "")
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+                    .lineLimit(1)
+                    .frame(width: WideSongColumns.albumWidth, alignment: .leading)
+            }
+
             if let trailing {
                 trailing
+            } else if columns != .off {
+                // Rating and Time sit beside the row (SongRow), outside its tap area.
+                EmptyView()
             } else if !stacksDuration {
                 Text(song.durationText)
                     .font(.caption.monospacedDigit())

@@ -86,7 +86,7 @@ final class KaraokeLoader: ObservableObject {
                         continue
                     }
                 }
-                phase = .preparing(Self.describe(status), progress: Self.progress(status, since: askedAt))
+                phase = .preparing(Self.describe(status), progress: status.progress)
                 guard Date() < deadline else {
                     phase = .failed("That's taking a while. Try again in a few minutes.")
                     return nil
@@ -100,25 +100,17 @@ final class KaraokeLoader: ObservableObject {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let data = try await client.singAlongMelodyData(songId: songID)
             let melody = try KaraokeMelody.decode(data)
-            phase = .downloading(0.03)
+            phase = .downloading(0.1)
             guard let instrumentalURL = client.singAlongAudioURL(songId: songID, vocals: 0) else {
                 throw DromeWishlistClient.WishlistError.notConfigured
             }
-            // The instrumental is most of the bytes; the lead vocal the rest.
-            let hasVoice = status.voice == true
-            let instrumentalShare = hasVoice ? 0.72 : 0.97
             let instrumental = folder.appendingPathComponent("instrumental.m4a")
-            try await client.downloadSingAlongFile(from: instrumentalURL, to: instrumental,
-                                                   progress: downloadProgress(from: 0.03, span: instrumentalShare))
-            phase = .downloading(0.03 + instrumentalShare)
+            try await client.downloadSingAlongFile(from: instrumentalURL, to: instrumental)
+            phase = .downloading(0.75)
             var voice: URL?
-            if hasVoice, let voiceURL = client.singAlongVoiceURL(songId: songID) {
+            if status.voice == true, let voiceURL = client.singAlongVoiceURL(songId: songID) {
                 let file = folder.appendingPathComponent("voice.m4a")
-                let start = 0.03 + instrumentalShare
-                if (try? await client.downloadSingAlongFile(from: voiceURL, to: file,
-                                                             progress: downloadProgress(from: start, span: 1 - start))) != nil {
-                    voice = file
-                }
+                if (try? await client.downloadSingAlongFile(from: voiceURL, to: file)) != nil { voice = file }
             }
             // The melody goes last: its presence marks a complete download.
             try data.write(to: folder.appendingPathComponent("melody.json"), options: .atomic)
@@ -141,12 +133,10 @@ final class KaraokeLoader: ObservableObject {
         }
     }
 
-    /// Every song the companion has a karaoke track for, newest first,
-    /// including ones made for the player's sing-along before the game:
-    /// those only need their melody traced (seconds to a minute), never a
-    /// new track.
+    /// Songs the companion has ready, newest first; empty from a companion
+    /// that predates the game.
     static func readySongs(client: DromeWishlistClient) async -> [KaraokeReadySong] {
-        (try? await client.singAlongReady()) ?? []
+        (try? await client.singAlongReady())?.filter { $0.melody == true } ?? []
     }
 
     static func isCached(_ songID: String) -> Bool {
@@ -191,34 +181,6 @@ final class KaraokeLoader: ObservableObject {
         }
         for (url, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(keepSongs) {
             try? manager.removeItem(at: url)
-        }
-    }
-
-    /// Byte progress of one file, mapped onto its part of the bar. Only ever
-    /// moves forward.
-    private func downloadProgress(from start: Double, span: Double) -> @Sendable (Double) -> Void {
-        { [weak self] fraction in
-            Task { @MainActor in
-                guard let self, case .downloading(let shown) = self.phase else { return }
-                let value = start + span * min(max(fraction, 0), 1)
-                if value > shown { self.phase = .downloading(value) }
-            }
-        }
-    }
-
-    /// How far the companion is. Separating reports real progress; waiting
-    /// in line has none (an empty bar, with how many are ahead); tracing
-    /// the melody of an older song has none either, so the bar eases
-    /// toward full over the usual minute it takes.
-    private static func progress(_ status: SingAlongStatus, since start: Date) -> Double {
-        switch status.state {
-        case "processing":
-            return status.progress ?? 0
-        case "ready":
-            let elapsed = Date().timeIntervalSince(start)
-            return min(0.95, 1 - exp(-elapsed / 25))
-        default:
-            return 0
         }
     }
 

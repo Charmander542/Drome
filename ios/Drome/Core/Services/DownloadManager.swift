@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Live download fractions — separate from `DownloadManager` so list rows that
 /// only care about "is downloaded?" aren't invalidated on every progress tick.
@@ -204,9 +208,6 @@ final class DownloadManager: ObservableObject {
     // MARK: - Queries
 
     func localURL(songId: String) -> URL? {
-        #if DEBUG && os(iOS)
-        if let url = ReadAlongUITestFixture.localFile(songID: songId) { return url }
-        #endif
         guard let relPath = localRelPathBySongId[songId] else { return nil }
         let url = downloadDirectory.appendingPathComponent(relPath)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -288,9 +289,6 @@ final class DownloadManager: ObservableObject {
     /// Reads the records, so it works before the async decode has landed.
     func downloadedSongs(albumId: String) -> [Song] {
         guard !albumId.isEmpty else { return [] }
-        #if DEBUG && os(iOS)
-        if let songs = ReadAlongUITestFixture.songs(albumID: albumId) { return songs }
-        #endif
         let decoder = JSONDecoder()
         return records.compactMap { record -> Song? in
             guard record.state == "done" else { return nil }

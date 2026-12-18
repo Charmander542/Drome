@@ -6,6 +6,11 @@ struct AudioOutputSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        sheetContent.macSheetSize(width: 440, height: 500)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         Group {
             if let connect = session.connect {
                 ConnectDevicePicker(connect: connect)

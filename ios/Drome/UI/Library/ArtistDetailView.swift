@@ -50,7 +50,13 @@ struct ArtistDetailView: View {
 
     /// Status / Dynamic Island + inline nav bar — List content starts below both.
     private var heroTopBleed: CGFloat {
-        Self.windowSafeAreaInsets.top + 44
+        #if os(macOS)
+        // No status bar to draw under, and the Mac's list ignores a negative
+        // row inset: the bleed only clipped the name off the hero's foot.
+        return 0
+        #else
+        return Self.windowSafeAreaInsets.top + 44
+        #endif
     }
 
     /// What the page knows before the server answers: the name it was opened
@@ -766,6 +772,7 @@ private struct ArtistSongPagesRail: View {
     let artistID: String
 
     @EnvironmentObject private var player: PlayerEngine
+    @Environment(\.isWideLayout) private var isWideLayout
 
     private var pages: [[(offset: Int, song: Song)]] {
         let indexed = Array(songs.enumerated()).map { (offset: $0.offset, song: $0.element) }
@@ -773,6 +780,15 @@ private struct ArtistSongPagesRail: View {
         return stride(from: 0, to: indexed.count, by: pageSize).map { start in
             Array(indexed[start..<min(start + pageSize, indexed.count)])
         }
+    }
+
+    /// One page across a phone; on an iPad or Mac page, as many columns of
+    /// at least 340pt as fit (up to three), the way Music lays out Top Songs.
+    private static func pageWidth(available: CGFloat, spacing: CGFloat, wide: Bool) -> CGFloat {
+        guard wide else { return max(available, 280) }
+        let fit: CGFloat = ((available + spacing) / (340 + spacing)).rounded(.down)
+        let columns: CGFloat = min(max(fit, 1), 3)
+        return max((available - spacing * (columns - 1)) / columns, 280)
     }
 
     /// ~4 rows × (cover 56 + padding) ≈ page height.
@@ -788,7 +804,10 @@ private struct ArtistSongPagesRail: View {
             let leadingInset = DromeTheme.Space.screen
             let peek: CGFloat = 24
             let pageSpacing: CGFloat = 12
-            let pageWidth = max(geo.size.width - leadingInset - peek, 280)
+            let pageWidth = Self.pageWidth(
+                available: geo.size.width - leadingInset - peek,
+                spacing: pageSpacing,
+                wide: isWideLayout)
             ScrollView(.horizontal, showsIndicators: false) {
                 // Lazy: All Songs can run to hundreds of rows, and an eager
                 // stack built every page and fetched every cover on open.
@@ -860,6 +879,12 @@ private struct ArtistSongsListView: View {
 }
 
 /// Clears opaque Search nav chrome so the artist hero can draw under the status bar.
+#if os(macOS)
+/// The Mac toolbar needs no clearing for the hero.
+private struct ArtistHeroNavChrome: View {
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+#else
 private struct ArtistHeroNavChrome: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
@@ -917,3 +942,4 @@ private struct ArtistHeroNavChrome: UIViewRepresentable {
         return true
     }
 }
+#endif

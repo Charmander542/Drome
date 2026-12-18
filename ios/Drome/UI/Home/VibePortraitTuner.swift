@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import WidgetKit
 
 // MARK: - Who opens each station
@@ -386,7 +390,8 @@ struct VibePortraitTuner: View {
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $page)
             .defaultScrollAnchor(startAnchor, for: .initialOffset)
-            .scrollIndicators(.hidden)
+            // `.never`: a Mac with a mouse still draws a scroller for `.hidden`.
+            .scrollIndicators(.never)
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.containerSize.width > 0 ? geo.contentOffset.x / geo.containerSize.width : 0
             } action: { _, value in
@@ -815,6 +820,18 @@ private struct TunerDial: View {
 /// A drag along the dial that only starts sideways. A SwiftUI drag here would
 /// take any finger put down on the circles, so Home couldn't be scrolled from
 /// them; this one gives up straight away on a drag up or down.
+#if os(macOS)
+/// A drag along the dial. Mac scrolling never starts as a drag, so a plain
+/// drag gesture can't steal it.
+private struct SidewaysDrag: Gesture {
+    let onMove: (CGFloat) -> Void
+
+    var body: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in onMove(value.location.x) }
+    }
+}
+#else
 private struct SidewaysDrag: UIGestureRecognizerRepresentable {
     let onMove: (CGFloat) -> Void
 
@@ -841,3 +858,4 @@ private struct SidewaysDrag: UIGestureRecognizerRepresentable {
         }
     }
 }
+#endif

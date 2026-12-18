@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,6 +36,9 @@ type outsideCandidate struct {
 	SpotifyURL string
 	SpotifyID  string
 	Because    string
+	// Like is set for an artist the library doesn't have yet: the library
+	// artist it was found through ("New artist · like Radiohead").
+	Like string
 }
 
 // chooseOutsidePicks keeps songs the library does not already have, skips
@@ -90,6 +94,9 @@ func chooseOutsidePicks(
 		reason := "Not in your library"
 		if because != "" {
 			reason += " · " + because
+		}
+		if like := strings.TrimSpace(c.Like); like != "" {
+			reason = "New artist · like " + like
 		}
 		out = append(out, outsidePick{
 			Title:      title,
@@ -192,6 +199,61 @@ func listeningArtistNames(tracks []mixTrack, n int) []string {
 	return names
 }
 
+type outsideSearch struct {
+	artist string
+	like   string
+}
+
+// newArtistCount is how many not-yet-owned artists to search next to the
+// listening seeds (DROME_OUTSIDE_PLAN_NEW_ARTISTS; default: as many as the
+// seeds, so picks are about half new artists; 0 turns it off).
+func (s *server) newArtistCount(seedArtists int) int {
+	return envInt("DROME_OUTSIDE_PLAN_NEW_ARTISTS", seedArtists)
+}
+
+// planNewArtists asks Deezer for artists related to the first seeds and keeps
+// the ones the library doesn't have. Empty when the library's artist list
+// can't be read (then we can't tell new from owned).
+func (s *server) planNewArtists(ctx context.Context, creds subsonicCreds, seeds []string, max int) []newArtistSeed {
+	if max < 1 || len(seeds) == 0 || s.navidrome == nil {
+		return nil
+	}
+	owned := s.navidrome.libraryArtistKeys(ctx, creds)
+	if owned == nil {
+		return nil
+	}
+	// Deezer allows ~50 requests / 5 s; two per seed, so cap the seeds asked.
+	asked := seeds
+	if len(asked) > 12 {
+		asked = asked[:12]
+	}
+	related := make(map[string][]relatedArtist, len(asked))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 3)
+	for _, seed := range asked {
+		wg.Add(1)
+		go func(seed string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			list, err := s.related.related(ctx, seed, 20)
+			if err != nil {
+				logf("discover: related artists for %q: %v", seed, err)
+				return
+			}
+			mu.Lock()
+			related[seed] = list
+			mu.Unlock()
+		}(seed)
+	}
+	wg.Wait()
+	return pickNewArtists(asked, related, func(name string) bool {
+		_, ok := owned[normalizeMatchKey(name)]
+		return ok
+	}, max)
+}
+
 // planOutsidePicks finds Spotify tracks for seed artists that are not already
 // in the library or wishlist. phoneSeeds come from the iOS play-history query
 // string; when empty (background planner), listening history from Navidrome is
@@ -245,28 +307,61 @@ func (s *server) planOutsidePicks(
 		return nil, "Play a few songs and Boop can look for more you don't have yet."
 	}
 
-	var candidates []outsideCandidate
-	for _, name := range names {
-		query := `artist:"` + strings.ReplaceAll(name, `"`, "") + `"`
-		hits, err := s.spotify.search(ctx, query, "track", 10)
-		if err != nil {
-			continue
-		}
-		for _, hit := range hits {
-			if hit.Kind != "" && hit.Kind != "track" {
-				continue
-			}
-			candidates = append(candidates, outsideCandidate{
-				Title:      hit.Title,
-				Artist:     hit.Artist,
-				Album:      hit.Album,
-				CoverURL:   hit.CoverURL,
-				SpotifyURL: hit.SpotifyURL,
-				SpotifyID:  hit.SpotifyID,
-				Because:    name,
-			})
-		}
+	// Artists the library doesn't have yet, found through the seeds.
+	var fresh []newArtistSeed
+	if s.related != nil {
+		fresh = s.planNewArtists(ctx, creds, names, s.newArtistCount(seedArtists))
 	}
+
+	searchGroups := func(queries []outsideSearch) [][]outsideCandidate {
+		groups := make([][]outsideCandidate, len(queries))
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for i, q := range queries {
+			wg.Add(1)
+			go func(i int, q outsideSearch) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				query := `artist:"` + strings.ReplaceAll(q.artist, `"`, "") + `"`
+				hits, err := s.spotify.search(ctx, query, "track", 10)
+				if err != nil {
+					return
+				}
+				for _, hit := range recentFirst(hits, time.Now()) {
+					if hit.Kind != "" && hit.Kind != "track" {
+						continue
+					}
+					// A new artist's search must return that artist, not a
+					// namesake's features.
+					if q.like != "" && !strings.Contains(normalizeMatchKey(hit.Artist), normalizeMatchKey(q.artist)) {
+						continue
+					}
+					groups[i] = append(groups[i], outsideCandidate{
+						Title:      hit.Title,
+						Artist:     hit.Artist,
+						Album:      hit.Album,
+						CoverURL:   hit.CoverURL,
+						SpotifyURL: hit.SpotifyURL,
+						SpotifyID:  hit.SpotifyID,
+						Because:    q.artist,
+						Like:       q.like,
+					})
+				}
+			}(i, q)
+		}
+		wg.Wait()
+		return groups
+	}
+	knownQ := make([]outsideSearch, 0, len(names))
+	for _, name := range names {
+		knownQ = append(knownQ, outsideSearch{artist: name})
+	}
+	freshQ := make([]outsideSearch, 0, len(fresh))
+	for _, f := range fresh {
+		freshQ = append(freshQ, outsideSearch{artist: f.Name, like: f.Like})
+	}
+	candidates := interleaveCandidates(searchGroups(knownQ), searchGroups(freshQ))
 
 	wished := map[string]struct{}{}
 	if rows, err := s.store.listFor(owner); err == nil {

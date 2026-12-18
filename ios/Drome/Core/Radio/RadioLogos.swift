@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Station logos for internet radio. Navidrome stores only a name and URLs,
 /// so look the station up:

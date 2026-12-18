@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// The "Listen" tab: podcasts, audiobooks, meditation, internet radio,
-/// concerts and the Arcade under one roof. A pill switcher pinned under the nav bar picks the
+/// The "Listen" tab: podcasts, audiobooks, meditation, internet radio
+/// and the Arcade under one roof. A pill switcher pinned under the nav bar picks the
 /// section; each section keeps its own title and toolbar.
 struct ListenView: View {
     enum Section: String, CaseIterable, Identifiable {
-        case podcasts, books, meditate, radio, concerts, arcade
+        case podcasts, books, meditate, radio, arcade
 
         var id: String { rawValue }
 
@@ -15,7 +15,6 @@ struct ListenView: View {
             case .books: return "Books"
             case .meditate: return "Meditate"
             case .radio: return "Radio"
-            case .concerts: return "Concerts"
             case .arcade: return "Arcade"
             }
         }
@@ -26,7 +25,6 @@ struct ListenView: View {
             case .books: return "book.closed.fill"
             case .meditate: return "leaf.fill"
             case .radio: return "dot.radiowaves.left.and.right"
-            case .concerts: return "ticket.fill"
             case .arcade: return "gamecontroller.fill"
             }
         }
@@ -46,7 +44,12 @@ struct ListenView: View {
             : Section.allCases
     }
 
+    /// Set by the iPad / Mac sidebar, which has a row per section: shows that
+    /// one section, without the switcher.
+    var fixedSection: Section? = nil
+
     private var section: Section {
+        if let fixedSection { return fixedSection }
         let stored = Section(rawValue: storedSection) ?? .podcasts
         return sections.contains(stored) ? stored : .podcasts
     }
@@ -64,14 +67,14 @@ struct ListenView: View {
                 MeditationsView()
             case .radio:
                 RadioView()
-            case .concerts:
-                ConcertsView()
             case .arcade:
                 ArcadeView()
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            switcher
+            if fixedSection == nil {
+                switcher
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenSection)) { note in
             if let raw = note.object as? String, Section(rawValue: raw) != nil {

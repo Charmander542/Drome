@@ -43,7 +43,7 @@ enum LibraryListCatalog {
         playlistsByServer[serverKey] = Entry(items: playlists, isComplete: true)
         lock.unlock()
         scheduleDiskWrite(kind: "playlists", serverKey: serverKey, items: playlists, isComplete: true)
-        #if !os(tvOS)
+        #if os(iOS)
         // Keep Siri playlist suggestions in sync with the library catalog.
         DromeShortcuts.updateAppShortcutParameters()
         #endif

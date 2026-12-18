@@ -22,7 +22,7 @@ struct MeditationPackView: View {
     private var rowAccent: Color? {
         guard let tint else { return nil }
         var h: CGFloat = 0, sat: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        tint.getHue(&h, saturation: &sat, brightness: &b, alpha: &a)
+        tint.readHSBA(&h, &sat, &b, &a)
         return Color(uiColor: UIColor(hue: h, saturation: min(sat, 0.6), brightness: 0.85, alpha: 1))
     }
 

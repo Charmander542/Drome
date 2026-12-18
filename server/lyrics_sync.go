@@ -47,14 +47,14 @@ type lrclibResult struct {
 }
 
 type lyricsSyncConfig struct {
-	Enabled       bool
-	Backfill      bool
-	Delay         time.Duration
-	HTTPTimeout   time.Duration
-	UserAgent     string
-	StateFile     string
-	MaxBackfill   int // 0 = unlimited
-	Align         lyricsAlignConfig
+	Enabled     bool
+	Backfill    bool
+	Delay       time.Duration
+	HTTPTimeout time.Duration
+	UserAgent   string
+	StateFile   string
+	MaxBackfill int // 0 = unlimited
+	Align       lyricsAlignConfig
 }
 
 func lyricsSyncConfigFromEnv(musicDir, dbPath string) lyricsSyncConfig {
@@ -277,7 +277,10 @@ func (s *lyricsSyncer) syncAudioFile(ctx context.Context, audioPath, title, arti
 			artist, title, durationSec)
 		existing = ""
 	}
-	if lyricsQuality(existing) >= 3 {
+	// A clean-edit sidecar ("selfish as -,"): look again for the real words.
+	existingMasks := lyricsMaskCount(existing)
+	recheckCensored := existingMasks >= 2
+	if lyricsQuality(existing) >= 3 && !recheckCensored {
 		// Already word-synced for this duration — upgrade stamp precision and
 		// optionally enqueue per-word CTC refine.
 		if changed, err := rewriteSidecarPrecision(lrcPath); err != nil {
@@ -290,19 +293,37 @@ func (s *lyricsSyncer) syncAudioFile(ctx context.Context, audioPath, title, arti
 		return wrote, nil
 	}
 
-	hit, err := s.fetchBest(ctx, title, artist, album, durationSec)
-	if err != nil {
-		return false, err
+	candidates := s.fetchCandidates(ctx, title, artist, album, durationSec)
+	// Still-masked sidecar with nothing better to swap in: fill what we can
+	// from the embedded lyrics and the other uploads.
+	repairExisting := func() (bool, error) {
+		if !recheckCensored {
+			return false, nil
+		}
+		ok, err := repairSidecarFrom(ctx, audioPath, lrclibTexts(candidates)...)
+		if ok {
+			logf("lyrics sync filled masked words for %q — %q", artist, title)
+		}
+		return ok, err
 	}
+	hit := pickBestLRCLIB(candidates, album, durationSec)
 	if hit == nil {
-		return false, nil
+		return repairExisting()
 	}
 	content := effectiveSyncedLyrics(*hit)
 	if content == "" {
-		return false, nil // never write plain text — blocks better sync later
+		return repairExisting() // never write plain text — blocks better sync later
 	}
-	if lyricsQuality(content) <= lyricsQuality(existing) {
-		return false, nil
+	if lyricsMaskCount(content) > 0 {
+		sources := append([]string{embeddedLyrics(ctx, audioPath)}, lrclibTexts(candidates)...)
+		content, _ = repairMaskedLyrics(content, sources...)
+	}
+	fewerMasks := recheckCensored && existingMasks-lyricsMaskCount(content) >= 2
+	if lyricsMaskCount(content)-existingMasks >= 2 {
+		return repairExisting() // never trade real words for a censored copy
+	}
+	if !fewerMasks && lyricsQuality(content) <= lyricsQuality(existing) {
+		return repairExisting()
 	}
 	content = ensureMillisecondStamps(content)
 	content = stampLrclibProvenance(content, hit)
@@ -394,20 +415,43 @@ func ensureTrailingNewline(s string) string {
 }
 
 func (s *lyricsSyncer) fetchBest(ctx context.Context, title, artist, album string, durationSec int) (*lrclibResult, error) {
+	return pickBestLRCLIB(s.fetchCandidates(ctx, title, artist, album, durationSec), album, durationSec), nil
+}
+
+// fetchCandidates: LRCLIB uploads of this song (exact GET plus searches by
+// the full and the "(feat. …)"-less title).
+func (s *lyricsSyncer) fetchCandidates(ctx context.Context, title, artist, album string, durationSec int) []lrclibResult {
 	var candidates []lrclibResult
 	if exact, err := s.getExact(ctx, title, artist, album, durationSec); err == nil && exact != nil {
 		if lrclibIdentityMatches(title, artist, *exact) {
 			candidates = append(candidates, *exact)
 		}
 	}
-	if searched, err := s.search(ctx, title, artist); err == nil {
+	queries := []string{title}
+	if base := lrclibBaseTitle(title); base != "" && base != title {
+		queries = append(queries, base) // uploads often drop "(feat. …)"
+	}
+	for _, q := range queries {
+		searched, err := s.search(ctx, q, artist)
+		if err != nil {
+			continue
+		}
 		for _, hit := range searched {
 			if lrclibIdentityMatches(title, artist, hit) {
 				candidates = append(candidates, hit)
 			}
 		}
 	}
-	return pickBestLRCLIB(candidates, album, durationSec), nil
+	return candidates
+}
+
+// lrclibTexts: every upload's lyrics, as repair sources for masked words.
+func lrclibTexts(candidates []lrclibResult) []string {
+	out := make([]string, 0, 2*len(candidates))
+	for _, c := range candidates {
+		out = append(out, c.PlainLyrics, c.SyncedLyrics)
+	}
+	return out
 }
 
 func (s *lyricsSyncer) getExact(ctx context.Context, title, artist, album string, durationSec int) (*lrclibResult, error) {
@@ -482,8 +526,29 @@ func pickBestLRCLIB(results []lrclibResult, album string, durationSec int) *lrcl
 		unique = append(unique, r)
 	}
 
+	// Masked (clean-edit) uploads lose to ones with the real words.
+	maskOf := func(r lrclibResult) int {
+		if content := effectiveSyncedLyrics(r); strings.TrimSpace(content) != "" {
+			return lyricsMaskCount(content)
+		}
+		return lyricsMaskCount(r.PlainLyrics)
+	}
+	minMasks := -1
+	for _, r := range unique {
+		if strings.TrimSpace(effectiveSyncedLyrics(r)) == "" {
+			continue
+		}
+		if m := maskOf(r); minMasks < 0 || m < minMasks {
+			minMasks = m
+		}
+	}
+	censoredVs := func(r lrclibResult, base int) bool { return maskOf(r)-base >= 2 }
+
 	score := func(r lrclibResult) float64 {
 		var s float64
+		if minMasks >= 0 && censoredVs(r, minMasks) {
+			s -= 150 + 20*float64(maskOf(r)-minMasks)
+		}
 		content := effectiveSyncedLyrics(r)
 		word := hasWordSync(content)
 		switch {
@@ -539,6 +604,9 @@ func pickBestLRCLIB(results []lrclibResult, album string, durationSec int) *lrcl
 			if !hasWordSync(effectiveSyncedLyrics(*r)) || r.Duration == nil {
 				continue
 			}
+			if censoredVs(*r, maskOf(best)) {
+				continue // real words beat word timing
+			}
 			if absFloat(*r.Duration-float64(durationSec)) > lrclibMaxDurationDeltaSec {
 				continue
 			}
@@ -590,13 +658,52 @@ func pickBestLRCLIB(results []lrclibResult, album string, durationSec int) *lrcl
 }
 
 func lrclibIdentityMatches(title, artist string, r lrclibResult) bool {
-	if !lrclibTitlesMatch(title, r.TrackName) {
+	if !lrclibTitlesMatch(title, r.TrackName) &&
+		!lrclibTitlesMatch(lrclibBaseTitle(title), lrclibBaseTitle(r.TrackName)) {
 		return false
 	}
 	if strings.TrimSpace(artist) == "" {
 		return true
 	}
-	return lrclibTitlesMatch(artist, r.ArtistName)
+	return lrclibTitlesMatch(artist, r.ArtistName) || lrclibCreditsInclude(r.ArtistName, artist)
+}
+
+// lrclibFeatRe matches "(feat. X)", "[with X]", "(ft. X)" credits in titles.
+var lrclibFeatRe = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]`)
+
+// lrclibBaseTitle drops featured-artist credits: uploads list the same song
+// as "Take Your Mask Off" and "Take Your Mask Off (feat. Daniel Caesar …)".
+func lrclibBaseTitle(title string) string {
+	return strings.TrimSpace(lrclibFeatRe.ReplaceAllString(title, ""))
+}
+
+// lrclibCreditsInclude: an upload credited "Tyler, The Creator, Daniel
+// Caesar & LaToiya Williams" is still Tyler's song. The credits split on
+// separators; some run of consecutive parts must be the artist exactly, so
+// "Tyler, The Creator" (itself two parts) matches but "Tyler Childers" doesn't.
+func lrclibCreditsInclude(credits, artist string) bool {
+	want := lrclibNormalize(artist)
+	if want == "" || !strings.Contains(lrclibNormalize(credits), want) {
+		return false
+	}
+	low := strings.ToLower(credits)
+	for _, sep := range []string{",", "&", " feat.", " feat ", " ft.", " with ", " x ", ";", "/", "•"} {
+		low = strings.ReplaceAll(low, sep, "|")
+	}
+	parts := strings.Split(low, "|")
+	for i := range parts {
+		run := ""
+		for j := i; j < len(parts); j++ {
+			run += lrclibNormalize(parts[j])
+			if run == want {
+				return true
+			}
+			if !strings.HasPrefix(want, run) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 func lrclibTitlesMatch(a, b string) bool {

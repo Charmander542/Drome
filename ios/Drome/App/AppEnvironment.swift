@@ -35,6 +35,8 @@ final class AppEnvironment: ObservableObject {
         sleepTimer = SleepTimerController()
         AppEnvironment.shared = self
         SharePlayRuntime.shared.startListening()
+        // Settings, taste steering and podcasts across this Apple ID's devices.
+        CloudSync.shared.start(podcasts: podcastManager)
         // Pause whichever engine is audible when the timer fires.
         sleepTimer.bind(
             pauseMusic: { [weak self] in
@@ -65,16 +67,19 @@ final class AppEnvironment: ObservableObject {
             self?.session?.meditationPlayer.setSleepFadeGain(gain)
             self?.podcastPlayer.setSleepFadeGain(gain)
         }
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         // XCUITest: unsigned sim builds can't use the App Group keychain, so
         // activate(password from Keychain) returns early and LoginView wins.
         // Build the offline fixture session in memory — never touch Keychain.
+        // (The Mac uses it for CI screenshots of the sidebar layout.)
         if Self.isUITestLaunch {
             installUITestOfflineSession()
         } else if let account = accounts.activeAccount {
             activate(account)
         }
+        #if os(iOS)
         PhoneWatchSession.shared.pushFromStoredSnapshot()
+        #endif
         #else
         if let account = accounts.activeAccount {
             activate(account)
@@ -142,7 +147,7 @@ final class AppEnvironment: ObservableObject {
 
     /// Launch arguments that request a signed-in offline fixture (no Keychain).
     /// Guarded: `installUITestOfflineSession` refuses to run without these.
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     private static let uiTestLaunchFlags = [
         "-UITestPodcastMini",
         "-UITestWalk",
@@ -250,6 +255,8 @@ final class AppEnvironment: ObservableObject {
         NotificationCenter.default.post(name: .dromeSessionChanged, object: nil)
         #if os(iOS)
         PhoneWatchSession.shared.pushFromStoredSnapshot()
+        #endif
+        #if os(iOS) || os(macOS)
         consumePendingDeepLink()
         #endif
     }
@@ -262,7 +269,7 @@ final class AppEnvironment: ObservableObject {
         NotificationCenter.default.post(name: .dromeSessionChanged, object: nil)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     func handleDeepLink(_ url: URL) {
         pendingDeepLink = url
         isHandlingDeepLink = true
@@ -501,6 +508,7 @@ final class AppEnvironment: ObservableObject {
             session: session)
     }
 
+    #if os(iOS)
     /// Instant Mix / Song Radio kicked off from Apple Watch.
     func startWatchSongRadio() async {
         guard let session else { return }
@@ -522,6 +530,7 @@ final class AppEnvironment: ObservableObject {
         PhoneWatchSession.shared.broadcast(
             session: session, database: database, priority: .full)
     }
+    #endif
 
     /// A shared album opens its page (when it's on this server).
     private func openSharedAlbum(_ id: String, session: AppSession) async {
@@ -996,7 +1005,6 @@ final class AppSession: ObservableObject, Identifiable {
                 await MainActor.run {
                     self.ratings.notePlay(song)
                     WidgetRecentSync.refresh(session: self, database: database)
-                    HousemateSync.shared.noteStarted(song, session: self)
                 }
                 #endif
             }

@@ -7,6 +7,7 @@ struct SettingsConnectionsView: View {
 
     @Binding var path: NavigationPath
 
+    @AppStorage(CloudSync.enabledKey) private var cloudSyncOn = true
     @State private var wishlistURLText = ""
     @State private var savedMessage: String?
 
@@ -56,6 +57,19 @@ struct SettingsConnectionsView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
+                Toggle(isOn: $cloudSyncOn) {
+                    Text("Sync with iCloud")
+                }
+                .tint(DromeTheme.accent)
+                .onChange(of: cloudSyncOn) { _, on in CloudSync.shared.setEnabled(on) }
+            } header: {
+                Text("iCloud")
+            } footer: {
+                Text("Keeps your settings, Tune Your Taste, skips, podcast subscriptions and episode progress the same on your iPhone, iPad, Mac and Apple TV. Your library, playlists and ratings already sync through your server.")
+            }
+            .listRowBackground(DromeTheme.elevated)
+
+            Section {
                 TextField(companionPlaceholder, text: $wishlistURLText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -69,15 +83,6 @@ struct SettingsConnectionsView: View {
                     Text(savedMessage)
                         .font(.caption)
                         .foregroundStyle(DromeTheme.accent)
-                }
-                if session.wishlist != nil {
-                    Button {
-                        path.append(SettingsView.Route.housemates)
-                    } label: {
-                        row("Housemates", systemImage: "person.2")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("drome.settings.housemates")
                 }
             } header: {
                 Text("Wishlist companion")

@@ -1,0 +1,162 @@
+name: TestFlight
+
+# Archives Boop for iPhone / iPad, Mac and Apple TV and uploads them to
+# TestFlight. One App Store record (bundle ID drome.app) and one purchase for
+# all three. Signing is automatic through the App Store Connect API key in
+# the ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8 secrets, with one shared CI
+# development certificate in CI_DEV_CERT_P12 / CI_DEV_CERT_PASSWORD. Run it
+# from the Actions tab (Run workflow, once this file is on main), or push a
+# branch whose name ends in -testflight to upload all three from it.
+on:
+  push:
+    branches: ["**-testflight"]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which apps to upload
+        type: choice
+        options: [all, ios, macos, tvos]
+        default: all
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Build number
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.number.outputs.build }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: number
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyjwt[crypto]"
+          floor=$(grep -m1 -oE "CURRENT_PROJECT_VERSION = [0-9]+" ios/Drome.xcodeproj/project.pbxproj | grep -oE "[0-9]+$")
+          build=$("$RUNNER_TEMP/venv/bin/python" ios/scripts/asc-next-build.py "$floor")
+          echo "Build number $build"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - id: matrix
+        run: |
+          all='[{"key":"ios","name":"iPhone + iPad","scheme":"Drome","destination":"generic/platform=iOS"},
+                {"key":"macos","name":"Mac","scheme":"DromeMac","destination":"generic/platform=macOS"},
+                {"key":"tvos","name":"Apple TV","scheme":"DromeTV","destination":"generic/platform=tvOS"}]'
+          pick='${{ inputs.platforms || 'all' }}'
+          echo "matrix=$(jq -c --arg p "$pick" '[.[] | select($p == "all" or .key == $p)]' <<<"$all")" >> "$GITHUB_OUTPUT"
+
+  upload:
+    name: ${{ matrix.name }}
+    needs: prepare
+    # Same image as apple-build.yml (Xcode 26.6 on Intel).
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      BUILD: ${{ needs.prepare.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+      - name: API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+      - name: Signing certificate
+        # One shared Apple Development certificate (its key in the secrets).
+        # Without it each job made its own, and parallel jobs raced over it.
+        # Archives sign for development; the upload re-signs for the App
+        # Store with Apple's cloud-managed distribution certificate.
+        env:
+          CI_DEV_CERT_P12: ${{ secrets.CI_DEV_CERT_P12 }}
+          CI_DEV_CERT_PASSWORD: ${{ secrets.CI_DEV_CERT_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/ci.keychain-db"
+          KCPW=$(openssl rand -hex 12)
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          printf '%s' "$CI_DEV_CERT_P12" | base64 --decode > "$RUNNER_TEMP/ci.p12"
+          security import "$RUNNER_TEMP/ci.p12" -k "$KC" -P "$CI_DEV_CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/productbuild
+          rm -f "$RUNNER_TEMP/ci.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC" | sed -E 's/[0-9A-F]{40}/<id>/'
+      - name: Archive
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set +e
+          xcodebuild -project ios/Drome.xcodeproj -scheme "${{ matrix.scheme }}" \
+            -configuration Release -destination "${{ matrix.destination }}" \
+            -archivePath "$RUNNER_TEMP/Boop.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            archive > archive.log 2>&1
+          status=$?
+          echo "::group::Errors"
+          grep -E ": (error|fatal error): |^error: " archive.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u | head -200
+          echo "::endgroup::"
+          grep -E "\*\* ARCHIVE (SUCCEEDED|FAILED)" archive.log | tail -1
+          [ $status -ne 0 ] && grep -v "^ *$" archive.log | tail -40 | sed "s|$GITHUB_WORKSPACE/||"
+          exit $status
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>LURJ69YS93</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Boop.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee export.log | grep -vE "^\s*$" | tail -60
+          exit ${PIPESTATUS[0]}
+      - name: Remove key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/ci.p12"
+          security delete-keychain "$RUNNER_TEMP/ci.keychain-db" 2>/dev/null || true
+      - name: Attach logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-logs-${{ matrix.key }}
+          path: |
+            archive.log
+            export.log
+          retention-days: 5

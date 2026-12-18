@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Interactive 1…5 star control. Filled stars use the color for the current
 /// rating level (red at 1 → yellow at 5). Tap the active star again to clear.

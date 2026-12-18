@@ -33,7 +33,8 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AccentAurora(appeared: appeared)
+                auroraBackground
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { focusedField = nil }
 
@@ -132,11 +133,98 @@ struct LoginView: View {
         .onDisappear { cancelSignIn() }
     }
 
+    // MARK: - Aurora
+
+    private var auroraBackground: some View {
+        ZStack {
+            Color.black
+
+            TimelineView(.animation) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                // Warm amber club wash — matches brand accent, not violet.
+                let a = Color(red: 0.95, green: 0.55, blue: 0.18)
+                let b = Color(red: 0.85, green: 0.35, blue: 0.12)
+                let c = Color(red: 1.0, green: 0.72, blue: 0.35)
+
+                ZStack {
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [a.opacity(0.65), a.opacity(0.18), .clear],
+                                center: .center, startRadius: 20, endRadius: 220
+                            )
+                        )
+                        .frame(width: 440, height: 440)
+                        .offset(
+                            x: -80 + CGFloat(sin(t * 0.4)) * 30,
+                            y: -200 + CGFloat(cos(t * 0.3)) * 25
+                        )
+                        .scaleEffect(appeared ? 1.12 + CGFloat(sin(t * 0.5)) * 0.05 : 0.6)
+
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [b.opacity(0.45), b.opacity(0.12), .clear],
+                                center: .center, startRadius: 30, endRadius: 200
+                            )
+                        )
+                        .frame(width: 380, height: 380)
+                        .offset(
+                            x: 100 + CGFloat(cos(t * 0.35)) * 25,
+                            y: 50 + CGFloat(sin(t * 0.45)) * 30
+                        )
+                        .scaleEffect(appeared ? 1.08 + CGFloat(cos(t * 0.4)) * 0.05 : 0.6)
+
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [c.opacity(0.35), c.opacity(0.08), .clear],
+                                center: .center, startRadius: 10, endRadius: 180
+                            )
+                        )
+                        .frame(width: 360, height: 360)
+                        .offset(
+                            x: -40 + CGFloat(sin(t * 0.5)) * 20,
+                            y: 250 + CGFloat(cos(t * 0.35)) * 20
+                        )
+                        .scaleEffect(appeared ? 1.15 + CGFloat(sin(t * 0.3)) * 0.06 : 0.6)
+
+                    Ellipse()
+                        .fill(
+                            RadialGradient(
+                                colors: [Color.white.opacity(0.12), .clear],
+                                center: .center, startRadius: 10, endRadius: 150
+                            )
+                        )
+                        .frame(width: 300, height: 300)
+                        .offset(
+                            x: CGFloat(cos(t * 0.6)) * 60,
+                            y: -50 + CGFloat(sin(t * 0.4)) * 50
+                        )
+                        .scaleEffect(appeared ? 1.0 : 0.4)
+                }
+                .blur(radius: 65)
+            }
+        }
+    }
+
     // MARK: - Chrome
 
     private var header: some View {
         VStack(spacing: 8) {
-            lockup
+            if let icon = UIImage(named: "LaunchLogo") ?? Bundle.main.icon {
+                Image(uiImage: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 72, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+            }
+
+            Text("BOOP")
+                .font(.system(size: accessibilityLayout ? 36 : 32, weight: .heavy, design: .default))
+                .tracking(2)
+                .foregroundStyle(.white)
 
             Text("Connect your Navidrome server, or tap Try the public demo below (demo.navidrome.org).")
                 .font(.subheadline)
@@ -146,36 +234,6 @@ struct LoginView: View {
         }
         .frame(maxWidth: .infinity)
     }
-
-    /// The launch intro's lockup, smaller: its mark over the "boop" wordmark
-    /// (Comfortaa Bold), the word exactly as wide as the mark and the same gap
-    /// between them, so sign-in picks up where the intro fades out. Fixed size,
-    /// like a logo; the word keeps the width the old all-caps title had.
-    private var lockup: some View {
-        let size: CGFloat = accessibilityLayout ? 40 : 36
-        let font = UIFont(name: LaunchSplashView.wordmarkFont, size: size)
-            ?? .systemFont(ofSize: size, weight: .bold)
-        let scale = LaunchSplashView.inkBounds(of: LaunchSplashView.wordmark, font: font).width
-            / (LaunchSplashView.markInk.max - LaunchSplashView.markInk.min)
-        return VStack(spacing: LaunchSplashView.gap * scale) {
-            if let mark = Self.mark {
-                Image(uiImage: mark)
-                    .resizable()
-                    .frame(width: LaunchSplashView.logoSize * scale,
-                           height: LaunchSplashView.logoSize * scale)
-                    // Only the bars take up room; the rest of the image is clear.
-                    .frame(height: LaunchSplashView.markHeight * scale)
-                    .accessibilityHidden(true)
-            }
-            Text(LaunchSplashView.wordmark)
-                .font(.custom(LaunchSplashView.wordmarkFont, fixedSize: size))
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-        }
-    }
-
-    /// The intro's mark on a clear background (the launch image is white on black).
-    private static let mark = LaunchSplashView.markImage()
 
     /// Public playground entry — lives here (pre-session), not on Home.
     private var demoEntry: some View {
@@ -497,11 +555,30 @@ struct LoginView: View {
     }
 }
 
+// MARK: - Bundle icon helper
+
+private extension Bundle {
+    var icon: UIImage? {
+        if let icons = infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let last = files.last {
+            return UIImage(named: last)
+        }
+        return nil
+    }
+}
+
 struct AccountSwitcherSheet: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        sheetContent.macSheetSize(width: 460, height: 520)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             List {
                 ForEach(env.accounts.accounts) { account in

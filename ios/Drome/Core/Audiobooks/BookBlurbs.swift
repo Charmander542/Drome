@@ -1,4 +1,4 @@
-#if os(iOS) || LISTEN_CARDS_TESTS
+#if os(iOS) || os(macOS) || LISTEN_CARDS_TESTS
 import Foundation
 
 // Book blurbs, plus the Foundation-only text and picking helpers behind the

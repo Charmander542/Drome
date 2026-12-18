@@ -295,8 +295,8 @@ struct RadioCoverTemplate: View {
     private func shade(_ color: UIColor, toward target: UIColor, _ amount: CGFloat) -> Color {
         var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
         var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
-        color.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
-        target.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        color.readRGBA(&r1, &g1, &b1, &a1)
+        target.readRGBA(&r2, &g2, &b2, &a2)
         return Color(red: r1 + (r2 - r1) * amount, green: g1 + (g2 - g1) * amount, blue: b1 + (b2 - b1) * amount)
     }
 

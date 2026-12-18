@@ -2,7 +2,11 @@ import Foundation
 import AVFoundation
 import Combine
 import MediaPlayer
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Dedicated podcast playback engine.
 ///
@@ -734,6 +738,7 @@ final class PodcastPlayer: ObservableObject {
             position: duration,
             completed: true
         )
+        CloudSync.shared.podcastsChanged()
         onEpisodeEnded?()
     }
 
@@ -747,6 +752,7 @@ final class PodcastPlayer: ObservableObject {
             position: position,
             completed: completed
         )
+        CloudSync.shared.podcastsChanged()
     }
 
     // MARK: Audio Session

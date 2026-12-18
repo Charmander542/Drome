@@ -2,6 +2,8 @@ import SwiftUI
 
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// Listening Club design tokens. Existing `background` / `elevated` / `accent`
@@ -94,15 +96,20 @@ enum DromeTheme {
     /// Contrast-safe text/icon color on a wash — picks black or white by
     /// whichever has the higher WCAG relative-luminance contrast (AA ≥ 4.5:1).
     static func contrastingInk(on wash: Color) -> Color {
-        #if os(iOS)
-        let ui = UIColor(wash)
+        #if os(iOS) || os(macOS)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        #if os(macOS)
+        // AppKit raises on non-RGB colours, so read it in sRGB.
+        (NSColor(wash).usingColorSpace(.sRGB) ?? .white).getRed(&r, green: &g, blue: &b, alpha: &a)
+        #else
+        let ui = UIColor(wash)
         if !ui.getRed(&r, green: &g, blue: &b, alpha: &a) {
             // Fallback for grayscale / wide-gamut representations.
             var w: CGFloat = 0
             ui.getWhite(&w, alpha: &a)
             r = w; g = w; b = w
         }
+        #endif
         let L = relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
         // Contrast vs white (L=1) and black (L=0).
         let vsWhite = (1.05) / (L + 0.05)
@@ -533,7 +540,7 @@ struct AccessibilityCappedMetric<Content: View>: View {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 /// Toolbar Close control.
 ///
 /// Medium-detent sheets scale their content by about 4%, so a 46pt box

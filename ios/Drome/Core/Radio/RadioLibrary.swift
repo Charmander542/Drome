@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import Foundation
 
 /// Stations saved on this phone, kept per server like Recently played.

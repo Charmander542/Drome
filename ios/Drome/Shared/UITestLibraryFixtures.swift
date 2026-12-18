@@ -1,6 +1,6 @@
 import Foundation
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 /// Offline library rows for XCUITest chrome walks — enough to open playlist /
 /// album / artist detail without a live Navidrome.
 enum UITestLibraryFixtures {
@@ -9,7 +9,8 @@ enum UITestLibraryFixtures {
     static let playlistID = "uitest-playlist"
     static let songID = "uitest-song"
 
-    static func install(serverKey: String) {
+    /// The fixture track, as the library and the player bar show it.
+    static var song: Song {
         var song = Song(id: songID, title: "UITest Track — Now Playing")
         song.album = "UITest Album"
         song.albumId = albumID
@@ -19,6 +20,11 @@ enum UITestLibraryFixtures {
         song.track = 1
         song.bitRate = 320
         song.suffix = "mp3"
+        return song
+    }
+
+    static func install(serverKey: String) {
+        let song = Self.song
 
         let album = Album(
             id: albumID,

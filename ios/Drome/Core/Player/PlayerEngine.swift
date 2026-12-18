@@ -3,7 +3,11 @@ import AVFoundation
 import Combine
 import MediaPlayer
 import QuartzCore
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import GroupActivities
 #if os(iOS)
 import CallKit
@@ -1218,6 +1222,14 @@ final class PlayerEngine: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.handleServerBaseURLChanged()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: CleanMode.didChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard CleanMode.skipsExplicit else { return }
+                self?.drainLowRatedFromQueues()
             }
             .store(in: &cancellables)
 
@@ -5416,7 +5428,14 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func drainLowRatedFromQueues(resyncWindow: Bool = true) {
-        guard PlaybackPreferences.skipLowRatedEverywhere else { return }
+        if CleanMode.skipsExplicit {
+            userQueue.removeAll { CleanMode.skips($0.song) }
+            contextQueue.removeAll { CleanMode.skips($0.song) }
+        }
+        guard PlaybackPreferences.skipLowRatedEverywhere else {
+            if CleanMode.skipsExplicit, resyncWindow { resyncUpcomingWindow() }
+            return
+        }
         // Playing Out of Rotation on purpose — do not strip the queue down to
         // empty and fall into library Infinite Shuffle after the first song.
         if sticksToOutOfRotationPool { return }
@@ -5441,7 +5460,10 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// Low-rated songs (when that setting is on) and, in strict Clean mode,
+    /// explicit songs. A song the listener picks directly still plays.
     private func shouldSkipLowRated(_ song: Song) -> Bool {
+        if CleanMode.skips(song) { return true }
         guard PlaybackPreferences.skipLowRatedEverywhere else { return false }
         // Explicit OOR listening: 1–2★ tracks are the collection, not skips.
         if sticksToOutOfRotationPool { return false }
@@ -5620,12 +5642,15 @@ final class PlayerEngine: ObservableObject {
             if sharePlayActive { return }
             // A stale "began" delivered as the app wakes from suspension has
             // no matching .ended; acting on it switched recovery off.
-            if #available(iOS 16.0, tvOS 16.0, *),
+            // The reason key is iOS-only in the current SDKs (unavailable on tvOS).
+            #if os(iOS)
+            if #available(iOS 16.0, *),
                let raw = info[AVAudioSessionInterruptionReasonKey] as? UInt,
                AVAudioSession.InterruptionReason(rawValue: raw) == .appWasSuspended {
                 DromeDiagnostics.logPlayer("interruption began (app was suspended) → ignored")
                 return
             }
+            #endif
             // Keep sticky wantsToPlay. Clearing it on began left Saturn paused
             // forever after AirPods route flaps that never delivered .ended /
             // .shouldResume (live report 2026-12-02).
@@ -5637,11 +5662,13 @@ final class PlayerEngine: ObservableObject {
                 interruptionRouteDisconnected = false
             }
             if activeCallPresent { interruptionInvolvedCall = true }
-            if #available(iOS 17.0, tvOS 17.0, *),
+            #if os(iOS)
+            if #available(iOS 17.0, *),
                let raw = info[AVAudioSessionInterruptionReasonKey] as? UInt,
                AVAudioSession.InterruptionReason(rawValue: raw) == .routeDisconnected {
                 interruptionRouteDisconnected = true
             }
+            #endif
             audioSessionInterrupted = true
             DromeDiagnostics.logPlayer(
                 "interruption began resumeAfter=\(resumeAfterInterruption) \(diagnosticStateLine())")

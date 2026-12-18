@@ -1,6 +1,10 @@
 import SwiftUI
 import PhotosUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// How a playlist left the visible library from detail.
 enum PlaylistRemovalKind {
@@ -24,6 +28,8 @@ struct PlaylistDetailView: View {
     @EnvironmentObject private var rotation: RotationManager
     @EnvironmentObject private var downloads: DownloadManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isWideLayout) private var isWideLayout
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var playlist: PlaylistWithSongs?
     @State private var error: String?
@@ -256,9 +262,19 @@ struct PlaylistDetailView: View {
         .animation(.easeInOut(duration: 0.2), value: statusMessage)
     }
 
+    private static var isMac: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if !prefersInlineTitle {
+        // Not on the Mac: its toolbar draws a glass pill round the item even
+        // while the title is hidden, an empty capsule over the header.
+        if !prefersInlineTitle, !Self.isMac {
             ToolbarItem(placement: .principal) {
                 Text(playlist?.name ?? placeholder?.name ?? "Playlist")
                     .font(.headline)
@@ -304,28 +320,22 @@ struct PlaylistDetailView: View {
 
         return List {
             Section {
-                playlistHeader(playlist)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(DromeTheme.DetailInsets.header)
-                    .dromeHideListSeparators()
+                if usesWideHeader {
+                    wideHeader(playlist, canPlay: canPlay, songsReady: songsReady)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                        .dromeHideListSeparators()
+                } else {
+                    playlistHeader(playlist)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.header)
+                        .dromeHideListSeparators()
 
-                LibraryPlayShuffleRow(
-                    canPlay: canPlay,
-                    songsReady: songsReady,
-                    onPlay: {
-                        player.play(
-                            allSongs, startAt: 0,
-                            context: PlaybackContext(label: playlist.name, kind: contextKind))
-                    },
-                    onShuffle: {
-                        player.playShuffled(
-                            allSongs,
-                            context: PlaybackContext(label: playlist.name, kind: contextKind))
-                    }
-                )
-                .listRowBackground(Color.clear)
-                .listRowInsets(DromeTheme.DetailInsets.actions)
-                .dromeHideListSeparators()
+                    playShuffleRow(playlist, canPlay: canPlay, songsReady: songsReady)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.actions)
+                        .dromeHideListSeparators()
+                }
 
                 // Add Songs / Share / public chrome live in More (Aura-style).
                 if isSystem {
@@ -355,6 +365,15 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(DromeTheme.muted)
                         .listRowBackground(Color.clear)
                         .dromeHideListSeparators()
+                }
+
+                if isWideLayout, !dynamicTypeSize.isAccessibilitySize, songsReady, !allSongs.isEmpty {
+                    // Aura's song-table column titles over the rows.
+                    WideSongColumnsHeader(numbered: false, showsAlbum: true)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(DromeTheme.DetailInsets.songRow)
+                        .dromeHideListSeparators()
+                        .moveDisabled(true)
                 }
 
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, song in
@@ -407,6 +426,7 @@ struct PlaylistDetailView: View {
             }
         }
         .listStyle(.plain)
+        .wideSongColumns(showsAlbum: true)
         .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
@@ -429,9 +449,12 @@ struct PlaylistDetailView: View {
             }
         }
         .accessibilityIdentifier("drome.playlist.screen")
+        #if os(iOS)
+        // The Mac reorders by dragging rows; there is no edit mode.
         .environment(
             \.editMode,
             Binding<EditMode>.constant(isEditing ? .active : .inactive))
+        #endif
         .task(id: "\(playlistID)-\(allSongs.count)-\(suggestionRefreshToken)") {
             await loadSuggestions()
         }
@@ -551,21 +574,96 @@ struct PlaylistDetailView: View {
         return "\(artist) · \(item.reason)"
     }
 
-    private func playlistHeader(_ playlist: PlaylistWithSongs) -> some View {
-        VStack(spacing: DromeTheme.Space.rail) {
-            ZStack {
-                playlistHeroArtwork(playlist)
-                .frame(width: 200, height: 200)
-                .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
-                .shadow(color: .black.opacity(0.4), radius: 18, y: 10)
-                .overlay {
-                    if isUploadingCover {
-                        RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
-                            .fill(.black.opacity(0.45))
-                        ProgressView()
-                    }
+    /// iPad / Mac in a wide window: the cover beside the title and the play
+    /// buttons, like the wide album page. Accessibility sizes keep the column.
+    private var usesWideHeader: Bool {
+        isWideLayout && !prefersInlineTitle && !dynamicTypeSize.isAccessibilitySize
+    }
+
+    private func playShuffleRow(_ playlist: PlaylistWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+        let allSongs = playlist.songs
+        return LibraryPlayShuffleRow(
+            canPlay: canPlay,
+            songsReady: songsReady,
+            onPlay: {
+                player.play(
+                    allSongs, startAt: 0,
+                    context: PlaybackContext(label: playlist.name, kind: contextKind))
+            },
+            onShuffle: {
+                player.playShuffled(
+                    allSongs,
+                    context: PlaybackContext(label: playlist.name, kind: contextKind))
+            }
+        )
+    }
+
+    private func heroCover(_ playlist: PlaylistWithSongs, side: CGFloat) -> some View {
+        playlistHeroArtwork(playlist)
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous))
+            .shadow(color: .black.opacity(0.4), radius: 18, y: 10)
+            .overlay {
+                if isUploadingCover {
+                    RoundedRectangle(cornerRadius: DromeTheme.Radius.md, style: .continuous)
+                        .fill(.black.opacity(0.45))
+                    ProgressView()
                 }
             }
+    }
+
+    private func metaText(_ playlist: PlaylistWithSongs) -> String {
+        Playlist.metaLabel(
+            songCount: playlist.songCount ?? playlist.songs.count,
+            duration: playlist.duration
+                ?? playlist.songs.compactMap(\.duration).reduce(0, +))
+    }
+
+    private var oorBadge: some View {
+        Label("Out of Rotation", systemImage: "lock.fill")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(DromeTheme.muted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            .accessibilityIdentifier("drome.playlist.oor.badge")
+    }
+
+    private func wideHeader(_ playlist: PlaylistWithSongs, canPlay: Bool, songsReady: Bool) -> some View {
+        HStack(alignment: .bottom, spacing: 28) {
+            heroCover(playlist, side: 240)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 0) {
+                    Text(playlist.name)
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    downloadBadge(playlist)
+                }
+
+                Text(metaText(playlist))
+                    .font(.subheadline)
+                    .foregroundStyle(DromeTheme.muted)
+
+                if isBulkOOR, !isSystem {
+                    oorBadge
+                }
+
+                playShuffleRow(playlist, canPlay: canPlay, songsReady: songsReady)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .padding(.top, 8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, DromeTheme.Space.section)
+    }
+
+    private func playlistHeader(_ playlist: PlaylistWithSongs) -> some View {
+        VStack(spacing: DromeTheme.Space.rail) {
+            heroCover(playlist, side: 200)
 
             VStack(spacing: 6) {
                 if prefersInlineTitle {
@@ -582,10 +680,7 @@ struct PlaylistDetailView: View {
 
                 // Song count · time under the cover (not the playlist comment).
                 HStack(spacing: 0) {
-                    Text(Playlist.metaLabel(
-                        songCount: playlist.songCount ?? playlist.songs.count,
-                        duration: playlist.duration
-                            ?? playlist.songs.compactMap(\.duration).reduce(0, +)))
+                    Text(metaText(playlist))
                         .font(.subheadline)
                         .foregroundStyle(DromeTheme.muted)
                         .multilineTextAlignment(.center)
@@ -595,13 +690,7 @@ struct PlaylistDetailView: View {
                 }
 
                 if isBulkOOR, !isSystem {
-                    Label("Out of Rotation", systemImage: "lock.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DromeTheme.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.08), in: Capsule())
-                        .accessibilityIdentifier("drome.playlist.oor.badge")
+                    oorBadge
                 }
             }
         }
@@ -1080,6 +1169,11 @@ struct PlaylistAddSongsView: View {
     @State private var debounceTask: Task<Void, Never>?
 
     var body: some View {
+        sheetContent.macSheetSize(width: 560, height: 680)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         List {
             Section {
                 HStack {
@@ -1195,6 +1289,11 @@ struct AddToPlaylistView: View {
     }
 
     var body: some View {
+        sheetContent.macSheetSize()
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         List {
             Section {
                 Button {

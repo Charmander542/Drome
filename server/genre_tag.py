@@ -56,7 +56,8 @@ GENRE_ALIASES: dict[str, str] = {
     "k pop": "Pop",
     "kpop": "Pop",
     "dance pop": "Pop",
-    "britpop": "Pop",
+    # Britpop (Oasis, Blur, Pulp) is guitar music, not chart pop.
+    "britpop": "Alternative",
     "art pop": "Pop",
     "chamber pop": "Pop",
     "indie pop": "Indie",
@@ -70,6 +71,8 @@ GENRE_ALIASES: dict[str, str] = {
     "rnb": "R&B",
     "neo soul": "R&B",
     "rhythm and blues": "R&B",
+    "contemporary r and b": "R&B",
+    "rnb swing": "R&B",
     "soul": "Soul",
     "electronic": "Electronic",
     "edm": "Electronic",
@@ -138,6 +141,10 @@ GENRE_ALIASES: dict[str, str] = {
     "new age": "Ambient",
     "experimental": "Experimental",
     "acoustic": "Folk",
+    # Discogs top-level genres.
+    "funk and soul": "Soul",
+    "funk soul": "Soul",
+    "folk world and country": "Folk",
 }
 
 # Priority when multiple curated genres are candidates (more specific first).
@@ -195,20 +202,81 @@ for _name in GENRE_PRIORITY:
     GENRE_ALIASES[genre_key(_name)] = _name
 
 
+# Broad family of each curated genre. Discogs tags nearly every guitar
+# release with the genre "Rock" and every club one with "Electronic", so the
+# broad genre always outweighs the specific style; pick_discogs decides the
+# family first, then the specific genre inside it.
+GENRE_FAMILY = {
+    "Indie": "Rock",
+    "Alternative": "Rock",
+    "Punk": "Rock",
+    "Metal": "Rock",
+    "Dance": "Electronic",
+    "R&B": "Soul",
+    "Funk": "Soul",
+    "Musical": "Soundtrack",
+    "Classical": "Classical",
+}
+# Share of the family's style votes a specific genre needs to win over the
+# family name. Funk is a passing style on most soul/R&B records.
+SUBGENRE_SHARE = 0.35
+SUBGENRE_SHARE_BY_FAMILY = {"Soul": 0.6}
+
+
+# Keyword fallback for styles the alias list doesn't name ("Hardcore
+# Hip-Hop", "Deep House", "Thrash Metal"…): first matching word set wins.
+GENRE_KEYWORDS: list[tuple[tuple[str, ...], str]] = [
+    (("musical", "broadway"), "Musical"),
+    (("soundtrack", "score"), "Soundtrack"),
+    (("hip", "rap", "horrorcore", "grime", "drill", "trap"), "Hip-Hop"),
+    (("metal", "metalcore", "grindcore", "thrash"), "Metal"),
+    (("punk", "hardcore", "emo"), "Punk"),
+    (("house", "techno", "trance", "breakbeat", "breaks", "jungle", "garage", "eurodance", "electro"), "Dance"),
+    (("jazz", "bop", "swing", "bossa"), "Jazz"),
+    (("soul", "gospel", "motown"), "Soul"),
+    (("funk",), "Funk"),
+    (("reggae", "dub", "dancehall", "ska", "rocksteady"), "Reggae"),
+    (("blues",), "Blues"),
+    (("country", "bluegrass"), "Country"),
+    (("folk",), "Folk"),
+    (("classical", "baroque", "romantic", "opera", "choral", "symphony"), "Classical"),
+    (("indie",), "Indie"),
+    (("ambient",), "Ambient"),
+    (("synth", "electronic", "idm", "downtempo", "trip"), "Electronic"),
+    (("rock", "grunge"), "Rock"),
+    (("pop",), "Pop"),
+    (("latin", "salsa", "reggaeton", "cumbia", "bachata"), "Latin"),
+]
+
+
 def normalize_genre(raw: str) -> str:
     key = genre_key(raw)
     if not key:
         return ""
-    return GENRE_ALIASES.get(key, "")
+    if key in GENRE_ALIASES:
+        return GENRE_ALIASES[key]
+    words = set(key.split())
+    if "r" in words and "b" in words:  # "R&B" variants -> "r and b"
+        return "R&B"
+    for keys, genre in GENRE_KEYWORDS:
+        if words.intersection(keys):
+            return genre
+    return ""
 
 
-def pick_curated(candidates: list[str]) -> str:
-    """Pick a curated genre. Prefer higher frequency, then GENRE_PRIORITY."""
+def pick_curated(candidates) -> str:
+    """Pick a curated genre: the highest total weight, then GENRE_PRIORITY.
+
+    Candidates are names (weight 1 each) or (name, weight) pairs. Weights
+    matter: Discogs splits Rock into many styles (Pop Rock, Soft Rock, Classic
+    Rock…), so counting each distinct name once made nearly everyone Rock.
+    """
     counts: Counter[str] = Counter()
     for c in candidates:
-        g = normalize_genre(c)
-        if g:
-            counts[g] += 1
+        name, weight = (c, 1) if isinstance(c, str) else (c[0], c[1])
+        g = normalize_genre(name)
+        if g and weight > 0:
+            counts[g] += weight
     if not counts:
         return ""
     priority = {name: i for i, name in enumerate(GENRE_PRIORITY)}
@@ -266,6 +334,51 @@ class GenreCache:
         )
         self.conn.commit()
 
+    def subgenre(self, artist_key: str, main: str) -> str:
+        row = self.conn.execute(
+            "SELECT source, raw_json FROM artist_genre WHERE artist_key = ?", (artist_key,)
+        ).fetchone()
+        if not row or not main:
+            return ""
+        try:
+            raw = json.loads(row[1] or "{}")
+        except ValueError:
+            return ""
+        return subgenre_from_raw(main, row[0], raw)
+
+    def rescore(self, dry_run: bool = False) -> list[tuple[str, str, str]]:
+        """Re-pick every cached artist's genre from the stored Discogs /
+        MusicBrainz counts with the current rules, without asking the APIs
+        again. Returns (artist_key, old, new) for each change."""
+        changes = []
+        rows = self.conn.execute(
+            "SELECT artist_key, genre, source, raw_json FROM artist_genre"
+        ).fetchall()
+        for key, old, source, raw_json in rows:
+            try:
+                raw = json.loads(raw_json or "{}")
+            except ValueError:
+                continue
+            if source == "discogs":
+                new = pick_discogs(raw.get("genres") or {}, raw.get("styles") or {})
+            elif source == "musicbrainz":
+                new = pick_curated(
+                    [(n, int(c or 0)) for n, c in (raw.get("genres") or []) + (raw.get("tags") or [])]
+                )
+            elif source == "deezer":
+                new = pick_curated(raw.get("genres") or [])
+            else:
+                continue
+            if new and new != old:
+                changes.append((key, old, new))
+                if not dry_run:
+                    self.conn.execute(
+                        "UPDATE artist_genre SET genre = ? WHERE artist_key = ?", (new, key)
+                    )
+        if not dry_run:
+            self.conn.commit()
+        return changes
+
 
 class RateLimitedClient:
     def __init__(self, min_interval: float):
@@ -309,8 +422,269 @@ class RateLimitedClient:
         return None
 
 
+def pick_discogs(genre_counts: dict, style_counts: dict) -> str:
+    """Curated genre from Discogs genre/style release counts: the family with
+    the most genre votes, then its most-voted specific genre from the styles
+    when that has enough of the family's style votes."""
+    priority = {name: i for i, name in enumerate(GENRE_PRIORITY)}
+
+    def best(counts: Counter) -> str:
+        return sorted(counts.items(), key=lambda kv: (-kv[1], priority.get(kv[0], 999)))[0][0]
+
+    # Family from Discogs' broad genres: each release votes once per genre,
+    # so a family with many fine styles (Rock, Electronic) can't outvote one
+    # with few (Pop). Styles only pick the specific genre inside it.
+    family_votes: Counter[str] = Counter()
+    specific: Counter[str] = Counter()
+    for name, weight in genre_counts.items():
+        g = "Soundtrack" if genre_key(name) == "stage and screen" else normalize_genre(name)
+        if g and weight > 0:
+            family_votes[GENRE_FAMILY.get(g, g)] += weight
+    if not family_votes:
+        for name, weight in style_counts.items():
+            g = normalize_genre(name)
+            if g and weight > 0:
+                family_votes[GENRE_FAMILY.get(g, g)] += weight
+    for name, weight in style_counts.items():
+        g = normalize_genre(name)
+        if g and weight > 0:
+            specific[g] += weight
+    if not family_votes:
+        return ""
+    family = best(family_votes)
+    in_family = Counter({g: w for g, w in specific.items() if GENRE_FAMILY.get(g, g) == family})
+    subs = Counter({g: w for g, w in in_family.items() if g != family})
+    if subs:
+        sub = best(subs)
+        need = SUBGENRE_SHARE_BY_FAMILY.get(family, SUBGENRE_SHARE)
+        if subs[sub] >= need * sum(in_family.values()):
+            return sub
+    return family
+
+
+# Sub-genres, written as a second GENRE value after the main one (the app's
+# mixes, EQ and Vibe Tuner read the first). Keyed by main genre; each
+# sub-genre lists the Discogs styles / MusicBrainz tags (genre_key form)
+# that count toward it.
+SUBGENRES: dict[str, dict[str, tuple[str, ...]]] = {
+    "Hip-Hop": {
+        "Trap": ("trap",),
+        "Boom Bap": ("boom bap",),
+        "Conscious": ("conscious", "conscious hip hop"),
+        "Jazz Rap": ("jazzy hip hop", "jazz rap"),
+        "Pop Rap": ("pop rap",),
+        "Gangsta Rap": ("gangsta", "gangsta rap", "g funk", "thug rap"),
+        "Hardcore Rap": ("hardcore hip hop", "horrorcore", "hardcore rap"),
+        "Cloud Rap": ("cloud rap",),
+        "Drill": ("drill",),
+        "Southern Rap": ("dirty south", "crunk", "bounce", "southern hip hop"),
+        "Alternative Hip-Hop": ("alternative hip hop", "experimental hip hop"),
+    },
+    "Rock": {
+        "Classic Rock": ("classic rock",),
+        "Hard Rock": ("hard rock",),
+        "Pop Rock": ("pop rock",),
+        "Prog Rock": ("prog rock", "progressive rock"),
+        "Soft Rock": ("soft rock",),
+        "Psychedelic Rock": ("psychedelic rock", "psychedelic"),
+        "Rock & Roll": ("rock and roll", "rockabilly"),
+        "Arena Rock": ("arena rock", "aor"),
+        "Blues Rock": ("blues rock",),
+        "Southern Rock": ("southern rock",),
+        "Glam Rock": ("glam",),
+        "Art Rock": ("art rock",),
+    },
+    "Alternative": {
+        "Grunge": ("grunge",),
+        "Britpop": ("britpop",),
+        "Post-Punk": ("post punk",),
+        "New Wave": ("new wave",),
+        "Shoegaze": ("shoegaze",),
+        "Post-Rock": ("post rock",),
+    },
+    "Indie": {
+        "Indie Rock": ("indie rock",),
+        "Indie Pop": ("indie pop",),
+        "Dream Pop": ("dream pop",),
+        "Lo-Fi": ("lo fi", "lofi"),
+        "Bedroom Pop": ("bedroom pop",),
+    },
+    "Punk": {
+        "Pop Punk": ("pop punk",),
+        "Hardcore Punk": ("hardcore",),
+        "Ska Punk": ("ska",),
+        "Emo": ("emo",),
+        "Post-Punk": ("post punk",),
+    },
+    "Metal": {
+        "Heavy Metal": ("heavy metal",),
+        "Thrash Metal": ("thrash",),
+        "Death Metal": ("death metal",),
+        "Black Metal": ("black metal",),
+        "Nu Metal": ("nu metal",),
+        "Metalcore": ("metalcore",),
+        "Doom Metal": ("doom metal",),
+    },
+    "Pop": {
+        "Synth-Pop": ("synth pop", "synthpop"),
+        "Dance-Pop": ("dance pop", "europop"),
+        "K-Pop": ("k pop", "kpop"),
+        "Teen Pop": ("teen pop", "bubblegum"),
+        # Not Discogs "Vocal": it's on nearly every singer's releases.
+        "Traditional Pop": ("easy listening", "traditional pop"),
+        "Art Pop": ("art pop", "chamber pop"),
+    },
+    "Electronic": {
+        "Downtempo": ("downtempo", "trip hop"),
+        "Synthwave": ("synthwave",),
+        "Electro": ("electro",),
+        "IDM": ("idm",),
+        "Chillwave": ("chillwave",),
+    },
+    "Dance": {
+        "House": ("house", "deep house", "tech house", "progressive house"),
+        "Techno": ("techno",),
+        "Trance": ("trance",),
+        "Drum & Bass": ("drum n bass", "drum and bass", "jungle"),
+        "Dubstep": ("dubstep",),
+        "Disco": ("disco", "nu disco"),
+        "EDM": ("electro house", "big room"),
+    },
+    "R&B": {
+        "Neo Soul": ("neo soul",),
+        "Contemporary R&B": ("contemporary r and b", "rnb swing"),
+        "Classic R&B": ("rhythm and blues",),
+    },
+    "Soul": {
+        "Motown": ("motown",),
+        "Neo Soul": ("neo soul",),
+        "Gospel": ("gospel",),
+        "Funk": ("funk",),
+    },
+    "Jazz": {
+        "Bebop": ("bop", "bebop"),
+        "Hard Bop": ("hard bop",),
+        "Cool Jazz": ("cool jazz",),
+        "Swing": ("swing",),
+        "Big Band": ("big band",),
+        "Smooth Jazz": ("smooth jazz",),
+        "Jazz Fusion": ("fusion", "jazz rock", "jazz funk"),
+        "Bossa Nova": ("bossa nova",),
+        "Vocal Jazz": ("vocal", "vocal jazz"),
+        "Soul Jazz": ("soul jazz",),
+        "Contemporary Jazz": ("contemporary jazz",),
+        "Latin Jazz": ("latin jazz",),
+    },
+    "Classical": {
+        "Baroque": ("baroque",),
+        "Romantic": ("romantic",),
+        "Modern Classical": ("modern", "contemporary", "neo classical"),
+        "Opera": ("opera",),
+        "Choral": ("choral",),
+    },
+    "Soundtrack": {
+        "Film Score": ("score",),
+        "Video Game Music": ("video game music",),
+    },
+    "Country": {
+        "Bluegrass": ("bluegrass",),
+        "Country Pop": ("country pop",),
+        "Honky Tonk": ("honky tonk",),
+    },
+    "Folk": {
+        "Folk Rock": ("folk rock",),
+        "Acoustic": ("acoustic",),
+        "Americana": ("americana",),
+    },
+    "Reggae": {
+        "Ska": ("ska",),
+        "Dub": ("dub",),
+        "Dancehall": ("dancehall",),
+        "Roots Reggae": ("roots reggae",),
+    },
+    "Latin": {
+        "Reggaeton": ("reggaeton",),
+        "Salsa": ("salsa",),
+        "Bossa Nova": ("bossa nova",),
+        "Latin Pop": ("latin pop",),
+    },
+    "Blues": {
+        "Delta Blues": ("delta blues",),
+        "Chicago Blues": ("chicago blues",),
+        "Electric Blues": ("electric blues",),
+    },
+}
+SUBGENRE_MIN_VOTES = 2
+SUBGENRE_MIN_SHARE = 0.2
+
+
+def pick_subgenre(main: str, weighted) -> str:
+    """Sub-genre of `main` from (style/tag name, votes) pairs: the most-voted
+    one, when it has at least SUBGENRE_MIN_VOTES and SUBGENRE_MIN_SHARE of the
+    votes for styles in main's family. "" when none is clear."""
+    table = SUBGENRES.get(main)
+    if not table:
+        return ""
+    family = GENRE_FAMILY.get(main, main)
+    by_key: dict[str, str] = {k: sub for sub, keys in table.items() for k in keys}
+    votes: Counter[str] = Counter()
+    family_total = 0
+    for name, weight in weighted:
+        try:
+            weight = int(weight or 0)
+        except (TypeError, ValueError):
+            continue
+        if weight <= 0:
+            continue
+        key = genre_key(name)
+        g = normalize_genre(name)
+        if g and GENRE_FAMILY.get(g, g) == family:
+            family_total += weight
+        sub = by_key.get(key)
+        if sub:
+            votes[sub] += weight
+            if not (g and GENRE_FAMILY.get(g, g) == family):
+                family_total += weight
+    if not votes:
+        return ""
+    priority = list(table)
+    sub, n = sorted(votes.items(), key=lambda kv: (-kv[1], priority.index(kv[0])))[0]
+    if n < SUBGENRE_MIN_VOTES or n < SUBGENRE_MIN_SHARE * max(family_total, 1):
+        return ""
+    return sub
+
+
+def subgenre_from_raw(main: str, source: str, raw: dict) -> str:
+    """Sub-genre from a cache row's stored counts."""
+    if source == "discogs":
+        return pick_subgenre(main, list((raw.get("styles") or {}).items()))
+    if source == "musicbrainz":
+        return pick_subgenre(main, [tuple(x) for x in (raw.get("genres") or []) + (raw.get("tags") or [])])
+    return ""
+
+
+def discogs_title_matches(title: str, artist: str) -> bool:
+    """Discogs search titles read "Artist - Release"; the artist part may
+    carry a disambiguation number ("Garbage (2)") or a "*" alias marker."""
+    credit, sep, _ = title.partition(" - ")
+    if not sep:
+        return False
+    credit = re.sub(r"\s*\(\d+\)|\*", "", credit)
+    want = genre_key(artist)
+    if not want:
+        return False
+    names = [genre_key(credit)] + [genre_key(n) for n in re.split(r",|&|/| and | feat\.? | featuring | with ", credit, flags=re.I)]
+    return want in names
+
+
 def discogs_lookup(artist: str, client: RateLimitedClient) -> tuple[str, dict] | None:
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    # Discogs database search needs a (free) personal access token; without
+    # one every search is 401 and lookups fall back to MusicBrainz.
+    token = os.environ.get("DROME_DISCOGS_TOKEN", "").strip()
+    if not token:
+        return None
+    headers["Authorization"] = f"Discogs token={token}"
     q = urllib.parse.urlencode({"artist": artist, "type": "release", "per_page": "15"})
     data = client.get_json(f"https://api.discogs.com/database/search?{q}", headers)
     if not isinstance(data, dict):
@@ -326,26 +700,20 @@ def discogs_lookup(artist: str, client: RateLimitedClient) -> tuple[str, dict] |
     genres: list[str] = []
     styles: list[str] = []
     for rel in results:
-        # Prefer releases whose artist credit roughly matches.
-        title = (rel.get("title") or "").lower()
-        if artist.lower() not in title and not any(
-            tok in title for tok in artist.lower().split() if len(tok) > 3
-        ):
-            # still collect but lower weight later by putting at end
-            pass
+        # Only releases credited to this artist: the search is fuzzy, and
+        # strangers' releases gave small artists random genres.
+        if not discogs_title_matches(rel.get("title") or "", artist):
+            continue
         for g in rel.get("genre") or []:
             genres.append(g)
         for s in rel.get("style") or []:
             styles.append(s)
     if not genres and not styles:
         return None
-    # Prefer styles (more specific), then genres. Weight by frequency.
+    # Each release votes once per genre and once per style it lists.
     style_counts = Counter(styles)
     genre_counts = Counter(genres)
-    ordered = [s for s, _ in style_counts.most_common()] + [
-        g for g, _ in genre_counts.most_common()
-    ]
-    curated = pick_curated(ordered)
+    curated = pick_discogs(genre_counts, style_counts)
     if not curated:
         return None
     return curated, {"genres": genre_counts, "styles": style_counts, "source": "discogs"}
@@ -364,7 +732,14 @@ def musicbrainz_lookup(artist: str, client: RateLimitedClient) -> tuple[str, dic
         )
     if not isinstance(data, dict) or not data.get("artists"):
         return None
-    aid = data["artists"][0]["id"]
+    want = genre_key(artist)
+    match = next(
+        (a for a in data["artists"][:5] if genre_key(a.get("name", "")) == want),
+        None,
+    )
+    if match is None:
+        return None
+    aid = match["id"]
     detail = client.get_json(
         f"https://musicbrainz.org/ws/2/artist/{aid}?inc=genres+tags&fmt=json",
         headers,
@@ -375,8 +750,10 @@ def musicbrainz_lookup(artist: str, client: RateLimitedClient) -> tuple[str, dic
         detail.get("genres") or [], key=lambda g: -int(g.get("count") or 0)
     )
     tags = sorted(detail.get("tags") or [], key=lambda t: -int(t.get("count") or 0))
-    ordered = [g.get("name", "") for g in genres] + [t.get("name", "") for t in tags]
-    curated = pick_curated(ordered)
+    weighted = [(g.get("name", ""), int(g.get("count") or 0)) for g in genres] + [
+        (t.get("name", ""), int(t.get("count") or 0)) for t in tags
+    ]
+    curated = pick_curated(weighted)
     if not curated:
         return None
     return curated, {
@@ -498,13 +875,17 @@ def read_tags(path: Path) -> tuple[str, str, str, list[str]]:
     )
 
 
-def write_genre(path: Path, genre: str) -> bool:
+def write_genre(path: Path, genre: str, subgenre: str = "") -> bool:
+    """GENRE = main genre, then the sub-genre when there is one."""
     audio = MutagenFile(path, easy=True)
     if audio is None:
         return False
     try:
-        audio["genre"] = [genre]
+        st = path.stat()
+        audio["genre"] = [genre] + ([subgenre] if subgenre and subgenre != genre else [])
         audio.save()
+        # Keep the file's time: a genre fix isn't a newly added song.
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
         return True
     except Exception as e:  # noqa: BLE001
         print(f"warn: write {path}: {e}", file=sys.stderr)
@@ -599,20 +980,19 @@ def process_files(
             genre, source = lookup_genre(
                 artist, cache, discogs, musicbrainz, deezer, refresh=refresh, mem=mem
             )
+            sub = cache.subgenre(genre_key(normalize_artist(artist)), genre) if genre else ""
+            want = [genre] + ([sub] if sub and sub != genre else [])
             if not genre:
                 skipped += 1
-            # Already a single exact curated tag — never rewrite (NFS saves are expensive).
-            elif len(genres) == 1 and genres[0] == genre:
-                skipped += 1
-            # Without --force, also skip when the primary tag already normalizes correctly.
-            elif not force and normalize_genre(current) == genre:
+            # Already exactly the curated tags — never rewrite (NFS saves are expensive).
+            elif genres == want:
                 skipped += 1
             elif dry_run:
-                print(f"DRY {path}: {current!r} -> {genre!r} ({source}, artist={artist})")
+                print(f"DRY {path}: {genres!r} -> {want!r} ({source}, artist={artist})")
                 wrote += 1
-            elif write_genre(path, genre):
+            elif write_genre(path, genre, sub):
                 wrote += 1
-                print(f"OK  {path.name}: {current!r} -> {genre!r} [{source}] ({artist})")
+                print(f"OK  {path.name}: {genres!r} -> {want!r} [{source}] ({artist})")
             else:
                 failed += 1
         if i % 100 == 0 or i == total:
@@ -649,6 +1029,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Re-query Discogs/MusicBrainz/Deezer instead of using the sqlite cache",
     )
+    ap.add_argument(
+        "--rescore-cache",
+        action="store_true",
+        help="Re-pick cached artists' genres from stored counts (no API calls), then exit "
+        "unless --all/--path/--artist is also given",
+    )
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--lookup-only", action="store_true", help="Print genre for --artist and exit")
     args = ap.parse_args(argv)
@@ -658,6 +1044,14 @@ def main(argv: list[str] | None = None) -> int:
     if cache_path.suffix != ".sqlite":
         cache_path = cache_path / "genre_cache.sqlite"
     cache = GenreCache(cache_path)
+
+    if args.rescore_cache:
+        changes = cache.rescore(dry_run=args.dry_run)
+        for key, old, new in changes:
+            print(f"rescore {key}: {old or '-'} -> {new}")
+        print(f"rescored: {len(changes)} artist genre(s) changed")
+        if not (args.all or args.path or args.artist or args.since_epoch > 0):
+            return 0
 
     if args.lookup_only or (args.artist and not args.path and not args.all and args.since_epoch <= 0):
         if not args.artist:

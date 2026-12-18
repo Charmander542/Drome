@@ -259,54 +259,6 @@ struct HandoffInboxPage: Codable, Hashable {
     var unseen: Int
 }
 
-/// One play shared with housemates.
-struct SharedPlay: Codable, Hashable {
-    var song: Song
-    var playedAt: String
-}
-
-/// Someone else who shares what they play (companion `/housemates`).
-struct Housemate: Codable, Identifiable, Hashable {
-    var username: String
-    var displayName: String
-    var plays: [SharedPlay]
-    var id: String { username }
-}
-
-/// A daily blend of this person's and one housemate's shared plays.
-/// Both people get the same tape for the same day.
-struct Mixtape: Codable, Identifiable, Hashable {
-    var username: String
-    var displayName: String
-    var day: String
-    var inCommon: Int
-    var songs: [Song]
-    var id: String { username }
-}
-
-extension Mixtape {
-    static func today(_ now: Date = Date()) -> String {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: now)
-    }
-}
-
-struct HousematesPage: Codable, Hashable {
-    var sharing: Bool
-    var housemates: [Housemate]
-    /// Optional so an older companion (no mixtapes yet) still decodes.
-    var mixtapes: [Mixtape]?
-}
-
-struct HousemateSettings: Codable, Hashable {
-    var sharing: Bool
-    var hidden: Int
-}
-
 struct DromeWishlistClient {
     enum WishlistError: LocalizedError {
         case notConfigured
@@ -449,6 +401,13 @@ struct DromeWishlistClient {
             source: response.source ?? "sidecar")
     }
 
+    /// Library-relative paths (no extension) of songs whose lyrics have swear
+    /// words, for Clean mode. Older companions return 404 → error.
+    func explicitSongPaths() async throws -> [String] {
+        struct Response: Decodable { var paths: [String] }
+        return try await send(Response.self, path: "/lyrics/explicit", method: "GET").paths
+    }
+
     /// Fuzzy lyrics search against the companion's library-wide index (.lrc sidecars).
     /// Failures should be treated as empty — local cache remains the offline path.
     func searchLyrics(query: String, limit: Int = 40) async throws -> [LyricsSearchMatch] {
@@ -562,46 +521,6 @@ struct DromeWishlistClient {
         _ = try await sendRaw(path: "/handoffs/\(id)", method: "DELETE")
     }
 
-    // MARK: - Housemates
-
-    /// `day` is today's local date, so the daily mixtape turns over at local midnight.
-    func housemates(day: String = Mixtape.today()) async throws -> HousematesPage {
-        try await send(
-            HousematesPage.self, path: "/housemates", method: "GET",
-            extraQuery: [URLQueryItem(name: "day", value: day)])
-    }
-
-    func housemateSettings() async throws -> HousemateSettings {
-        try await send(HousemateSettings.self, path: "/housemates/settings", method: "GET")
-    }
-
-    func setHousemateSharing(_ on: Bool) async throws -> HousemateSettings {
-        struct Body: Encodable { var sharing: Bool }
-        return try await send(
-            HousemateSettings.self, path: "/housemates/settings", method: "PUT",
-            body: Body(sharing: on))
-    }
-
-    /// Upload plays; the companion ignores them unless sharing is on.
-    func uploadPlays(_ plays: [SharedPlay]) async throws {
-        struct Body: Encodable { var plays: [SharedPlay] }
-        _ = try await sendRaw(path: "/plays", method: "POST", body: Body(plays: plays))
-    }
-
-    func mySharedPlays() async throws -> [SharedPlay] {
-        struct Response: Decodable { var plays: [SharedPlay] }
-        return try await send(Response.self, path: "/plays/mine", method: "GET").plays
-    }
-
-    func hideSharedSong(id: String) async throws {
-        struct Body: Encodable { var songId: String }
-        _ = try await sendRaw(path: "/plays/hidden", method: "POST", body: Body(songId: id))
-    }
-
-    func unhideAllSharedSongs() async throws {
-        _ = try await sendRaw(path: "/plays/hidden", method: "DELETE")
-    }
-
     // MARK: - Karaoke (sing-along instrumentals)
 
     /// Whether the companion can make instrumentals (Demucs installed).
@@ -678,14 +597,10 @@ struct DromeWishlistClient {
     }
 
     /// Downloads a karaoke file to `destination`, replacing what's there.
-    /// `progress` gets the fraction of bytes received (when the server
-    /// sends a length), on any thread.
-    func downloadSingAlongFile(from remote: URL, to destination: URL,
-                               progress: (@Sendable (Double) -> Void)? = nil) async throws {
+    func downloadSingAlongFile(from remote: URL, to destination: URL) async throws {
         var request = URLRequest(url: remote)
         request.timeoutInterval = 120
-        let delegate = progress.map(DownloadProgressDelegate.init)
-        let (tmp, response) = try await session.download(for: request, delegate: delegate)
+        let (tmp, response) = try await session.download(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw WishlistError.server("Couldn't download the karaoke track (HTTP \(status)).")
@@ -951,33 +866,9 @@ extension DromeWishlistClient {
 
     /// The EPUB sidecar for an audiobook, matched by title/author like lyrics.
     func shelfMatch(title: String, author: String) async throws -> ShelfBook? {
-        try await shelfLookup(title: title, author: author).book
-    }
-
-    /// What the companion has for an audiobook: its EPUB, or else the ebook
-    /// download for it that's still on the way (or failed). Companions from
-    /// before downloads were reported here just leave `pending` out.
-    struct ShelfLookup {
-        var book: ShelfBook?
-        var pending: BookDownload?
-    }
-
-    func shelfLookup(title: String, author: String) async throws -> ShelfLookup {
         struct Response: Decodable {
             var found: Bool
             var book: ShelfBook?
-            var pending: BookDownload?
-
-            enum CodingKeys: String, CodingKey { case found, book, pending }
-
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                found = try c.decode(Bool.self, forKey: .found)
-                book = try c.decodeIfPresent(ShelfBook.self, forKey: .book)
-                // Progress is a nicety: a shape this app doesn't know mustn't
-                // hide the answer.
-                pending = try? c.decodeIfPresent(BookDownload.self, forKey: .pending)
-            }
         }
         let response = try await send(
             Response.self, path: "/books/shelf/match", method: "GET",
@@ -985,7 +876,7 @@ extension DromeWishlistClient {
                 URLQueryItem(name: "title", value: title),
                 URLQueryItem(name: "author", value: author),
             ])
-        return ShelfLookup(book: response.found ? response.book : nil, pending: response.pending)
+        return response.found ? response.book : nil
     }
 
     /// Authenticated file URL (auth rides in the query like Subsonic streams).
@@ -1021,67 +912,3 @@ extension DromeWishlistClient {
     }
 }
 
-// MARK: - Concerts (Ticketmaster through the companion's key)
-
-extension DromeWishlistClient {
-    /// A companion from before concerts (HTTP 404).
-    struct ConcertsUnsupported: Error {}
-
-    /// Upcoming shows for these artists through the companion's Ticketmaster
-    /// key (`DROME_TICKETMASTER_API_KEY`), as raw JSON for the iOS app's
-    /// `CompanionConcerts.parse`. A server without a key answers
-    /// `{"enabled": false}`.
-    func concerts(artists: [String], latitude: Double?, longitude: Double?,
-                  radiusMiles: Int = 150) async throws -> Data {
-        // One `artist` per name: a comma list would split "Tyler, The Creator".
-        var items = artists.map { URLQueryItem(name: "artist", value: $0) }
-        if let latitude, let longitude {
-            items.append(URLQueryItem(name: "lat", value: String(format: "%.2f", latitude)))
-            items.append(URLQueryItem(name: "lon", value: String(format: "%.2f", longitude)))
-            items.append(URLQueryItem(name: "radius", value: String(radiusMiles)))
-        }
-        guard var components = URLComponents(
-            url: try url("/concerts", extraQuery: items), resolvingAgainstBaseURL: false)
-        else { throw WishlistError.notConfigured }
-        // URLComponents leaves "+" and ";" as typed, but the Go server reads
-        // "+" as a space ("Florence + the Machine") and drops pairs with ";".
-        components.percentEncodedQuery = components.percentEncodedQuery?
-            .replacingOccurrences(of: "+", with: "%2B")
-            .replacingOccurrences(of: ";", with: "%3B")
-        guard let address = components.url else { throw WishlistError.notConfigured }
-        var request = URLRequest(url: address)
-        // The server asks Ticketmaster about each artist it hasn't cached, five
-        // a second, so a first look at 30 artists takes several seconds; a
-        // server that's out of reach shouldn't hold the page longer than this.
-        request.timeoutInterval = 25
-        let (data, response) = try await session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 404 { throw ConcertsUnsupported() }
-        guard (200..<300).contains(status) else {
-            let message = (try? JSONDecoder().decode(ServerError.self, from: data))?.error
-            if let message, !message.isEmpty { throw WishlistError.server(message) }
-            if status == 401 || status == 403 {
-                throw WishlistError.server("Auth failed (HTTP \(status)).")
-            }
-            throw WishlistError.server("Companion server error (HTTP \(status)).")
-        }
-        return data
-    }
-}
-
-/// Reports a download's byte progress (async `download(for:)` has no
-/// progress of its own). Trust challenges still go to the session delegate.
-private final class DownloadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let onProgress: @Sendable (Double) -> Void
-    private var observation: NSKeyValueObservation?
-
-    init(_ onProgress: @escaping @Sendable (Double) -> Void) {
-        self.onProgress = onProgress
-    }
-
-    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        observation = task.progress.observe(\.fractionCompleted, options: [.new]) { [onProgress] progress, _ in
-            onProgress(progress.fractionCompleted)
-        }
-    }
-}

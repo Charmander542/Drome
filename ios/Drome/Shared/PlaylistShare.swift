@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import LinkPresentation
 
 /// Share a playlist the way we share tracks — deep link + friendly card.
@@ -23,7 +27,7 @@ enum PlaylistShare {
     /// server (works in Messages), else the drome:// link.
     @MainActor
     static func present(playlist: Playlist, songs: [Song] = []) {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         BoopShare.present(.playlist(playlist, songs: songs))
         #endif
     }

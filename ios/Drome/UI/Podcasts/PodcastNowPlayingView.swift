@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Full-screen podcast Now Playing.
 /// Progress is remaining-first (one time story) — inspired by Spotify’s long-form

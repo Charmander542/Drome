@@ -5,6 +5,8 @@ import UIKit
 #if os(iOS) && canImport(CallKit)
 import CallKit
 #endif
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// Lightweight on-disk breadcrumb log for post-crash / playback debugging.

@@ -49,7 +49,6 @@ struct MadeForYouGridView: View {
     let title: String
     let mixes: [DailyMix]
     var inbox: HandoffInbox? = nil
-    var mixtapes: [Mixtape] = []
 
     private static let spacing: CGFloat = 12
     /// Two across on a phone, more on wider screens.
@@ -69,14 +68,6 @@ struct MadeForYouGridView: View {
                 ) {
                     if let inbox {
                         InboxGridCell(inbox: inbox, coverSize: cover)
-                    }
-                    ForEach(mixtapes) { tape in
-                        NavigationLink {
-                            DailyMixDetailView(mix: tape.card, savesAs: tape.playlistName)
-                        } label: {
-                            DailyMixCard(mix: tape.card, coverSize: cover)
-                        }
-                        .buttonStyle(.plain)
                     }
                     // Same lead artists as the shelf, so each cover matches it.
                     ForEach(CoverArtists.distinctLeads(mixes)) { mix in

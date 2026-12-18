@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Loads Home's "Your favorite artists" and "Random albums".
 ///
@@ -244,7 +248,7 @@ struct FavoriteArtistsRail: View {
     let artists: [FavoriteArtist]
 
     /// As wide as the covers on the other Home shelves.
-    static let photoSide: CGFloat = 150
+    private static let size: CGFloat = 150
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -256,13 +260,13 @@ struct FavoriteArtistsRail: View {
                             ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
                         } label: {
                             VStack(spacing: 8) {
-                                FavoriteArtistPhoto(artist: artist, size: Self.photoSide)
+                                FavoriteArtistPhoto(artist: artist, size: Self.size)
                                 Text(artist.name)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.center)
-                                    .frame(width: Self.photoSide)
+                                    .frame(width: Self.size)
                             }
                             // The whole cell answers: a plain-style link only
                             // takes taps on what's drawn, so the gap under the
@@ -321,13 +325,8 @@ struct FavoriteArtistPhoto: View {
         }
     }
 
-    /// Server pixels for a circle this wide. Home warms the same size.
-    static func requestPixels(forSide side: CGFloat) -> Int {
-        Int(side * 3)
-    }
-
     private func resolve() async {
-        let pixels = Self.requestPixels(forSide: size)
+        let pixels = Int(size * 3)
         if let portrait = session.artistImages.memoryURL(artistId: artist.id) {
             show(portrait)
             return

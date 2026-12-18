@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
 
 // The singing screen's moving parts, shared by the phone and the TV stage.

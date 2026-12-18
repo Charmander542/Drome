@@ -190,7 +190,7 @@ final class DromeTVPairingHost: ObservableObject {
 }
 #endif
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 @MainActor
 final class DromeTVPairingClient: ObservableObject {
     struct FoundTV: Identifiable, Hashable {

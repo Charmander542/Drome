@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 
 /// One cover in the Now Playing art strip. `id` is the song id so SwiftUI

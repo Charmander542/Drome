@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import Foundation
 
 /// Arcade progress for the signed-in listener: XP and level, the Daily
@@ -35,14 +35,6 @@ final class ArcadeStore: ObservableObject {
         var karaokeSongs: Int?
         /// Best karaoke score, 0…100.
         var bestKaraoke: Double?
-        /// Longest Bigger Hit streak (optional so older saved stats still load).
-        var biggerHitBest: Int?
-        /// Bigger Hit runs played.
-        var biggerHitRuns: Int?
-        /// Best Cover Peek game total (optional so older saved stats still load).
-        var coverPeekBest: Int?
-        /// Cover Peek games played.
-        var coverPeekGames: Int?
     }
 
     /// A song's best karaoke score.
@@ -224,34 +216,6 @@ final class ArcadeStore: ObservableObject {
         }
         save()
         return (earned, newBest && previous != nil)
-    }
-
-    /// Records a Bigger Hit run; returns the XP earned and whether it beat
-    /// the best run before it (a first run has nothing to beat).
-    @discardableResult
-    func recordBiggerHit(streak: Int) -> (xp: Int, newBest: Bool) {
-        let earned = BiggerHitDeck.xp(streak: streak)
-        stats.xp += earned
-        stats.gamesPlayed += 1
-        stats.biggerHitRuns = (stats.biggerHitRuns ?? 0) + 1
-        let previous = stats.biggerHitBest
-        stats.biggerHitBest = max(previous ?? 0, streak)
-        save()
-        return (earned, previous.map { streak > $0 } ?? false)
-    }
-
-    /// Records a Cover Peek game; returns the XP earned and whether it beat
-    /// the best game before it (a first game has nothing to beat).
-    @discardableResult
-    func recordCoverPeek(total: Int) -> (xp: Int, newBest: Bool) {
-        let earned = PeekScoring.xp(total: total)
-        stats.xp += earned
-        stats.gamesPlayed += 1
-        stats.coverPeekGames = (stats.coverPeekGames ?? 0) + 1
-        let previous = stats.coverPeekBest
-        stats.coverPeekBest = max(previous ?? 0, total)
-        save()
-        return (earned, previous.map { total > $0 } ?? false)
     }
 
     /// The streak only counts while yesterday's (or today's) Daily is done.

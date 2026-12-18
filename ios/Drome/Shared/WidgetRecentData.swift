@@ -79,7 +79,13 @@ enum WidgetRecentStore {
     private static let artFolder = "widget-art"
 
     static var containerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+        #if os(macOS)
+        // No widgets on the Mac, and a sandboxed app that reaches for a group
+        // it isn't entitled to gets a "wants to access data" prompt.
+        return nil
+        #else
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+        #endif
     }
 
     static var artDirectoryURL: URL? {

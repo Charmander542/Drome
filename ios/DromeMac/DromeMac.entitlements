@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Sandboxed for TestFlight and the Mac App Store (one purchase with the
+	     iPhone, iPad and Apple TV apps, all bundle ID drome.app). -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Navidrome, the companion server, artwork, lyrics and radio. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Identify and Karaoke. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Weather mixes and local radio. -->
+	<key>com.apple.security.personal-information.location</key>
+	<true/>
+	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
+</dict>
+</plist>

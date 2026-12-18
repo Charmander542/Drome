@@ -852,6 +852,9 @@ type searchHit struct {
 	CoverURL   string `json:"coverUrl"`
 	TrackCount int    `json:"trackCount,omitempty"`
 	Popularity int    `json:"popularity,omitempty"`
+	// ReleaseDate is the album's release date for tracks/albums ("2024",
+	// "2024-03" or "2024-03-08").
+	ReleaseDate string `json:"releaseDate,omitempty"`
 }
 
 // playlistTrack is one track pulled from a Spotify playlist for wishlist import.
@@ -1829,8 +1832,9 @@ func (c *spotifyClient) search(ctx context.Context, query, types string, limit i
 				Popularity int             `json:"popularity"`
 				Artists    []spotifyArtist `json:"artists"`
 				Album      struct {
-					Name   string         `json:"name"`
-					Images []spotifyImage `json:"images"`
+					Name        string         `json:"name"`
+					Images      []spotifyImage `json:"images"`
+					ReleaseDate string         `json:"release_date"`
 				} `json:"album"`
 				ExternalURLs struct {
 					Spotify string `json:"spotify"`
@@ -1891,14 +1895,15 @@ func (c *spotifyClient) search(ctx context.Context, query, types string, limit i
 				u = "https://open.spotify.com/track/" + t.ID
 			}
 			hits = append(hits, searchHit{
-				Kind:       "track",
-				SpotifyID:  t.ID,
-				SpotifyURL: u,
-				Title:      t.Name,
-				Artist:     joinArtists(t.Artists),
-				Album:      t.Album.Name,
-				CoverURL:   bestImage(t.Album.Images),
-				Popularity: t.Popularity,
+				Kind:        "track",
+				SpotifyID:   t.ID,
+				SpotifyURL:  u,
+				Title:       t.Name,
+				Artist:      joinArtists(t.Artists),
+				Album:       t.Album.Name,
+				CoverURL:    bestImage(t.Album.Images),
+				Popularity:  t.Popularity,
+				ReleaseDate: t.Album.ReleaseDate,
 			})
 		}
 	}

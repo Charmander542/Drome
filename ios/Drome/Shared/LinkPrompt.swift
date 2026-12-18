@@ -1,9 +1,51 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Small alerts for links opened from outside the app: "Play this station?"
 /// before a link starts audio from an address it names, and "not on your
 /// server" when a shared album or artist can't be found.
+#if os(macOS)
+@MainActor
+enum LinkPrompt {
+    /// True when the person clicks `action`. False on "Not Now".
+    static func confirm(title: String, message: String?, action: String) async -> Bool {
+        // The app may still be coming to the front from the link.
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message ?? ""
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Not Now")
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
+            return alert.runModal() == .alertFirstButtonReturn
+        }
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { response in
+                continuation.resume(returning: response == .alertFirstButtonReturn)
+            }
+        }
+    }
+
+    static func notice(title: String, message: String) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: "OK")
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+                alert.beginSheetModal(for: window) { _ in }
+            } else {
+                alert.runModal()
+            }
+        }
+    }
+}
+#else
 @MainActor
 enum LinkPrompt {
     /// True when the person taps `action`. False on "Not Now", or when there
@@ -51,4 +93,5 @@ enum LinkPrompt {
         }
     }
 }
+#endif
 #endif

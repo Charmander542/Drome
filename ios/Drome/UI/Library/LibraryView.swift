@@ -114,10 +114,23 @@ struct LibraryView: View {
     @Namespace private var filterUnderlineNamespace
     /// Tabs the user has opened — kept mounted so switches stay instant.
     @State private var visitedFilters: Set<LibraryFilter> = [.playlists]
+    /// Set by the iPad / Mac sidebar, which has a row per filter: shows that
+    /// one filter, without the filter bar.
+    private let fixedFilter: LibraryFilter?
+    @Environment(\.isWideLayout) private var isWideLayout
+
+    init(fixedFilter: LibraryFilter? = nil) {
+        self.fixedFilter = fixedFilter
+        let start = fixedFilter ?? .playlists
+        _filter = State(initialValue: start)
+        _visitedFilters = State(initialValue: [start])
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            filterBar
+            if fixedFilter == nil {
+                filterBar
+            }
             if let scanStatusText {
                 Text(scanStatusText)
                     .font(.caption.weight(.semibold))
@@ -128,7 +141,7 @@ struct LibraryView: View {
             }
             content
         }
-        .navigationTitle("Your Library")
+        .navigationTitle(fixedFilter?.rawValue ?? "Your Library")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -177,6 +190,8 @@ struct LibraryView: View {
             await importLegacyLibraryIndexIfNeeded()
             await hydratePlaylistsFromCache()
             await ensureActiveTabReady(forceNetwork: false)
+            // A playlist link that came in before this page was on screen.
+            await openPendingPlaylist()
         }
         .task(id: filter) {
             await ensureActiveTabReady(forceNetwork: false)
@@ -213,11 +228,8 @@ struct LibraryView: View {
                 await ensureActiveTabReady(forceNetwork: false)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { note in
-            guard let id = note.userInfo?[PlaylistPresenter.playlistIDKey] as? String,
-                  !id.isEmpty else { return }
-            filter = .playlists
-            Task { await openPlaylist(id: id) }
+        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
+            Task { await openPendingPlaylist() }
         }
         .navigationDestination(item: $openedPlaylist) { playlist in
             PlaylistDetailView(playlistID: playlist.id, placeholder: playlist) { kind in
@@ -726,9 +738,12 @@ struct LibraryView: View {
                 }
             }
         }
+        #if os(iOS)
+        // The Mac reorders by dragging rows; there is no edit mode.
         .environment(
             \.editMode,
             Binding<EditMode>.constant(isReorderingPlaylists ? .active : .inactive))
+        #endif
         .listStyle(.plain)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)
@@ -869,16 +884,33 @@ struct LibraryView: View {
                             let rows = isLast
                                 ? Array(section.items.prefix(albumRevealCount))
                                 : section.items
-                            ForEach(rows) { album in
-                                AlbumMediaRow(album: album, showsChevron: true)
-                                    .padding(.leading, 16)
-                                    .padding(.trailing, 36)
-                                    .padding(.vertical, 8)
-                                    .frame(minHeight: 56)
+                            if isWideLayout {
+                                // iPad / Mac: covers in a grid, as Aura's Mac library has.
+                                LazyVGrid(
+                                    columns: [GridItem(.adaptive(minimum: 160, maximum: 230), spacing: 18)],
+                                    alignment: .leading,
+                                    spacing: 22
+                                ) {
+                                    ForEach(rows) { album in
+                                        AlbumCard(album: album)
+                                            .hoverLift()
+                                    }
+                                }
+                                .padding(.leading, DromeTheme.Space.screen)
+                                .padding(.trailing, 40)
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(rows) { album in
+                                    AlbumMediaRow(album: album, showsChevron: true)
+                                        .padding(.leading, 16)
+                                        .padding(.trailing, 36)
+                                        .padding(.vertical, 8)
+                                        .frame(minHeight: 56)
 
-                                Divider()
-                                    .background(Color.white.opacity(0.06))
-                                    .padding(.leading, 84)
+                                    Divider()
+                                        .background(Color.white.opacity(0.06))
+                                        .padding(.leading, 84)
+                                }
                             }
                             if isLast && albumRevealCount < section.items.count {
                                 ProgressView()
@@ -936,6 +968,35 @@ struct LibraryView: View {
         }
     }
 
+    /// An artist in the iPad / Mac grid: the list row's photo, large and round.
+    private func artistTile(_ artist: Artist) -> some View {
+        NavigationLink {
+            ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
+        } label: {
+            VStack(spacing: 8) {
+                RemoteImage(
+                    url: session.artworkURL(id: artist.coverArt ?? artist.id, size: 300),
+                    placeholderSymbol: "person.crop.circle")
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(Circle())
+                Text(artist.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if let count = artist.albumCount {
+                    Text(count == 1 ? "1 album" : "\(count) albums")
+                        .font(.caption)
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the artist")
+    }
+
     private var artistsList: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -943,42 +1004,59 @@ struct LibraryView: View {
                     ForEach(artistWindow) { section in
                         Section {
                             let isLast = section.letter == artistWindow.last?.letter
-                            ForEach(section.items) { artist in
-                                NavigationLink {
-                                    ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        RemoteImage(
-                                            url: session.artworkURL(
-                                                id: artist.coverArt ?? artist.id,
-                                                size: Self.listArtSize),
-                                            placeholderSymbol: "person.crop.circle")
-                                            .frame(width: 48, height: 48)
-                                            .clipShape(Circle())
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(artist.name).font(DromeTheme.rowTitle)
-                                                .foregroundStyle(.white)
-                                            if let count = artist.albumCount {
-                                                Text("\(count) albums")
-                                                    .font(.caption)
-                                                    .foregroundStyle(DromeTheme.muted)
-                                            }
-                                        }
-                                        Spacer(minLength: 0)
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(DromeTheme.muted.opacity(0.6))
+                            if isWideLayout {
+                                // iPad / Mac: round photos in a grid, as Aura's Mac library has.
+                                LazyVGrid(
+                                    columns: [GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 18)],
+                                    alignment: .leading,
+                                    spacing: 22
+                                ) {
+                                    ForEach(section.items) { artist in
+                                        artistTile(artist)
+                                            .hoverLift()
                                     }
-                                    .padding(.leading, 16)
-                                    .padding(.trailing, 36)
-                                    .padding(.vertical, 10)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.leading, DromeTheme.Space.screen)
+                                .padding(.trailing, 40)
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(section.items) { artist in
+                                    NavigationLink {
+                                        ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            RemoteImage(
+                                                url: session.artworkURL(
+                                                    id: artist.coverArt ?? artist.id,
+                                                    size: Self.listArtSize),
+                                                placeholderSymbol: "person.crop.circle")
+                                                .frame(width: 48, height: 48)
+                                                .clipShape(Circle())
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(artist.name).font(DromeTheme.rowTitle)
+                                                    .foregroundStyle(.white)
+                                                if let count = artist.albumCount {
+                                                    Text(count == 1 ? "1 album" : "\(count) albums")
+                                                        .font(.caption)
+                                                        .foregroundStyle(DromeTheme.muted)
+                                                }
+                                            }
+                                            Spacer(minLength: 0)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(DromeTheme.muted.opacity(0.6))
+                                        }
+                                        .padding(.leading, 16)
+                                        .padding(.trailing, 36)
+                                        .padding(.vertical, 10)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
 
-                                Divider()
-                                    .background(Color.white.opacity(0.06))
-                                    .padding(.leading, 76)
+                                    Divider()
+                                        .background(Color.white.opacity(0.06))
+                                        .padding(.leading, 76)
+                                }
                             }
                             if isLast {
                                 letterEdgeRow(hasMore: Self.nextLetter(after: section.letter, in: artistLetters) != nil) {
@@ -1025,6 +1103,11 @@ struct LibraryView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    // iPad / Mac: Aura's song-table column titles.
+                    WideSongColumnsHeader(numbered: false, showsAlbum: true)
+                        .padding(.leading, 16)
+                        .padding(.trailing, 36)
+                        .padding(.top, 6)
                     ForEach(songWindow) { section in
                         Section {
                             let isLast = section.letter == songWindow.last?.letter
@@ -1076,6 +1159,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .wideSongColumns(showsAlbum: true)
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.contentOffset.y <= geo.contentInsets.top + 24
             } action: { wasNearTop, isNearTop in
@@ -2364,6 +2448,15 @@ struct LibraryView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Opens the playlist a link or widget asked for, if this page shows
+    /// playlists (the sidebar's Albums page leaves it for the Playlists one).
+    private func openPendingPlaylist() async {
+        guard fixedFilter == nil || fixedFilter == .playlists,
+              let id = PlaylistPresenter.consume(), !id.isEmpty else { return }
+        filter = .playlists
+        await openPlaylist(id: id)
     }
 
     private func openPlaylist(id: String) async {

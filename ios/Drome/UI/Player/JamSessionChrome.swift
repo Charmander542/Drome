@@ -1,6 +1,6 @@
 import SwiftUI
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 
 /// FaceTime jam chrome: who's listening, who added a song, and whether the
 /// group is connecting, synced, reconnecting, or done.
@@ -236,6 +236,11 @@ struct JamSessionSheet: View {
     private let reactions = ["🔥", "❤️", "🙌", "😂"]
 
     var body: some View {
+        sheetContent.macSheetSize()
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
         NavigationStack {
             List {
                 Section {

@@ -20,6 +20,8 @@ type lyricsDocument struct {
 	Album      string
 	Lines      []string
 	LineTokens [][]string
+	// Path is the sidecar's library-relative path without extension (.lrc only).
+	Path string
 }
 
 type lyricsScoredLine struct {

@@ -5,27 +5,33 @@ import Security
 /// passwords (needed to derive Subsonic tokens with a fresh salt per request).
 enum Keychain {
     private static let service = "com.drome.app"
+    #if os(macOS)
+    /// The Mac keeps passwords in the login keychain; it has no iMessage
+    /// extension to share them with, and App Group keychains need entitlements
+    /// a plain Mac build doesn't have.
+    private static let accessGroup: String? = nil
+    #else
     /// Shared with the iMessage extension via the App Group keychain access group.
-    private static let accessGroup = "LURJ69YS93.group.drome.app"
+    private static let accessGroup: String? = "LURJ69YS93.group.drome.app"
+    #endif
 
     static func set(_ value: String, for key: String) {
         let data = Data(value.utf8)
-        if !upsert(data, key: key, accessGroup: accessGroup) {
-            _ = upsert(data, key: key, accessGroup: nil)
-        }
+        if let accessGroup, upsert(data, key: key, accessGroup: accessGroup) { return }
+        _ = upsert(data, key: key, accessGroup: nil)
     }
 
     static func get(_ key: String) -> String? {
-        if let value = copy(key, accessGroup: accessGroup) { return value }
+        if let accessGroup, let value = copy(key, accessGroup: accessGroup) { return value }
         if let value = copy(key, accessGroup: nil) {
-            set(value, for: key)
+            if accessGroup != nil { set(value, for: key) }
             return value
         }
         return nil
     }
 
     static func delete(_ key: String) {
-        delete(key, accessGroup: accessGroup)
+        if let accessGroup { delete(key, accessGroup: accessGroup) }
         delete(key, accessGroup: nil)
     }
 
@@ -37,7 +43,9 @@ enum Keychain {
         if status == errSecSuccess { return true }
         if status != errSecItemNotFound { return false }
         query[kSecValueData as String] = data
+        #if !os(macOS)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
         return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 

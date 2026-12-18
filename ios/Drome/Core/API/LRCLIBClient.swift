@@ -107,8 +107,24 @@ struct LRCLIBClient {
             return seen.insert(key).inserted
         }
 
+        // Clean-edit uploads ("selfish as -,", "f**k") lose to ones with the
+        // real words; one stray dash isn't censoring.
+        func masks(_ result: Result) -> Int {
+            Self.maskCount(Self.effectiveSyncedLyrics(result) ?? result.plainLyrics ?? "")
+        }
+        let minMasks = unique
+            .filter { Self.effectiveSyncedLyrics($0)?.isEmpty == false }
+            .map(masks)
+            .min() ?? 0
+        func censored(_ result: Result, comparedTo base: Int) -> Bool {
+            masks(result) - base >= 2
+        }
+
         func score(_ result: Result) -> Double {
             var s = 0.0
+            if censored(result, comparedTo: minMasks) {
+                s -= 150 + 20 * Double(masks(result) - minMasks)
+            }
             let synced = Self.effectiveSyncedLyrics(result)
             let word = synced.map(Self.hasWordSync) ?? false
             if let synced, !synced.isEmpty {
@@ -148,6 +164,8 @@ struct LRCLIBClient {
            !Self.hasWordSync(synced),
            let wordOk = ranked.first(where: {
                guard let s = Self.effectiveSyncedLyrics($0), Self.hasWordSync(s) else { return false }
+               // Real words beat word timing.
+               if censored($0, comparedTo: masks(best)) { return false }
                return abs(($0.duration ?? 0) - Double(duration)) <= maxDurationDeltaSec
            }) {
             best = wordOk
@@ -180,6 +198,33 @@ struct LRCLIBClient {
             return nil
         }
         return best
+    }
+
+    /// Masked words in clean-edit uploads: a lone dash where a swear was
+    /// ("selfish as -, that's") or a starred word ("f**k"). Mirrors
+    /// server/lyrics_censor.go.
+    static func maskCount(_ lyrics: String) -> Int {
+        var count = 0
+        for rawLine in lyrics.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine)
+            if line.range(of: #"^\[[a-z#-]+:.*\]$"#, options: .regularExpression) != nil { continue }
+            let text = line.replacingOccurrences(
+                of: #"\[[0-9:.]+\]|<[0-9:.]+>"#, with: " ", options: .regularExpression
+            )
+            for token in text.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                let tok = String(token)
+                let bare = tok.trimmingCharacters(in: CharacterSet(charactersIn: ",.!?;:)"))
+                if !bare.isEmpty, bare.allSatisfy({ $0 == "-" }) {
+                    count += 1
+                } else if tok.range(
+                    of: #"^(?:[A-Za-z]*\*+[A-Za-z]+|[A-Za-z]+\*{2,}|\*{3,})"#,
+                    options: .regularExpression
+                ) != nil {
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     /// Sidecar / offline LRC stamped with `[drome-lrclib-duration:…]`.

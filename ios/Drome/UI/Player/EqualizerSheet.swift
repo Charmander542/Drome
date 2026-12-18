@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Traditional graphic equalizer — vertical faders, presets, and a few sound options.
 struct EqualizerSheet: View {

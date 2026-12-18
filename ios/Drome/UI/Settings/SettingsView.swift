@@ -30,8 +30,6 @@ struct SettingsView: View {
         case tvPairing
         case connect
         case equalizer
-        case housemates
-        case concerts
     }
 
     private var appVersionLabel: String {
@@ -39,6 +37,32 @@ struct SettingsView: View {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
         if let build { return "\(version) · build \(build)" }
         return version
+    }
+
+    private static var featureLine: String {
+        #if os(macOS)
+        "Offline · Discover · Menu bar player"
+        #else
+        "Offline · Discover · CarPlay · Watch"
+        #endif
+    }
+
+    /// The Mac has no Siri shortcuts to set up.
+    private static var showsSiriRow: Bool {
+        #if os(macOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    /// The Watch app pairs with an iPhone only.
+    private static var showsWatchRow: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
     }
 
     private var homeNetworkLabel: String {
@@ -114,7 +138,7 @@ struct SettingsView: View {
                 Text("Boop")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
-                Text("Offline · Discover · CarPlay · Watch")
+                Text(Self.featureLine)
                     .font(.subheadline)
                     .foregroundStyle(DromeTheme.muted)
             }
@@ -194,21 +218,17 @@ struct SettingsView: View {
                 subtitle: session.wishlist != nil ? "Your taste, Daily Mixes, New Picks" : "Your taste, time of day, Daily Mixes",
                 accessibilityId: "drome.settings.made-for-you")
             settingsLink(
-                title: "Concerts",
-                systemImage: "ticket",
-                route: .concerts,
-                subtitle: "Ticketmaster key for shows near you",
-                accessibilityId: "drome.settings.concerts")
-            settingsLink(
                 title: "Appearance",
                 systemImage: "paintbrush",
                 route: .appearance)
-            settingsLink(
-                title: "Siri & Shortcuts",
-                systemImage: "waveform",
-                route: .siriShortcuts,
-                subtitle: "Play vibes, playlists, and liked songs",
-                accessibilityId: "drome.settings.siri")
+            if Self.showsSiriRow {
+                settingsLink(
+                    title: "Siri & Shortcuts",
+                    systemImage: "waveform",
+                    route: .siriShortcuts,
+                    subtitle: "Play vibes, playlists, and liked songs",
+                    accessibilityId: "drome.settings.siri")
+            }
             settingsLink(
                 title: "Library sync",
                 systemImage: "arrow.triangle.2.circlepath",
@@ -220,10 +240,12 @@ struct SettingsView: View {
                 route: .listeningStats,
                 subtitle: listeningSubtitle,
                 accessibilityId: "drome.settings.listening")
-            settingsLink(
-                title: "Apple Watch",
-                systemImage: "applewatch",
-                route: .appleWatch)
+            if Self.showsWatchRow {
+                settingsLink(
+                    title: "Apple Watch",
+                    systemImage: "applewatch",
+                    route: .appleWatch)
+            }
             settingsLink(
                 title: "Connections",
                 systemImage: "hifispeaker.2",
@@ -250,6 +272,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderless)
 
+            #if os(iOS)
             Button {
                 OnboardingPresenter.replay()
                 dismiss()
@@ -258,6 +281,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityIdentifier("drome.settings.replay-onboarding")
+            #endif
 
             Button("Sign Out", role: .destructive) {
                 env.signOut()
@@ -296,8 +320,6 @@ struct SettingsView: View {
         case .madeForYou:
             SettingsMadeForYouView()
                 .settingsNavChrome()
-        case .concerts:
-            SettingsConcertsView()
                 .settingsNavChrome()
         case .appearance:
             SettingsAppearanceView()
@@ -318,8 +340,6 @@ struct SettingsView: View {
         case .connections:
             SettingsConnectionsView(path: $path)
                 .settingsNavChrome()
-        case .housemates:
-            HousemateSettingsView()
                 .settingsNavChrome()
         case .homeNetwork:
             SettingsHomeNetworkView()

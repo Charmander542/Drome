@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -317,5 +318,23 @@ func TestEbookImportGoesBesideItsAudiobook(t *testing.T) {
 	j = bookJob{ID: 9, Kind: "ebook", Book: bookMeta{Title: "Artemis", Authors: []string{"Andy Weir"}, CoverURL: covers.URL + "/a.jpg"}}
 	if rel, err := importBookJob(context.Background(), cfg, j); err != nil || rel != filepath.Join("Andy Weir", "Artemis") || coverHits != 1 {
 		t.Fatalf("rel=%q err=%v covers=%d", rel, err, coverHits)
+	}
+}
+
+func TestResolveTorrentLinkSendsBrowserUserAgent(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.UserAgent(), "Go-http-client") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `<a href="magnet:?xt=urn:btih:2F1DEE56ACB35D129338E251ADA45B893119D9D5&amp;dn=x">Magnet</a>`)
+	}))
+	defer ts.Close()
+	res, err := resolveTorrentLink(context.Background(), ts.URL+"/details.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.InfoHash != "2f1dee56acb35d129338e251ada45b893119d9d5" {
+		t.Fatalf("info hash = %q", res.InfoHash)
 	}
 }
