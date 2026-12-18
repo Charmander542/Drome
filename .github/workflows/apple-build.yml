@@ -1,0 +1,83 @@
+name: Apple builds
+
+# Compile-only checks for the Apple apps (no signing). The job log ends with
+# every compiler error, and the full xcodebuild log is attached on failure.
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["ios/**", ".github/workflows/apple-build.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/apple-build.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iOS (iPhone + iPad)
+            scheme: Drome
+            destination: generic/platform=iOS Simulator
+          - name: tvOS
+            scheme: DromeTV
+            destination: generic/platform=tvOS Simulator
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+      - name: Build
+        run: |
+          set +e
+          xcodebuild -project ios/Drome.xcodeproj -scheme "${{ matrix.scheme }}" \
+            -configuration Debug -destination "${{ matrix.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1
+          status=$?
+          echo "::group::Errors"
+          grep -E ": (error|fatal error): " build.log | sed "s|$GITHUB_WORKSPACE/||" | sort -u | head -400
+          echo "::endgroup::"
+          grep -E "\*\* BUILD (SUCCEEDED|FAILED)" build.log | tail -1
+          if [ $status -ne 0 ]; then
+            echo "---- last lines ----"
+            grep -v "^ *$" build.log | tail -40 | sed "s|$GITHUB_WORKSPACE/||"
+          fi
+          exit $status
+      - name: Attach log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.scheme }}
+          path: build.log
+          retention-days: 5
+
+  logic-tests:
+    name: Logic tests (swiftc)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Run test scripts
+        run: |
+          failed=()
+          for script in ios/scripts/run-*-tests.sh; do
+            echo "::group::$script"
+            if bash "$script"; then echo "ok"; else failed+=("$script"); fi
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            printf 'FAILED: %s\n' "${failed[@]}"
+            exit 1
+          fi
