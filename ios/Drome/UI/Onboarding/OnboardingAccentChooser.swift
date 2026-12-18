@@ -60,9 +60,8 @@ struct OnboardingAccentMock: View {
                 reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.68),
                 value: store.customRGB)
 
-            // The launch intro's wordmark, in the colour being tried.
-            Text(LaunchSplashView.wordmark)
-                .font(.custom(LaunchSplashView.wordmarkFont, fixedSize: compact ? 21 : 32))
+            Text("BOOP")
+                .font(.system(size: compact ? 20 : 30, weight: .heavy))
                 .foregroundStyle(accent)
                 .padding(.top, compact ? 0 : 6)
 
