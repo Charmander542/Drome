@@ -98,6 +98,9 @@ func main() {
 		lyricsSync: lyricsSync,
 		singalong:  newSingalongQueue(singalongConfigFromEnv(cfg.DBPath), cfg.NavidromeURL),
 	}
+	if srv.singalong != nil {
+		srv.singalong.backfillCreds = worker.scanCreds
+	}
 	if envInt("DROME_OUTSIDE_PLAN_NEW_ARTISTS", 1) > 0 {
 		srv.related = newDeezerRelated()
 	}
@@ -118,6 +121,7 @@ func main() {
 	go func() {
 		lyricsSync.runBackfill(ctx)
 		lyricsSync.runKaraokeBackfill(ctx)
+		lyricsSync.runCensorRecheck(ctx)
 	}()
 	go lyricsSync.runAlignWorker(ctx)
 	go srv.singalong.run(ctx)

@@ -179,6 +179,10 @@ type singalongQueue struct {
 	extrasPending []singalongJob
 	extrasCurrent string
 	extrasNotify  chan struct{}
+
+	// backfillCreds: the account the startup backfill fetches originals
+	// with (only for songs whose cached original is gone). Optional.
+	backfillCreds func() (subsonicCreds, bool)
 }
 
 func newSingalongQueue(cfg singalongConfig, navidromeURL string) *singalongQueue {
@@ -289,6 +293,12 @@ func extrasKey(id string) string { return "extras:" + id }
 // melody, voice) for a ready song made before they existed, on the extras
 // worker. A failure isn't retried until it expires.
 func (q *singalongQueue) ensureExtras(id string, creds subsonicCreds) {
+	q.queueExtras(id, creds, true)
+}
+
+// queueExtras is ensureExtras; capped=false skips MaxQueue (the startup
+// backfill, which queues every older song at once).
+func (q *singalongQueue) queueExtras(id string, creds subsonicCreds, capped bool) {
 	if q == nil || !q.isReady(id) || !q.needsExtras(id) {
 		return
 	}
@@ -310,7 +320,7 @@ func (q *singalongQueue) ensureExtras(id string, creds subsonicCreds) {
 			return
 		}
 	}
-	if len(q.extrasPending) >= q.cfg.MaxQueue {
+	if capped && len(q.extrasPending) >= q.cfg.MaxQueue {
 		q.mu.Unlock()
 		return
 	}
@@ -320,6 +330,27 @@ func (q *singalongQueue) ensureExtras(id string, creds subsonicCreds) {
 	case q.extrasNotify <- struct{}{}:
 	default:
 	}
+}
+
+// backfillExtras queues the missing melody/voice files for every song made
+// before the Karaoke game, so it lists them without each being opened in
+// sing-along first. No Demucs: the extras come from the cached mixes.
+func (q *singalongQueue) backfillExtras() int {
+	if q == nil {
+		return 0
+	}
+	var creds subsonicCreds
+	if q.backfillCreds != nil {
+		creds, _ = q.backfillCreds()
+	}
+	n := 0
+	for _, song := range q.readySongs(0) {
+		if q.needsExtras(song.ID) {
+			q.queueExtras(song.ID, creds, false)
+			n++
+		}
+	}
+	return n
 }
 
 func (q *singalongQueue) runExtras(ctx context.Context) {
@@ -538,6 +569,9 @@ func (q *singalongQueue) run(ctx context.Context) {
 		return
 	}
 	go q.runExtras(ctx)
+	if n := q.backfillExtras(); n > 0 {
+		logf("singalong: tracing melody/voice for %d older song(s) for Karaoke", n)
+	}
 	for {
 		job, ok := q.popNext()
 		if !ok {
