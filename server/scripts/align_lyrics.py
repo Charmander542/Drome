@@ -2202,6 +2202,31 @@ def _lrclib_hit_has_word_sync(hit: dict[str, Any]) -> bool:
     return "<" in synced
 
 
+_LRC_STAMP_RE = re.compile(r"\[[0-9:.]+\]|<[0-9:.]+>|^\[[a-z#-]+:.*\]$")
+_STAR_MASK_RE = re.compile(r"^(?:[A-Za-z]*\*+[A-Za-z]+|[A-Za-z]+\*{2,}|\*{3,})")
+
+
+def lyrics_mask_count(text: str) -> int:
+    """Masked words in clean-edit uploads: a lone dash where a swear was
+    ("selfish as -, that's") or a starred word ("f**k"). Mirrors
+    server/lyrics_censor.go."""
+    n = 0
+    for line in (text or "").split("\n"):
+        for tok in _LRC_STAMP_RE.sub(" ", line).split():
+            bare = tok.rstrip(",.!?;:)")
+            if bare and not bare.strip("-"):
+                n += 1
+            elif _STAR_MASK_RE.match(tok):
+                n += 1
+    return n
+
+
+def _lrclib_hit_masks(h: dict[str, Any]) -> int:
+    lf = (h.get("lyricsfile") or "").strip()
+    content = (lyricsfile_to_enhanced_lrc(lf) if lf else None) or h.get("syncedLyrics") or ""
+    return lyrics_mask_count(content or h.get("plainLyrics") or "")
+
+
 def _lrclib_pick_best(
     candidates: list[dict[str, Any]],
     *,
@@ -2222,8 +2247,17 @@ def _lrclib_pick_best(
             return 1e9
         return abs(float(h["duration"]) - float(duration_s))
 
+    masks = {id(h): _lrclib_hit_masks(h) for h in candidates}
+    min_masks = min(masks.values())
+
+    def censored_vs(h: dict[str, Any], base: int) -> bool:
+        # Real words beat word timing; one stray dash isn't censoring.
+        return masks[id(h)] - base >= 2
+
     def score(h: dict[str, Any]) -> float:
         s = 0.0
+        if censored_vs(h, min_masks):
+            s -= 150 + 20 * (masks[id(h)] - min_masks)
         word = _lrclib_hit_has_word_sync(h)
         synced = bool((h.get("syncedLyrics") or "").strip() or (h.get("lyricsfile") or "").strip())
         if word:
@@ -2258,7 +2292,9 @@ def _lrclib_pick_best(
             (
                 h
                 for h in ranked
-                if _lrclib_hit_has_word_sync(h) and dur_delta(h) <= max_duration_delta_s
+                if _lrclib_hit_has_word_sync(h)
+                and dur_delta(h) <= max_duration_delta_s
+                and not censored_vs(h, masks[id(best)])
             ),
             None,
         )
