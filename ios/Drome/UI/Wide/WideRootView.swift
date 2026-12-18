@@ -55,6 +55,9 @@ struct WideRootView: View {
                     detail
                 }
                 .navigationSplitViewStyle(.balanced)
+                // The page's toolbar buttons and the sidebar toggle would float
+                // over a full-window player on the Mac.
+                .macWindowToolbarHidden(fullPlayer != nil)
                 if queueShown && fullPlayer != .music && player.current != nil {
                     WideQueuePanel { withAnimation(.smooth(duration: 0.3)) { queueShown = false } }
                         .frame(width: 340)
@@ -403,6 +406,16 @@ private struct WideKeyboardShortcuts: ViewModifier {
 }
 
 extension View {
+    /// Hides the Mac's window toolbar (a no-op on iPad).
+    @ViewBuilder
+    func macWindowToolbarHidden(_ hidden: Bool) -> some View {
+        #if os(macOS)
+        toolbar(hidden ? .hidden : .automatic, for: .windowToolbar)
+        #else
+        self
+        #endif
+    }
+
     /// A page heading above the content, on the Mac only: its window shows no
     /// title, so `navigationTitle` draws nothing there. The iPad keeps the
     /// title in its navigation bar. Same weight as Settings' heading.
