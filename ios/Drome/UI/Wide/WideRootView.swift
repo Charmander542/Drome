@@ -83,12 +83,7 @@ struct WideRootView: View {
         }
         .onAppear {
             identify.consumePendingRequest()
-            // UI tests and CI screenshots: a song in the bar with no server.
-            let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains("-UITestWalk"), player.current == nil {
-                player.adoptSongForChrome(UITestLibraryFixtures.song, elapsed: 72)
-                if arguments.contains("-UITestOpenNowPlaying") { fullPlayer = .music }
-            }
+            applyUITestLaunchFlags()
         }
         .alert("Switch playback?", isPresented: switchPromptBinding) {
             Button("Play here") { session.connect?.confirmSwitchToThisDevice() }
@@ -125,6 +120,15 @@ struct WideRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .boopOpenSettings)) { _ in
             fullPlayer = nil
             select(.settings)
+        }
+        // The Mac's View menu: sidebar rows and Up Next.
+        .onReceive(NotificationCenter.default.publisher(for: .boopOpenSection)) { note in
+            if let raw = note.object as? String, let row = WideSection(rawValue: raw) {
+                select(row)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .boopToggleUpNext)) { _ in
+            toggleQueue()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
             select(.playlists)
@@ -164,6 +168,29 @@ struct WideRootView: View {
         }
         .onChange(of: player.current?.id) { _, id in
             if id == nil, fullPlayer == .music { fullPlayer = nil }
+        }
+    }
+
+    /// UI tests and CI screenshots (`-UITestWalk`, no server): a song in the
+    /// bar, and optionally Now Playing or the fixture album / artist open.
+    private func applyUITestLaunchFlags() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-UITestWalk"), player.current == nil else { return }
+        player.adoptSongForChrome(UITestLibraryFixtures.song, elapsed: 72)
+        if arguments.contains("-UITestOpenNowPlaying") {
+            fullPlayer = .music
+        }
+        var opened: LibraryDestination?
+        if arguments.contains("-UITestOpenAlbum") {
+            opened = .album(SongNavigation.AlbumRoute(song: UITestLibraryFixtures.song))
+        } else if arguments.contains("-UITestOpenArtist") {
+            opened = .artist(SongNavigation.ArtistRoute(
+                artistId: UITestLibraryFixtures.artistID, name: "UITest Artist"))
+        }
+        guard let opened else { return }
+        // Once the detail stack is up to take it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            router.openLibraryDestination(opened)
         }
     }
 
@@ -351,6 +378,8 @@ private struct WideKeyboardShortcuts: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             ZStack {
+                #if !os(macOS)
+                // The Mac has these in its View and Playback menus.
                 ForEach(WideSection.allCases.filter { $0.shortcutDigit != nil }) { section in
                     Button(section.title) { select(section) }
                         .keyboardShortcut(KeyEquivalent(section.shortcutDigit!), modifiers: .command)
@@ -359,8 +388,6 @@ private struct WideKeyboardShortcuts: ViewModifier {
                     .keyboardShortcut("u", modifiers: [.command, .option])
                 Button("Now Playing") { openNowPlaying() }
                     .keyboardShortcut("l", modifiers: .command)
-                #if !os(macOS)
-                // The Mac has these in its Playback menu.
                 Button("Next") { player.next() }
                     .keyboardShortcut(.rightArrow, modifiers: .command)
                 Button("Previous") { player.previous() }
@@ -411,4 +438,8 @@ extension EnvironmentValues {
 extension Notification.Name {
     /// Settings… (⌘,) in the Mac menu: the sidebar's Settings page.
     static let boopOpenSettings = Notification.Name("boop.openSettings")
+    /// A sidebar row from the Mac's View menu; object is its `WideSection` raw value.
+    static let boopOpenSection = Notification.Name("boop.openSection")
+    /// Up Next (⌥⌘U) from the Mac's View menu.
+    static let boopToggleUpNext = Notification.Name("boop.toggleUpNext")
 }

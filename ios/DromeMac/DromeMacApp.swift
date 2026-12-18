@@ -97,6 +97,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
+
+    /// The Dock icon's menu, as Music's: what's playing, then play / pause
+    /// and the track buttons.
+    @MainActor
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let player = AppEnvironment.shared?.session?.player,
+              let song = player.current?.song else { return nil }
+        let menu = NSMenu()
+        let title = NSMenuItem(title: song.title.isEmpty ? "Unknown Title" : song.title,
+                               action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        if !song.displayArtist.isEmpty {
+            let artist = NSMenuItem(title: song.displayArtist, action: nil, keyEquivalent: "")
+            artist.isEnabled = false
+            menu.addItem(artist)
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: player.isPlaying ? "Pause" : "Play",
+                                action: #selector(dockPlayPause), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Next", action: #selector(dockNext), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Previous", action: #selector(dockPrevious), keyEquivalent: ""))
+        for item in menu.items where item.action != nil {
+            item.target = self
+        }
+        return menu
+    }
+
+    @MainActor @objc private func dockPlayPause() {
+        AppEnvironment.shared?.session?.player.playPause()
+    }
+
+    @MainActor @objc private func dockNext() {
+        AppEnvironment.shared?.session?.player.next()
+    }
+
+    @MainActor @objc private func dockPrevious() {
+        AppEnvironment.shared?.session?.player.previous()
+    }
 }
 
 /// The app's fonts (the iPhone lists them under UIAppFonts).

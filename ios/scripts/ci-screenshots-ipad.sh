@@ -67,4 +67,5 @@ sleep 4
 shoot landscape-home home false
 shoot landscape-albums albums true
 shoot landscape-nowplaying home false -UITestOpenNowPlaying
+shoot landscape-album albums false -UITestOpenAlbum
 ls -la "$OUT"

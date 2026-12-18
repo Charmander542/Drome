@@ -30,4 +30,7 @@ shoot search search false
 shoot podcasts podcasts false
 shoot meditate meditate false
 shoot nowplaying home false -UITestOpenNowPlaying
+shoot artists artists false
+shoot album albums false -UITestOpenAlbum
+shoot artist artists false -UITestOpenArtist
 ls -la "$OUT"

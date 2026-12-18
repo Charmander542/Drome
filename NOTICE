@@ -88,6 +88,9 @@ Adapted files include (non-exhaustive):
   - ios/Drome/UI/Wide/WideNowPlayingView.swift
     (art beside lyrics / Up Next over the cover's canvas, from Aura
      MacNowPlayingView)
+  - ios/Drome/UI/Wide/HoverLift.swift
+    (covers lifting under the pointer, from Aura MacHoverLift; the album and
+     artist grids in LibraryView's wide layout follow Aura MacGrid)
   - ios/DromeMac/DromeMacApp.swift, MacMenuBarPlayer.swift, MacCommands.swift
     (one main window, menu-bar player with a template mark, Playback menu
      and Space to play / pause, from Aura AuraMacApp / MacMenuBarPlayer /

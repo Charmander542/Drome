@@ -894,6 +894,7 @@ struct LibraryView: View {
                                 ) {
                                     ForEach(rows) { album in
                                         AlbumCard(album: album)
+                                            .hoverLift()
                                     }
                                 }
                                 .padding(.leading, DromeTheme.Space.screen)
@@ -968,6 +969,35 @@ struct LibraryView: View {
         }
     }
 
+    /// An artist in the iPad / Mac grid: the list row's photo, large and round.
+    private func artistTile(_ artist: Artist) -> some View {
+        NavigationLink {
+            ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
+        } label: {
+            VStack(spacing: 8) {
+                RemoteImage(
+                    url: session.artworkURL(id: artist.coverArt ?? artist.id, size: 300),
+                    placeholderSymbol: "person.crop.circle")
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(Circle())
+                Text(artist.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if let count = artist.albumCount {
+                    Text("\(count) albums")
+                        .font(.caption)
+                        .foregroundStyle(DromeTheme.muted)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the artist")
+    }
+
     private var artistsList: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -975,42 +1005,59 @@ struct LibraryView: View {
                     ForEach(artistWindow) { section in
                         Section {
                             let isLast = section.letter == artistWindow.last?.letter
-                            ForEach(section.items) { artist in
-                                NavigationLink {
-                                    ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        RemoteImage(
-                                            url: session.artworkURL(
-                                                id: artist.coverArt ?? artist.id,
-                                                size: Self.listArtSize),
-                                            placeholderSymbol: "person.crop.circle")
-                                            .frame(width: 48, height: 48)
-                                            .clipShape(Circle())
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(artist.name).font(DromeTheme.rowTitle)
-                                                .foregroundStyle(.white)
-                                            if let count = artist.albumCount {
-                                                Text("\(count) albums")
-                                                    .font(.caption)
-                                                    .foregroundStyle(DromeTheme.muted)
-                                            }
-                                        }
-                                        Spacer(minLength: 0)
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(DromeTheme.muted.opacity(0.6))
+                            if isWideLayout {
+                                // iPad / Mac: round photos in a grid, as Aura's Mac library has.
+                                LazyVGrid(
+                                    columns: [GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 18)],
+                                    alignment: .leading,
+                                    spacing: 22
+                                ) {
+                                    ForEach(section.items) { artist in
+                                        artistTile(artist)
+                                            .hoverLift()
                                     }
-                                    .padding(.leading, 16)
-                                    .padding(.trailing, 36)
-                                    .padding(.vertical, 10)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.leading, DromeTheme.Space.screen)
+                                .padding(.trailing, 40)
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(section.items) { artist in
+                                    NavigationLink {
+                                        ArtistDetailView(artistID: artist.id, placeholderName: artist.name)
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            RemoteImage(
+                                                url: session.artworkURL(
+                                                    id: artist.coverArt ?? artist.id,
+                                                    size: Self.listArtSize),
+                                                placeholderSymbol: "person.crop.circle")
+                                                .frame(width: 48, height: 48)
+                                                .clipShape(Circle())
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(artist.name).font(DromeTheme.rowTitle)
+                                                    .foregroundStyle(.white)
+                                                if let count = artist.albumCount {
+                                                    Text("\(count) albums")
+                                                        .font(.caption)
+                                                        .foregroundStyle(DromeTheme.muted)
+                                                }
+                                            }
+                                            Spacer(minLength: 0)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(DromeTheme.muted.opacity(0.6))
+                                        }
+                                        .padding(.leading, 16)
+                                        .padding(.trailing, 36)
+                                        .padding(.vertical, 10)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
 
-                                Divider()
-                                    .background(Color.white.opacity(0.06))
-                                    .padding(.leading, 76)
+                                    Divider()
+                                        .background(Color.white.opacity(0.06))
+                                        .padding(.leading, 76)
+                                }
                             }
                             if isLast {
                                 letterEdgeRow(hasMore: Self.nextLetter(after: section.letter, in: artistLetters) != nil) {

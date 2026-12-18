@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The Mac menu bar: a Playback menu with Music's shortcuts, Settings on ⌘,
-/// opening the sidebar's Settings page, and no "New Window" (Boop has one).
+/// The Mac menu bar: a Playback menu with Music's shortcuts, the window's
+/// panes and sidebar rows in View (⌘1 … ⌘9), Settings on ⌘, opening the
+/// sidebar's Settings page, and no "New Window" (Boop has one).
 struct BoopCommands: Commands {
     @ObservedObject var env: AppEnvironment
 
@@ -13,6 +14,25 @@ struct BoopCommands: Commands {
                 NotificationCenter.default.post(name: .boopOpenSettings, object: nil)
             }
             .keyboardShortcut(",", modifiers: .command)
+        }
+        CommandGroup(after: .sidebar) {
+            Divider()
+            Button("Now Playing") { NowPlayingPresenter.open() }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(env.session == nil)
+            Button("Up Next") {
+                NotificationCenter.default.post(name: .boopToggleUpNext, object: nil)
+            }
+            .keyboardShortcut("u", modifiers: [.command, .option])
+            .disabled(env.session == nil)
+            Divider()
+            ForEach(WideSection.allCases.filter { $0.shortcutDigit != nil }) { section in
+                Button(section.title) {
+                    NotificationCenter.default.post(name: .boopOpenSection, object: section.rawValue)
+                }
+                .keyboardShortcut(KeyEquivalent(section.shortcutDigit!), modifiers: .command)
+                .disabled(env.session == nil)
+            }
         }
         CommandMenu("Playback") {
             if let session = env.session {
