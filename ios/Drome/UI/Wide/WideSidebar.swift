@@ -74,8 +74,24 @@ struct WideSidebar: View {
     }
 
     private func row(_ item: WideSection) -> some View {
-        let isSelected = item == selected
-        return Button { select(item) } label: {
+        WideSidebarRow(item: item, isSelected: item == selected, accent: accent) {
+            select(item)
+        }
+    }
+}
+
+/// One sidebar row: the open one wears the accent; under the pointer (Mac,
+/// or an iPad with a trackpad) the others get a faint wash, as a native
+/// sidebar's rows do.
+private struct WideSidebarRow: View {
+    let item: WideSection
+    let isSelected: Bool
+    let accent: Color
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
             Label {
                 Text(item.title)
                     .foregroundStyle(isSelected ? accent : DromeTheme.ink)
@@ -92,11 +108,15 @@ struct WideSidebar: View {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(accent.opacity(0.16))
+                } else if hovering {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("boop.sidebar.\(item.rawValue)")
     }

@@ -43,7 +43,15 @@ struct WideRootView: View {
             hasMeditation: meditationPlayer.session != nil)
     }
 
+    // The body is split in parts the compiler checks one at a time: as one
+    // expression it ran past the type checker's time limit on the Mac.
     var body: some View {
+        followPlayers(menuRouting(tabRouting(window)))
+    }
+
+    /// The offline banner, the split view with Up Next beside it, the
+    /// full-window players over both, and the player bar along the foot.
+    private var window: some View {
         VStack(spacing: 0) {
             if !connectivity.isOnline {
                 offlineBanner
@@ -94,83 +102,120 @@ struct WideRootView: View {
         } message: {
             Text("\(session.connect?.switchPromptDeviceName ?? "Another device") is the current player. Switch playback to this device?")
         }
-        // The shared router still speaks in phone tabs (deep links, Siri, CarPlay):
-        // land each tab change on its row, and keep the router's tab in step.
-        .onChange(of: router.selectedTab) { _, tab in
-            guard tab != section.phoneTab else { return }
-            switch tab {
-            case .home: storedSection = WideSection.home.rawValue
-            case .search: storedSection = WideSection.search.rawValue
-            case .library: storedSection = WideSection.playlists.rawValue
-            case .podcasts: storedSection = storedListenSection.rawValue
+    }
+
+    /// The shared router still speaks in phone tabs (deep links, Siri,
+    /// CarPlay): land each tab change on its row, and keep the router's tab
+    /// in step. Also Now Playing, album / artist opens and Settings.
+    private func tabRouting(_ content: some View) -> some View {
+        content
+            .onChange(of: router.selectedTab) { _, tab in landOnRow(for: tab) }
+            .onChange(of: storedSection) { _, _ in
+                if router.selectedTab != section.phoneTab { router.selectTab(section.phoneTab) }
             }
-        }
-        .onChange(of: storedSection) { _, _ in
-            if router.selectedTab != section.phoneTab { router.selectTab(section.phoneTab) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenNowPlaying)) { _ in
-            openNowPlaying()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenLibraryDestination)) { _ in
-            fullPlayer = nil
-            if let destination = LibraryRouteBridge.consume() {
-                router.openLibraryDestination(destination)
+            .onReceive(NotificationCenter.default.publisher(for: .dromeOpenNowPlaying)) { _ in
+                openNowPlaying()
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeFocusCarPlaySearch)) { _ in
-            select(.search)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .boopOpenSettings)) { _ in
-            fullPlayer = nil
-            select(.settings)
-        }
-        // The Mac's View menu: sidebar rows and Up Next.
-        .onReceive(NotificationCenter.default.publisher(for: .boopOpenSection)) { note in
-            if let raw = note.object as? String, let row = WideSection(rawValue: raw) {
-                select(row)
+            .onReceive(NotificationCenter.default.publisher(for: .dromeOpenLibraryDestination)) { _ in
+                openPendingLibraryDestination()
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .boopToggleUpNext)) { _ in
-            toggleQueue()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
-            select(.playlists)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenSection)) { note in
-            if let raw = note.object as? String, let listen = ListenView.Section(rawValue: raw),
-               let row = WideSection(listen: listen) {
-                select(row)
+            .onReceive(NotificationCenter.default.publisher(for: .dromeFocusCarPlaySearch)) { _ in
+                select(.search)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenItem)) { _ in
-            fullPlayer = nil
-            select(storedListenSection)
-        }
-        // A challenge link was opened: show the Arcade, which starts it.
-        .onReceive(ArcadeStore.shared.$pendingOpen.compactMap { $0 }) { _ in
-            fullPlayer = nil
-            UserDefaults.standard.set(ListenView.Section.arcade.rawValue, forKey: "listen.section")
-            select(.arcade)
-        }
-        .task(id: session.account.userKey) {
-            ArcadeStore.shared.bind(userKey: session.account.userKey)
-        }
-        .onChange(of: meditationPlayer.session?.id) { old, new in
-            // Starting a session opens its player, as on the phone.
-            if new == nil {
-                if fullPlayer == .meditation { fullPlayer = nil }
-            } else if new != old {
-                fullPlayer = .meditation
+            .onReceive(NotificationCenter.default.publisher(for: .boopOpenSettings)) { _ in
+                fullPlayer = nil
+                select(.settings)
             }
+    }
+
+    /// The Mac's View menu (sidebar rows, Up Next), playlist and Listen
+    /// links, and Arcade challenge links.
+    private func menuRouting(_ content: some View) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .boopOpenSection)) { note in
+                openSection(named: note.object as? String)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .boopToggleUpNext)) { _ in
+                toggleQueue()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
+                select(.playlists)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenSection)) { note in
+                openListenSection(named: note.object as? String)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenItem)) { _ in
+                fullPlayer = nil
+                select(storedListenSection)
+            }
+            // A challenge link was opened: show the Arcade, which starts it.
+            .onReceive(ArcadeStore.shared.$pendingOpen.compactMap { $0 }) { _ in
+                openArcadeForChallenge()
+            }
+            .task(id: session.account.userKey) {
+                ArcadeStore.shared.bind(userKey: session.account.userKey)
+            }
+    }
+
+    /// Full-window players open with what starts and close when it stops.
+    private func followPlayers(_ content: some View) -> some View {
+        content
+            .onChange(of: meditationPlayer.session?.id) { old, new in
+                meditationSessionChanged(from: old, to: new)
+            }
+            .onChange(of: podcastPlayer.currentEpisode?.id) { _, id in
+                if id == nil, fullPlayer == .podcast { fullPlayer = nil }
+            }
+            .onChange(of: audiobookPlayer.loaded?.book.id) { _, id in
+                if id == nil, fullPlayer == .audiobook { fullPlayer = nil }
+            }
+            .onChange(of: player.current?.id) { _, id in
+                if id == nil, fullPlayer == .music { fullPlayer = nil }
+            }
+    }
+
+    private func landOnRow(for tab: AppNavigationRouter.Tab) {
+        guard tab != section.phoneTab else { return }
+        switch tab {
+        case .home: storedSection = WideSection.home.rawValue
+        case .search: storedSection = WideSection.search.rawValue
+        case .library: storedSection = WideSection.playlists.rawValue
+        case .podcasts: storedSection = storedListenSection.rawValue
         }
-        .onChange(of: podcastPlayer.currentEpisode?.id) { _, id in
-            if id == nil, fullPlayer == .podcast { fullPlayer = nil }
+    }
+
+    private func openPendingLibraryDestination() {
+        fullPlayer = nil
+        if let destination = LibraryRouteBridge.consume() {
+            router.openLibraryDestination(destination)
         }
-        .onChange(of: audiobookPlayer.loaded?.book.id) { _, id in
-            if id == nil, fullPlayer == .audiobook { fullPlayer = nil }
+    }
+
+    private func openSection(named raw: String?) {
+        if let raw, let row = WideSection(rawValue: raw) {
+            select(row)
         }
-        .onChange(of: player.current?.id) { _, id in
-            if id == nil, fullPlayer == .music { fullPlayer = nil }
+    }
+
+    private func openListenSection(named raw: String?) {
+        if let raw, let listen = ListenView.Section(rawValue: raw),
+           let row = WideSection(listen: listen) {
+            select(row)
+        }
+    }
+
+    private func openArcadeForChallenge() {
+        fullPlayer = nil
+        UserDefaults.standard.set(ListenView.Section.arcade.rawValue, forKey: "listen.section")
+        select(.arcade)
+    }
+
+    /// Starting a session opens its player, as on the phone.
+    private func meditationSessionChanged(from old: String?, to new: String?) {
+        if new == nil {
+            if fullPlayer == .meditation { fullPlayer = nil }
+        } else if new != old {
+            fullPlayer = .meditation
         }
     }
 
