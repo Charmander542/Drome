@@ -77,6 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DromeDiagnostics.install()
         DromeDiagnostics.log("didFinishLaunching (Mac)")
         BoopFonts.register()
+        // Boop is dark on every device (the iPhone sets UIUserInterfaceStyle):
+        // menus, alerts, sheets and scroll bars match the window.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         MacSpaceKey.install()
         Task { @MainActor in
             // "Identify Song" from Shortcuts while Boop is running.

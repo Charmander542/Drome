@@ -30,15 +30,27 @@ xcrun simctl boot "$UDID"
 xcrun simctl bootstatus "$UDID" -b
 xcrun simctl install "$UDID" "$APP"
 
-# shoot <name> <sidebar section> <Up Next shown: true|false>
+# shoot <name> <sidebar section> <Up Next shown: true|false> [launch args…]
 shoot() {
     local name=$1 section=$2 queue=$3
+    shift 3
     xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
     xcrun simctl spawn "$UDID" defaults write "$BUNDLE" boop.wide.section -string "$section"
     xcrun simctl spawn "$UDID" defaults write "$BUNDLE" boop.wide.queueShown -bool "$queue"
-    xcrun simctl launch "$UDID" "$BUNDLE" -UITestWalk -UITestSkipOnboarding
-    sleep 20
-    xcrun simctl io "$UDID" screenshot "$OUT/ipad-$name.png"
+    xcrun simctl launch "$UDID" "$BUNDLE" -UITestWalk -UITestSkipOnboarding "$@"
+    # The Intel runners are slow: a launch right after boot or rotation can
+    # sit on the launch screen (a near-empty ~130 KB PNG) past 20 s. Retake
+    # until the page has drawn.
+    local file="$OUT/ipad-$name.png" tries=0 size
+    sleep 15
+    while :; do
+        xcrun simctl io "$UDID" screenshot "$file" > /dev/null
+        size=$(stat -f%z "$file" 2>/dev/null || echo 0)
+        tries=$((tries + 1))
+        if [ "$size" -gt 200000 ] || [ "$tries" -ge 8 ]; then break; fi
+        sleep 10
+    done
+    echo "ipad-$name: $size bytes after $tries tries"
 }
 
 shoot home home false
@@ -54,4 +66,5 @@ osascript -e 'tell application "Simulator" to activate' \
 sleep 4
 shoot landscape-home home false
 shoot landscape-albums albums true
+shoot landscape-nowplaying home false -UITestOpenNowPlaying
 ls -la "$OUT"

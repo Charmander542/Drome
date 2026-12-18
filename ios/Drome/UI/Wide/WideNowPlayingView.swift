@@ -126,7 +126,7 @@ struct WideNowPlayingView: View {
                         .environment(\.lyricsVisible, true)
                         .id(song.id)
                 case .queue:
-                    QueueView()
+                    QueueView(embedded: true)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -141,30 +141,10 @@ struct WideQueuePanel: View {
     var close: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Up Next")
-                    .font(DromeTheme.sectionFont)
-                    .foregroundStyle(DromeTheme.ink)
-                Spacer()
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(DromeTheme.muted)
-                        .frame(width: 28, height: 28)
-                        .background(DromeTheme.elevated2, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Hide Up Next")
-                .accessibilityLabel("Hide Up Next")
+        QueueView(embedded: true, paneTitle: "Up Next", closePane: close)
+            .background(DromeTheme.background)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(DromeTheme.divider).frame(width: 1)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            QueueView()
-        }
-        .background(DromeTheme.background)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(DromeTheme.divider).frame(width: 1)
-        }
     }
 }

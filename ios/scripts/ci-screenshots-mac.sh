@@ -7,12 +7,13 @@ APP=$1; OUT=$2
 mkdir -p "$OUT"
 system_profiler SPDisplaysDataType 2>/dev/null | grep -iE "resolution|display type" || true
 
-# shoot <name> <sidebar section> <Up Next shown: true|false>
+# shoot <name> <sidebar section> <Up Next shown: true|false> [launch args…]
 shoot() {
     local name=$1 section=$2 queue=$3
+    shift 3
     defaults write drome.app.mac boop.wide.section -string "$section"
     defaults write drome.app.mac boop.wide.queueShown -bool "$queue"
-    "$APP/Contents/MacOS/Boop" -UITestWalk -UITestSkipOnboarding > "$OUT/mac-$name.log" 2>&1 &
+    "$APP/Contents/MacOS/Boop" -UITestWalk -UITestSkipOnboarding "$@" > "$OUT/mac-$name.log" 2>&1 &
     local pid=$!
     sleep 25
     osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" 2>/dev/null || true
@@ -25,4 +26,8 @@ shoot home home false
 shoot playlists playlists true
 shoot albums albums false
 shoot settings settings false
+shoot search search false
+shoot podcasts podcasts false
+shoot meditate meditate false
+shoot nowplaying home false -UITestOpenNowPlaying
 ls -la "$OUT"

@@ -117,6 +117,7 @@ struct LibraryView: View {
     /// Set by the iPad / Mac sidebar, which has a row per filter: shows that
     /// one filter, without the filter bar.
     private let fixedFilter: LibraryFilter?
+    @Environment(\.isWideLayout) private var isWideLayout
 
     init(fixedFilter: LibraryFilter? = nil) {
         self.fixedFilter = fixedFilter
@@ -884,16 +885,32 @@ struct LibraryView: View {
                             let rows = isLast
                                 ? Array(section.items.prefix(albumRevealCount))
                                 : section.items
-                            ForEach(rows) { album in
-                                AlbumMediaRow(album: album, showsChevron: true)
-                                    .padding(.leading, 16)
-                                    .padding(.trailing, 36)
-                                    .padding(.vertical, 8)
-                                    .frame(minHeight: 56)
+                            if isWideLayout {
+                                // iPad / Mac: covers in a grid, as Aura's Mac library has.
+                                LazyVGrid(
+                                    columns: [GridItem(.adaptive(minimum: 160, maximum: 230), spacing: 18)],
+                                    alignment: .leading,
+                                    spacing: 22
+                                ) {
+                                    ForEach(rows) { album in
+                                        AlbumCard(album: album)
+                                    }
+                                }
+                                .padding(.leading, DromeTheme.Space.screen)
+                                .padding(.trailing, 40)
+                                .padding(.vertical, 10)
+                            } else {
+                                ForEach(rows) { album in
+                                    AlbumMediaRow(album: album, showsChevron: true)
+                                        .padding(.leading, 16)
+                                        .padding(.trailing, 36)
+                                        .padding(.vertical, 8)
+                                        .frame(minHeight: 56)
 
-                                Divider()
-                                    .background(Color.white.opacity(0.06))
-                                    .padding(.leading, 84)
+                                    Divider()
+                                        .background(Color.white.opacity(0.06))
+                                        .padding(.leading, 84)
+                                }
                             }
                             if isLast && albumRevealCount < section.items.count {
                                 ProgressView()

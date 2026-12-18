@@ -5,10 +5,11 @@ import SwiftUI
 /// accent, as the phone's tab bar does. After Aura's `MacSidebar`
 /// (adrbn/aura, GPL-3.0).
 struct WideSidebar: View {
-    @Binding var selection: WideSection?
-    /// The row already showing, clicked again: back to its top, as a tab
-    /// tapped twice on the phone.
-    var reselect: () -> Void
+    /// The row showing in the detail column.
+    var selected: WideSection
+    /// Opens a row; the row already showing goes back to its top, as a tab
+    /// tapped twice does on the phone.
+    var select: (WideSection) -> Void
     @EnvironmentObject private var session: AppSession
     @Environment(\.dromeAccent) private var accent
 
@@ -27,24 +28,28 @@ struct WideSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            List(selection: $selection) {
+            // Rows are buttons with Boop's own highlight rather than List
+            // selection, whose system tint ignored the accent (and on the Mac
+            // drew nothing over the dark sidebar).
+            List {
                 ForEach(WideSection.main) { row($0) }
-                Section("Library") {
+                Section {
                     ForEach(libraryRows) { row($0) }
+                } header: {
+                    sectionHeader("Library")
                 }
-                Section("Listen") {
+                Section {
                     ForEach(listenRows) { row($0) }
+                } header: {
+                    sectionHeader("Listen")
                 }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
-            List(selection: $selection) {
-                row(.settings)
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .scrollDisabled(true)
-            .frame(height: 52)
+            .scrollIndicators(.never)
+            row(.settings)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
         }
         .background(DromeTheme.background)
         .tint(accent)
@@ -61,21 +66,40 @@ struct WideSidebar: View {
         .padding(.bottom, 8)
     }
 
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(DromeTheme.muted)
+    }
+
     private func row(_ item: WideSection) -> some View {
-        Label {
-            Text(item.title)
-                .foregroundStyle(DromeTheme.ink)
-        } icon: {
-            Image(systemName: item.symbol)
-                .foregroundStyle(accent)
+        let isSelected = item == selected
+        return Button { select(item) } label: {
+            Label {
+                Text(item.title)
+                    .foregroundStyle(isSelected ? accent : DromeTheme.ink)
+            } icon: {
+                Image(systemName: item.symbol)
+                    .foregroundStyle(accent)
+                    .frame(width: 22)
+            }
+            .font(.body.weight(isSelected ? .semibold : .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(accent.opacity(0.16))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .font(.body.weight(.medium))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .tag(Optional(item))
-        .simultaneousGesture(TapGesture().onEnded {
-            if selection == item { reselect() }
-        })
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("boop.sidebar.\(item.rawValue)")
     }
 }

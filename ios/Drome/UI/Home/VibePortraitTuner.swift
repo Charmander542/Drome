@@ -390,7 +390,8 @@ struct VibePortraitTuner: View {
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $page)
             .defaultScrollAnchor(startAnchor, for: .initialOffset)
-            .scrollIndicators(.hidden)
+            // `.never`: a Mac with a mouse still draws a scroller for `.hidden`.
+            .scrollIndicators(.never)
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.containerSize.width > 0 ? geo.contentOffset.x / geo.containerSize.width : 0
             } action: { _, value in

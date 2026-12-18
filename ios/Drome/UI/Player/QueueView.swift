@@ -4,6 +4,16 @@ import UIKit
 #endif
 
 struct QueueView: View {
+    /// Shown in a pane of the iPad / Mac window (Up Next beside the page, or
+    /// beside the cover in Now Playing) rather than in its own sheet. The pane
+    /// gets a header row instead of a navigation bar, so nothing lands in the
+    /// Mac's window toolbar, and albums and artists open in the page.
+    var embedded = false
+    /// The embedded header's title ("Up Next"), when the pane has no other.
+    var paneTitle: String? = nil
+    /// Hides the pane: an × at the end of the embedded header.
+    var closePane: (() -> Void)? = nil
+
     @EnvironmentObject private var player: PlayerEngine
     @Environment(\.dismiss) private var dismiss
     @StateObject private var songNavigator = SongNavigator()
@@ -11,89 +21,89 @@ struct QueueView: View {
     @State private var showJamSheet = false
 
     var body: some View {
-        NavigationStack(path: $songNavigator.path) {
-            List {
-                if player.jamPhase != .idle || player.sharePlayActive || player.isEligibleForSharePlay {
-                    Section {
-                        Button {
-                            if player.jamPhase == .idle && !player.sharePlayActive {
-                                player.startSharePlay()
-                            } else {
-                                showJamSheet = true
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "shareplay")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(player.sharePlayActive ? "Shared queue" : "Start a Jam")
-                                        .font(.body.weight(.semibold))
-                                    Text(JamSessionReducer.bannerTitle(
-                                        phase: player.jamPhase,
-                                        participantCount: max(player.jamParticipants.count, player.sharePlayParticipantCount),
-                                        startedHere: player.jamStartedHere,
-                                        eligible: player.isEligibleForSharePlay,
-                                        endedReason: player.jamPhase == .ended ? "Jam ended" : nil))
-                                        .font(.caption)
-                                        .foregroundStyle(DromeTheme.muted)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 0)
-                                JamAvatarStack(participants: player.jamParticipants)
-                            }
-                            .frame(minHeight: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("drome.shareplay.queue-banner")
-                        .listRowBackground(DromeTheme.elevated)
-                    }
-                }
+        if embedded {
+            embeddedQueue
+        } else {
+            sheetQueue
+        }
+    }
 
-                if let current = player.current {
-                    Section("Now playing") {
-                        HStack(spacing: 8) {
-                            SongRow(song: current.song, showAlbum: true, enablesSwipeActions: false, playsOnTap: false)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            if player.sharePlayActive || player.jamPhase == .synced || player.jamPhase == .reconnecting,
-                               let initial = player.jamAddedByInitial(for: current.song) {
-                                JamAddedByBadge(initial: initial, name: player.jamAddedByName(for: current.song))
-                                    .accessibilityIdentifier("drome.shareplay.added-by.now")
-                            }
-                        }
-                        .listRowBackground(DromeTheme.elevated)
-                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    }
-                }
-
-                if !player.userQueue.isEmpty {
-                    Section(player.sharePlayActive ? "Shared queue" : "Next in queue") {
-                        ForEach(Array(player.userQueue.enumerated()), id: \.element.id) { index, item in
-                            queueRow(item, index: index, inUserQueue: true)
-                        }
-                    }
-                }
-
-                if !player.contextQueue.isEmpty {
-                    Section {
-                        ForEach(Array(player.contextQueue.enumerated()), id: \.element.id) { index, item in
-                            queueRow(item, index: index, inUserQueue: false, showsAutoplay: true)
-                        }
-                    } header: {
-                        Text(contextHeader)
-                    }
-                }
-
-                if player.userQueue.isEmpty && player.contextQueue.isEmpty {
-                    EmptyStateView(title: "Queue is empty",
-                                   message: player.sharePlayActive
-                                   ? "Anyone in the jam can add songs with Play Next."
-                                   : "Add songs with Play Next or Add to Queue.")
-                        .listRowBackground(Color.clear)
-                }
+    private var embeddedQueue: some View {
+        queueList
+            .safeAreaInset(edge: .top, spacing: 0) { paneHeader }
+            .sheet(isPresented: $showJamSheet) {
+                JamSessionSheet()
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(DromeTheme.background)
-            .scrollDisabled(drag != nil)
+            .onAppear {
+                songNavigator.externalHandler = { LibraryRouteBridge.open($0) }
+            }
+            .environmentObject(songNavigator)
+            .environment(\.songNavigator, songNavigator)
+            .accessibilityIdentifier("drome.queue.screen")
+    }
+
+    /// The pane's title with Jam and Clear (the sheet's navigation-bar
+    /// buttons) and its close button.
+    private var paneHeader: some View {
+        HStack(spacing: 8) {
+            if let paneTitle {
+                Text(paneTitle)
+                    .font(DromeTheme.sectionFont)
+                    .foregroundStyle(DromeTheme.ink)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button(action: openJam) {
+                Image(systemName: "shareplay")
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 28, height: 28)
+                    .background(DromeTheme.elevated2, in: Circle())
+            }
+            .help(player.sharePlayActive ? "Jam" : "Start a Jam")
+            .accessibilityLabel(player.sharePlayActive ? "Jam" : "Start Jam")
+            .accessibilityIdentifier("drome.shareplay.queue-entry")
+            Button { player.clearQueue() } label: {
+                Text("Clear")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 11)
+                    .frame(height: 28)
+                    .background(DromeTheme.elevated2, in: Capsule())
+            }
+            .disabled(player.userQueue.isEmpty && player.contextQueue.isEmpty)
+            .opacity(player.userQueue.isEmpty && player.contextQueue.isEmpty ? 0.45 : 1)
+            .help("Clear Up Next")
+            .accessibilityIdentifier("drome.queue.clear")
+            if let closePane {
+                Button(action: closePane) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 28, height: 28)
+                        .background(DromeTheme.elevated2, in: Circle())
+                }
+                .help("Hide Up Next")
+                .accessibilityLabel("Hide Up Next")
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(DromeTheme.muted)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(DromeTheme.background)
+    }
+
+    private func openJam() {
+        if player.jamPhase == .idle && !player.sharePlayActive && !player.isEligibleForSharePlay {
+            player.startSharePlay()
+        } else {
+            showJamSheet = true
+        }
+    }
+
+    private var sheetQueue: some View {
+        NavigationStack(path: $songNavigator.path) {
+            queueList
             .navigationTitle("Queue")
             .navigationBarTitleDisplayMode(.inline)
             // Root of a path stack still installs back-button accessibility.
@@ -147,6 +157,91 @@ struct QueueView: View {
         .environmentObject(songNavigator)
         .environment(\.songNavigator, songNavigator)
         .preferredColorScheme(.dark)
+    }
+
+    private var queueList: some View {
+        List {
+            if player.jamPhase != .idle || player.sharePlayActive || player.isEligibleForSharePlay {
+                Section {
+                    Button {
+                        if player.jamPhase == .idle && !player.sharePlayActive {
+                            player.startSharePlay()
+                        } else {
+                            showJamSheet = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "shareplay")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(player.sharePlayActive ? "Shared queue" : "Start a Jam")
+                                    .font(.body.weight(.semibold))
+                                Text(JamSessionReducer.bannerTitle(
+                                    phase: player.jamPhase,
+                                    participantCount: max(player.jamParticipants.count, player.sharePlayParticipantCount),
+                                    startedHere: player.jamStartedHere,
+                                    eligible: player.isEligibleForSharePlay,
+                                    endedReason: player.jamPhase == .ended ? "Jam ended" : nil))
+                                    .font(.caption)
+                                    .foregroundStyle(DromeTheme.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            JamAvatarStack(participants: player.jamParticipants)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("drome.shareplay.queue-banner")
+                    .listRowBackground(DromeTheme.elevated)
+                }
+            }
+
+            if let current = player.current {
+                Section("Now playing") {
+                    HStack(spacing: 8) {
+                        SongRow(song: current.song, showAlbum: true, enablesSwipeActions: false, playsOnTap: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if player.sharePlayActive || player.jamPhase == .synced || player.jamPhase == .reconnecting,
+                           let initial = player.jamAddedByInitial(for: current.song) {
+                            JamAddedByBadge(initial: initial, name: player.jamAddedByName(for: current.song))
+                                .accessibilityIdentifier("drome.shareplay.added-by.now")
+                        }
+                    }
+                    .listRowBackground(DromeTheme.elevated)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                }
+            }
+
+            if !player.userQueue.isEmpty {
+                Section(player.sharePlayActive ? "Shared queue" : "Next in queue") {
+                    ForEach(Array(player.userQueue.enumerated()), id: \.element.id) { index, item in
+                        queueRow(item, index: index, inUserQueue: true)
+                    }
+                }
+            }
+
+            if !player.contextQueue.isEmpty {
+                Section {
+                    ForEach(Array(player.contextQueue.enumerated()), id: \.element.id) { index, item in
+                        queueRow(item, index: index, inUserQueue: false, showsAutoplay: true)
+                    }
+                } header: {
+                    Text(contextHeader)
+                }
+            }
+
+            if player.userQueue.isEmpty && player.contextQueue.isEmpty {
+                EmptyStateView(title: "Queue is empty",
+                               message: player.sharePlayActive
+                               ? "Anyone in the jam can add songs with Play Next."
+                               : "Add songs with Play Next or Add to Queue.")
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(DromeTheme.background)
+        .scrollDisabled(drag != nil)
     }
 
     @ViewBuilder

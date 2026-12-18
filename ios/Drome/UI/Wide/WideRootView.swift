@@ -34,15 +34,6 @@ struct WideRootView: View {
         WideSection(rawValue: storedSection) ?? .home
     }
 
-    private var selection: Binding<WideSection?> {
-        Binding(
-            get: { section },
-            set: { picked in
-                guard let picked else { return }
-                select(picked)
-            })
-    }
-
     private var activeMiniPlayer: MiniPlayerKind {
         MiniPlayerKind.resolve(
             hasMusicCurrent: player.current != nil,
@@ -59,7 +50,7 @@ struct WideRootView: View {
             }
             HStack(spacing: 0) {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
-                    WideSidebar(selection: selection) { popTrigger += 1 }
+                    WideSidebar(selected: section, select: select)
                 } detail: {
                     detail
                 }
@@ -93,8 +84,10 @@ struct WideRootView: View {
         .onAppear {
             identify.consumePendingRequest()
             // UI tests and CI screenshots: a song in the bar with no server.
-            if ProcessInfo.processInfo.arguments.contains("-UITestWalk"), player.current == nil {
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-UITestWalk"), player.current == nil {
                 player.adoptSongForChrome(UITestLibraryFixtures.song, elapsed: 72)
+                if arguments.contains("-UITestOpenNowPlaying") { fullPlayer = .music }
             }
         }
         .alert("Switch playback?", isPresented: switchPromptBinding) {
@@ -220,12 +213,17 @@ struct WideRootView: View {
     @ViewBuilder
     private var detail: some View {
         if section == .settings {
-            // Settings brings its own navigation stack.
+            // Settings brings its own navigation stack. Its rows read as a
+            // column, not a strip the width of the window.
             SettingsView()
+                .frame(maxWidth: 820)
+                .frame(maxWidth: .infinity)
+                .background(DromeTheme.background)
                 .id(popTrigger)
         } else {
             SongNavigationStack(popToRootTrigger: popTrigger, isSelected: true) {
                 page(for: section)
+                    .macPageTitle(connectivity.isOnline ? section.macPageTitle : nil)
             }
             .id(section)
         }
@@ -373,6 +371,35 @@ private struct WideKeyboardShortcuts: ViewModifier {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         }
+    }
+}
+
+extension View {
+    /// A page heading above the content, on the Mac only: its window shows no
+    /// title, so `navigationTitle` draws nothing there. The iPad keeps the
+    /// title in its navigation bar. Same weight as Settings' heading.
+    @ViewBuilder
+    func macPageTitle(_ title: String?) -> some View {
+        #if os(macOS)
+        if let title {
+            safeAreaInset(edge: .top, spacing: 0) {
+                Text(title)
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(DromeTheme.ink)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
+                    .background(DromeTheme.background)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 

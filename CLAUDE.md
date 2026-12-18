@@ -127,7 +127,7 @@ ios/scripts/run-clean-mode-tests.sh
 ios/scripts/test-lyrics-timing.sh
 ```
 
-**CI** — `.github/workflows/apple-build.yml` compiles iOS (iPhone + iPad), tvOS and macOS unsigned on GitHub's `macos-26` runners and runs every `ios/scripts/run-*-tests.sh`. The job log's "Errors" group lists every compiler error. iOS 27-only SDK calls are fenced with `#if compiler(>=6.4)` so the Xcode 26 runners can build them.
+**CI** — `.github/workflows/apple-build.yml` compiles iOS (iPhone + iPad), tvOS and macOS unsigned on GitHub's Intel `macos-26-intel` runners (Xcode 26.6; the Apple-silicon pool often has no capacity) and runs every `ios/scripts/run-*-tests.sh`. The job log's "Errors" group lists every compiler error. iOS 27-only SDK calls are fenced with `#if compiler(>=6.4)` so the Xcode 26 runners can build them. A branch ending in `-macos` builds only the Mac app (quick Mac-only fixes); a branch ending in `-shots` runs `.github/workflows/apple-screenshots.yml` instead, which launches the iPad and Mac apps offline on the UI-test fixture library (`-UITestWalk -UITestSkipOnboarding`, plus `-UITestOpenNowPlaying` for the full player; `ios/scripts/ci-screenshots-*.sh`) and uploads screenshots of the sidebar layout as an artifact.
 
 **UI Tests** — Use XCTest with the DecisionTree approach for complex user flows.
 

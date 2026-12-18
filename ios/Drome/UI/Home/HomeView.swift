@@ -21,6 +21,7 @@ struct HomeView: View {
     @State private var isLoading = true
     @State private var error: String?
     @State private var showSettings = false
+    @Environment(\.isWideLayout) private var isWideLayout
     @State private var scrollToTopToken = 0
     @State private var showTunePrompt = false
     @State private var showTuneSheet = false
@@ -53,7 +54,7 @@ struct HomeView: View {
                     // running up under the status bar and the sticky Settings gear.
                     VibePortraitTuner(
                         topInset: screen.top,
-                        gearRow: settingsGearSize + 8,
+                        gearRow: isWideLayout ? 0 : settingsGearSize + 8,
                         height: min(max(screen.height * 0.66, 460), 590))
                     .id("home-top")
 
@@ -170,7 +171,10 @@ struct HomeView: View {
                 height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom)
         } action: { screen = $0 }
         .overlay(alignment: .topTrailing) {
-            stickySettingsButton
+            // The iPad / Mac sidebar has its own Settings row.
+            if !isWideLayout {
+                stickySettingsButton
+            }
         }
         .task(id: session.id) { await loadAll(force: false) }
         .refreshable {
