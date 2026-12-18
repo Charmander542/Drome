@@ -126,13 +126,9 @@ struct SettingsPlaybackView: View {
             .listRowBackground(DromeTheme.elevated)
 
             Section {
-                Picker(selection: Binding(
+                Picker(selection: Binding<CleanModeLevel>(
                     get: { cleanMode },
-                    set: { level in
-                        cleanMode = level
-                        CleanMode.level = level
-                        CleanMode.refreshIfNeeded(env.wishlist, force: true)
-                    }
+                    set: { chosen in chooseCleanMode(chosen) }
                 )) {
                     ForEach(CleanModeLevel.allCases) { level in
                         Text(level.title).tag(level)
@@ -201,6 +197,12 @@ struct SettingsPlaybackView: View {
             mixMode = AudioFXPreferences.mixTransitionMode
             crossfade = AudioFXPreferences.crossfadeSeconds
         }
+    }
+
+    private func chooseCleanMode(_ chosen: CleanModeLevel) {
+        cleanMode = chosen
+        CleanMode.level = chosen
+        CleanMode.refreshIfNeeded(env.wishlist, force: true)
     }
 
     private var cleanModeFooter: String {

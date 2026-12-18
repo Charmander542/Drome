@@ -5638,12 +5638,15 @@ final class PlayerEngine: ObservableObject {
             if sharePlayActive { return }
             // A stale "began" delivered as the app wakes from suspension has
             // no matching .ended; acting on it switched recovery off.
-            if #available(iOS 16.0, tvOS 16.0, *),
+            // The reason key is iOS-only in the current SDKs (unavailable on tvOS).
+            #if os(iOS)
+            if #available(iOS 16.0, *),
                let raw = info[AVAudioSessionInterruptionReasonKey] as? UInt,
                AVAudioSession.InterruptionReason(rawValue: raw) == .appWasSuspended {
                 DromeDiagnostics.logPlayer("interruption began (app was suspended) → ignored")
                 return
             }
+            #endif
             // Keep sticky wantsToPlay. Clearing it on began left Saturn paused
             // forever after AirPods route flaps that never delivered .ended /
             // .shouldResume (live report 2026-12-02).
@@ -5655,11 +5658,13 @@ final class PlayerEngine: ObservableObject {
                 interruptionRouteDisconnected = false
             }
             if activeCallPresent { interruptionInvolvedCall = true }
-            if #available(iOS 17.0, tvOS 17.0, *),
+            #if os(iOS)
+            if #available(iOS 17.0, *),
                let raw = info[AVAudioSessionInterruptionReasonKey] as? UInt,
                AVAudioSession.InterruptionReason(rawValue: raw) == .routeDisconnected {
                 interruptionRouteDisconnected = true
             }
+            #endif
             audioSessionInterrupted = true
             DromeDiagnostics.logPlayer(
                 "interruption began resumeAfter=\(resumeAfterInterruption) \(diagnosticStateLine())")
