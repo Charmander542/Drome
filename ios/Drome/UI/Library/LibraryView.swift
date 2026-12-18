@@ -114,10 +114,22 @@ struct LibraryView: View {
     @Namespace private var filterUnderlineNamespace
     /// Tabs the user has opened — kept mounted so switches stay instant.
     @State private var visitedFilters: Set<LibraryFilter> = [.playlists]
+    /// Set by the iPad / Mac sidebar, which has a row per filter: shows that
+    /// one filter, without the filter bar.
+    private let fixedFilter: LibraryFilter?
+
+    init(fixedFilter: LibraryFilter? = nil) {
+        self.fixedFilter = fixedFilter
+        let start = fixedFilter ?? .playlists
+        _filter = State(initialValue: start)
+        _visitedFilters = State(initialValue: [start])
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            filterBar
+            if fixedFilter == nil {
+                filterBar
+            }
             if let scanStatusText {
                 Text(scanStatusText)
                     .font(.caption.weight(.semibold))
@@ -128,7 +140,7 @@ struct LibraryView: View {
             }
             content
         }
-        .navigationTitle("Your Library")
+        .navigationTitle(fixedFilter?.rawValue ?? "Your Library")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {

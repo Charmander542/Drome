@@ -1,7 +1,7 @@
 #!/usr/bin/env swift
 import Foundation
 
-/// Mirrors `MiniPlayerKind.resolve` — keep in sync with MainTabView.swift.
+/// Mirrors `MiniPlayerKind.resolve` — keep in sync with UI/Player/MiniPlayerKind.swift.
 enum MiniPlayerKind: Equatable {
     case none, music, podcast, audiobook, radio
 

@@ -46,7 +46,12 @@ struct ListenView: View {
             : Section.allCases
     }
 
+    /// Set by the iPad / Mac sidebar, which has a row per section: shows that
+    /// one section, without the switcher.
+    var fixedSection: Section? = nil
+
     private var section: Section {
+        if let fixedSection { return fixedSection }
         let stored = Section(rawValue: storedSection) ?? .podcasts
         return sections.contains(stored) ? stored : .podcasts
     }
@@ -71,7 +76,9 @@ struct ListenView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            switcher
+            if fixedSection == nil {
+                switcher
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenListenSection)) { note in
             if let raw = note.object as? String, Section(rawValue: raw) != nil {
