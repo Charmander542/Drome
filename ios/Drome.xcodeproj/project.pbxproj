@@ -13,6 +13,7 @@
 		D00DE0000000000000000061 /* DromeWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D00DE0000000000000000060 /* DromeWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D00DE0000000000000000089 /* DromeWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = D00DE0000000000000000080 /* DromeWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D00DE0000000000000000091 /* DromeWatchWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D00DE0000000000000000090 /* DromeWatchWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D00DE00000000000000000C8 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = D00DE00000000000000000C9 /* GRDB */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -98,6 +99,7 @@
 		D00DE0000000000000000080 /* DromeWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DromeWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D00DE0000000000000000090 /* DromeWatchWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DromeWatchWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D00DE00000000000000000A0 /* DromeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DromeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D00DE00000000000000000C0 /* Boop.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Boop.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -295,6 +297,47 @@
 			);
 			target = D00DE0000000000000000096 /* DromeWatchWidgetExtension */;
 		};
+		D00DE00000000000000000C2 /* Exceptions for "DromeMac" folder in "DromeMac" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = D00DE00000000000000000C4 /* DromeMac */;
+		};
+		D00DE00000000000000000C3 /* Exceptions for "Drome" folder in "DromeMac" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				App/AppDelegate.swift,
+				App/DromeApp.swift,
+				App/LaunchSplash.swift,
+				CarPlay/CarPlayArtwork.swift,
+				CarPlay/CarPlayHomeCache.swift,
+				CarPlay/CarPlayListPolicy.swift,
+				CarPlay/CarPlaySceneDelegate.swift,
+				CarPlay/CarPlayTemplateDump.swift,
+				CarPlay/DromeExceptionCatcher.m,
+				Info.plist,
+				Shared/MessagesShareBridge.swift,
+				Shared/SongIMessage.swift,
+				Shared/SongShare.swift,
+				Shared/WatchBridge/PhoneWatchSession.swift,
+				Shared/WidgetArtWash.swift,
+				Shared/WidgetCommandBridge.swift,
+				Shared/WidgetIntents.swift,
+				Shared/WidgetRecentSync.swift,
+				Siri/DromePlaybackShortcuts.swift,
+				Siri/DromeSiriPlayback.swift,
+				Siri/PlayInDromeIntent.swift,
+				Siri/PlayMediaIntentHandler.swift,
+				UI/Components/DromeHandoffActivity.swift,
+				UI/Games/KaraokeStage.swift,
+				UI/MainTabView.swift,
+				UI/Onboarding/OnboardingAccentChooser.swift,
+				UI/Onboarding/OnboardingScreenMocks.swift,
+				UI/Onboarding/OnboardingView.swift,
+			);
+			target = D00DE00000000000000000C4 /* DromeMac */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -304,6 +347,7 @@
 				D00DE0000000000000000013 /* Exceptions for "Drome" folder in "Drome" target */,
 				D00DE0000000000000000043 /* Exceptions for "Drome" folder in "DromeTV" target */,
 				D00DE0000000000000000074 /* Exceptions for "Drome" folder in "DromeWidgetExtension" target */,
+				D00DE00000000000000000C3 /* Exceptions for "Drome" folder in "DromeMac" target */,
 			);
 			path = Drome;
 			sourceTree = "<group>";
@@ -351,6 +395,14 @@
 		D00DE00000000000000000A1 /* DromeUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = DromeUITests;
+			sourceTree = "<group>";
+		};
+		D00DE00000000000000000C1 /* DromeMac */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				D00DE00000000000000000C2 /* Exceptions for "DromeMac" folder in "DromeMac" target */,
+			);
+			path = DromeMac;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -407,6 +459,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D00DE00000000000000000C6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D00DE00000000000000000C8 /* GRDB in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -427,6 +487,7 @@
 				D00DE0000000000000000065 /* DromeWidget */,
 				D00DE0000000000000000081 /* DromeWatch */,
 				D00DE0000000000000000093 /* DromeWatchWidget */,
+				D00DE00000000000000000C1 /* DromeMac */,
 				D00DE0000000000000000003 /* Products */,
 				2D6B7AE430B0AAA600C8BF5F /* Recovered References */,
 			);
@@ -442,6 +503,7 @@
 				D00DE0000000000000000090 /* DromeWatchWidgetExtension.appex */,
 				D00DE0000000000000000040 /* Drome.app */,
 				D00DE00000000000000000A0 /* DromeUITests.xctest */,
+				D00DE00000000000000000C0 /* Boop.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -614,6 +676,30 @@
 			productReference = D00DE00000000000000000A0 /* DromeUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		D00DE00000000000000000C4 /* DromeMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D00DE00000000000000000CC /* Build configuration list for PBXNativeTarget "DromeMac" */;
+			buildPhases = (
+				D00DE00000000000000000C5 /* Sources */,
+				D00DE00000000000000000C6 /* Frameworks */,
+				D00DE00000000000000000C7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D00DE0000000000000000005 /* Drome */,
+				D00DE00000000000000000C1 /* DromeMac */,
+			);
+			name = DromeMac;
+			packageProductDependencies = (
+				D00DE00000000000000000C9 /* GRDB */,
+			);
+			productName = DromeMac;
+			productReference = D00DE00000000000000000C0 /* Boop.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -646,6 +732,9 @@
 						CreatedOnToolsVersion = 26.0;
 						TestTargetID = D00DE0000000000000000006;
 					};
+					D00DE00000000000000000C4 = {
+						CreatedOnToolsVersion = 26.0;
+					};
 				};
 			};
 			buildConfigurationList = D00DE000000000000000000A /* Build configuration list for PBXProject "Drome" */;
@@ -672,6 +761,7 @@
 				D00DE0000000000000000084 /* DromeWatch */,
 				D00DE0000000000000000096 /* DromeWatchWidgetExtension */,
 				D00DE00000000000000000A2 /* DromeUITests */,
+				D00DE00000000000000000C4 /* DromeMac */,
 			);
 		};
 /* End PBXProject section */
@@ -726,6 +816,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D00DE00000000000000000C7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -772,6 +869,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		D00DE00000000000000000A3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D00DE00000000000000000C5 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -1336,6 +1440,72 @@
 			};
 			name = Release;
 		};
+		D00DE00000000000000000CA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = MacAppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = DromeMac/DromeMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 29;
+				DEVELOPMENT_TEAM = LURJ69YS93;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = DromeMac/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Boop;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 3.0;
+				PRODUCT_BUNDLE_IDENTIFIER = drome.app.mac;
+				PRODUCT_MODULE_NAME = Drome;
+				PRODUCT_NAME = Boop;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		D00DE00000000000000000CB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = MacAppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = DromeMac/DromeMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 29;
+				DEVELOPMENT_TEAM = LURJ69YS93;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = DromeMac/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Boop;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 3.0;
+				PRODUCT_BUNDLE_IDENTIFIER = drome.app.mac;
+				PRODUCT_MODULE_NAME = Drome;
+				PRODUCT_NAME = Boop;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1411,6 +1581,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		D00DE00000000000000000CC /* Build configuration list for PBXNativeTarget "DromeMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D00DE00000000000000000CA /* Debug */,
+				D00DE00000000000000000CB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -1427,6 +1606,11 @@
 			productName = GRDB;
 		};
 		D00DE0000000000000000049 /* GRDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D00DE0000000000000000010 /* XCLocalSwiftPackageReference "Vendor/GRDB.swift" */;
+			productName = GRDB;
+		};
+		D00DE00000000000000000C9 /* GRDB */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D00DE0000000000000000010 /* XCLocalSwiftPackageReference "Vendor/GRDB.swift" */;
 			productName = GRDB;

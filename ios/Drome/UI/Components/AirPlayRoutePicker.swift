@@ -1,7 +1,37 @@
 import SwiftUI
 import AVKit
+#if canImport(UIKit)
 import UIKit
+#endif
 
+#if os(macOS)
+/// The Mac's AirPlay / output picker: AVKit's own route button. With no
+/// player set it routes the Mac's audio, which is where Boop plays.
+struct AirPlayRoutePicker: NSViewRepresentable {
+    var tintColor: NSColor = .white
+    var activeTintColor: NSColor = NSColor(red: 0.25, green: 0.55, blue: 0.98, alpha: 1)
+    /// Kept for the iPhone call sites; the Mac button sizes itself.
+    var fillsBounds: Bool = true
+
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.isRoutePickerButtonBordered = false
+        apply(to: picker)
+        return picker
+    }
+
+    func updateNSView(_ picker: AVRoutePickerView, context: Context) {
+        apply(to: picker)
+    }
+
+    private func apply(to picker: AVRoutePickerView) {
+        picker.setRoutePickerButtonColor(tintColor, for: .normal)
+        picker.setRoutePickerButtonColor(tintColor, for: .normalHighlighted)
+        picker.setRoutePickerButtonColor(activeTintColor, for: .active)
+        picker.setRoutePickerButtonColor(activeTintColor, for: .activeHighlighted)
+    }
+}
+#else
 /// System AirPlay / Bluetooth / device route picker (same control Spotify uses).
 struct AirPlayRoutePicker: UIViewRepresentable {
     var tintColor: UIColor = .white
@@ -66,3 +96,4 @@ final class RoutePickerContainer: UIView {
         return picker
     }
 }
+#endif

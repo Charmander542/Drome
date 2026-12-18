@@ -1,9 +1,11 @@
 // The tvOS app compiles this folder too and has no Concerts page.
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import CoreLocation
 import EventKit
+#if os(iOS)
 import EventKitUI
 import SafariServices
+#endif
 import SwiftUI
 
 /// Listen ▸ Concerts: upcoming shows for the listener's favorite artists,
@@ -674,6 +676,22 @@ private struct ConcertLink: Identifiable {
     var id: String { url.absoluteString }
 }
 
+#if os(macOS)
+/// Tickets open in the Mac's browser; the sheet closes itself.
+private struct ConcertSafariView: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .onAppear {
+                NSWorkspace.shared.open(url)
+                dismiss()
+            }
+    }
+}
+#else
 private struct ConcertSafariView: UIViewControllerRepresentable {
     let url: URL
 
@@ -685,10 +703,96 @@ private struct ConcertSafariView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
+#endif
 
 /// The system's new-event editor, filled in. Since iOS 17 it runs outside
 /// the app, so adding a show needs no calendar permission and Boop never
 /// sees the listener's calendars.
+#if os(macOS)
+/// The Mac has no in-app event editor: the show goes to Calendar as an
+/// .ics file, which asks before adding it. No calendar permission needed.
+private struct ConcertCalendarSheet: View {
+    let show: ConcertListing.Show
+    let onDone: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .onAppear {
+                if let file = Self.calendarFile(for: show) {
+                    NSWorkspace.shared.open(file)
+                }
+                onDone()
+            }
+    }
+
+    private static func calendarFile(for show: ConcertListing.Show) -> URL? {
+        let concert = show.concert
+        let title: String
+        if concert.isFestival {
+            title = concert.hasOwnTitle ? "\(concert.title): \(show.artistLine)" : show.artistLine
+        } else if let venue = concert.venue, !venue.isEmpty {
+            title = "\(show.artistLine) at \(venue)"
+        } else {
+            title = show.artistLine
+        }
+        guard let span = ConcertDates.calendarSpan(concert) else { return nil }
+        let address = [concert.venue, concert.city, concert.region]
+            .compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
+
+        var lines = [
+            "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Boop//Concerts//EN",
+            "BEGIN:VEVENT",
+            "UID:\(UUID().uuidString)@boop",
+            "DTSTAMP:\(stamp(Date()))",
+        ]
+        if span.isAllDay {
+            let days = DateFormatter()
+            days.calendar = Calendar(identifier: .gregorian)
+            days.locale = Locale(identifier: "en_US_POSIX")
+            days.dateFormat = "yyyyMMdd"
+            let lastDay = Calendar.current.date(byAdding: .day, value: 1, to: span.end) ?? span.end
+            lines.append("DTSTART;VALUE=DATE:\(days.string(from: span.start))")
+            lines.append("DTEND;VALUE=DATE:\(days.string(from: lastDay))")
+        } else {
+            lines.append("DTSTART:\(stamp(span.start))")
+            lines.append("DTEND:\(stamp(span.end))")
+        }
+        lines.append("SUMMARY:\(escaped(title))")
+        if !address.isEmpty { lines.append("LOCATION:\(escaped(address))") }
+        if let link = concert.ticketsURL ?? concert.infoURL { lines.append("URL:\(link)") }
+        if concert.hasOwnTitle && !concert.isFestival { lines.append("DESCRIPTION:\(escaped(concert.title))") }
+        lines += ["END:VEVENT", "END:VCALENDAR"]
+
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Boop-\(UUID().uuidString.prefix(8)).ics")
+        do {
+            try lines.joined(separator: "\r\n").write(to: file, atomically: true, encoding: .utf8)
+            return file
+        } catch {
+            return nil
+        }
+    }
+
+    private static func stamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return formatter.string(from: date)
+    }
+
+    private static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: ";", with: "\\;")
+            .replacingOccurrences(of: ",", with: "\\,")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+}
+#else
 private struct ConcertCalendarSheet: UIViewControllerRepresentable {
     let show: ConcertListing.Show
     let onDone: () -> Void
@@ -759,4 +863,5 @@ private struct ConcertCalendarSheet: UIViewControllerRepresentable {
         return event
     }
 }
+#endif
 #endif

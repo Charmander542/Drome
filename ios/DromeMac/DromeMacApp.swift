@@ -1,0 +1,108 @@
+import AppKit
+import CoreText
+import SwiftUI
+
+/// Boop for the Mac. Everything under the interface (the player, the
+/// library, downloads, lyrics, the companion client) is the iPhone app's
+/// code; the window is the iPad's sidebar layout, sized for a desktop. The
+/// app's shape (one main window, a menu-bar player, a Playback menu) follows
+/// Aura's Mac app (adrbn/aura, GPL-3.0; see NOTICE).
+@main
+struct DromeMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var env = AppEnvironment()
+
+    var body: some Scene {
+        // One window, as Music has: a WindowGroup reopens extra windows on
+        // relaunch, which macOS then shows as tabs.
+        Window("Boop", id: "main") {
+            RootView()
+                .environmentObject(env)
+                .environmentObject(env.accounts)
+                .frame(minWidth: 940, minHeight: 600)
+                .onOpenURL { DeepLink.open($0, env: env) }
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    if let url = activity.webpageURL {
+                        DeepLink.open(url, env: env)
+                    }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase == .active else { return }
+                    DromeDiagnostics.log("scene active")
+                    DeepLink.consumePending(env: env)
+                    IdentifyCenter.shared.consumePendingRequest()
+                    PodcastFeedSync.refreshIfNeeded(manager: env.podcastManager)
+                    CleanMode.refreshIfNeeded(env.session?.wishlist)
+                    if let session = env.session {
+                        LibraryMirrorSync.refreshIfNeeded(session: session)
+                    }
+                }
+        }
+        .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .commands { BoopCommands(env: env) }
+
+        // What's playing, from the menu bar, with the window closed or behind others.
+        MenuBarExtra {
+            MacMenuBarPlayer(env: env)
+        } label: {
+            Image(nsImage: Self.menuBarMark)
+        }
+        .menuBarExtraStyle(.window)
+    }
+
+    /// Boop's six pills as a template image, so the menu bar tints it like its neighbours.
+    private static let menuBarMark: NSImage = {
+        let height: CGFloat = 14
+        let renderer = ImageRenderer(content: BoopMark()
+            .fill(.black)
+            .frame(width: height * BoopMark.aspectRatio, height: height))
+        renderer.scale = 2
+        let image = renderer.nsImage ?? NSImage()
+        image.isTemplate = true
+        image.accessibilityDescription = "Boop"
+        return image
+    }()
+}
+
+/// The Mac half of what the iPhone's app delegate does.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Kept for the shared download managers, which hand these back when a
+    /// background session finishes. The Mac never sets them.
+    static var backgroundSessionCompletionHandler: (() -> Void)?
+    static var podcastSessionCompletionHandler: (() -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DromeDiagnostics.install()
+        DromeDiagnostics.log("didFinishLaunching (Mac)")
+        BoopFonts.register()
+        MacSpaceKey.install()
+        Task { @MainActor in
+            // "Identify Song" from Shortcuts while Boop is running.
+            IdentifySongBridge.inAppHandler = { IdentifyCenter.shared.present() }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DromeDiagnostics.log("willTerminate (Mac)")
+        DromeDiagnostics.flush()
+    }
+
+    /// Music keeps playing with the window closed; the menu bar and the Dock
+    /// icon bring it back.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+}
+
+/// The app's fonts (the iPhone lists them under UIAppFonts).
+enum BoopFonts {
+    static func register() {
+        let names = ["ArchivoXCondBlack", "ArchivoExpBlack", "ArchivoExpBold", "Comfortaa-Bold"]
+        for name in names {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "ttf") else { continue }
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        }
+    }
+}

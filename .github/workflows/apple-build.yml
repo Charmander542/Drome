@@ -17,8 +17,9 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.name }}
-    # Xcode 27 lives on its own image; the app uses iOS 27 APIs.
-    runs-on: xcode-27
+    # macos-26 (Xcode 26.6) has the capacity; the xcode-27 image often finds
+    # no runner. iOS 27-only code is fenced with #if compiler(>=6.4).
+    runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -30,11 +31,14 @@ jobs:
           - name: tvOS
             scheme: DromeTV
             destination: generic/platform=tvOS Simulator
+          - name: macOS
+            scheme: DromeMac
+            destination: generic/platform=macOS
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app
+          sudo xcode-select -s /Applications/Xcode_26.6.app
           xcodebuild -version
       - name: Build
         run: |

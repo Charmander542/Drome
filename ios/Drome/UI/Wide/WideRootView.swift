@@ -123,6 +123,10 @@ struct WideRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .dromeFocusCarPlaySearch)) { _ in
             select(.search)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .boopOpenSettings)) { _ in
+            fullPlayer = nil
+            select(.settings)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .dromeOpenPlaylist)) { _ in
             select(.playlists)
         }
@@ -351,10 +355,13 @@ private struct WideKeyboardShortcuts: ViewModifier {
                     .keyboardShortcut("u", modifiers: [.command, .option])
                 Button("Now Playing") { openNowPlaying() }
                     .keyboardShortcut("l", modifiers: .command)
+                #if !os(macOS)
+                // The Mac has these in its Playback menu.
                 Button("Next") { player.next() }
                     .keyboardShortcut(.rightArrow, modifiers: .command)
                 Button("Previous") { player.previous() }
                     .keyboardShortcut(.leftArrow, modifiers: .command)
+                #endif
             }
             .opacity(0)
             .frame(width: 0, height: 0)
@@ -366,4 +373,9 @@ private struct WideKeyboardShortcuts: ViewModifier {
 extension EnvironmentValues {
     /// True inside the iPad / Mac sidebar layout, for pages that lay out wider.
     @Entry var isWideLayout: Bool = false
+}
+
+extension Notification.Name {
+    /// Settings… (⌘,) in the Mac menu: the sidebar's Settings page.
+    static let boopOpenSettings = Notification.Name("boop.openSettings")
 }

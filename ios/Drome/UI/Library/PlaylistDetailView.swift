@@ -1,6 +1,10 @@
 import SwiftUI
 import PhotosUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// How a playlist left the visible library from detail.
 enum PlaylistRemovalKind {
@@ -429,9 +433,12 @@ struct PlaylistDetailView: View {
             }
         }
         .accessibilityIdentifier("drome.playlist.screen")
+        #if os(iOS)
+        // The Mac reorders by dragging rows; there is no edit mode.
         .environment(
             \.editMode,
             Binding<EditMode>.constant(isEditing ? .active : .inactive))
+        #endif
         .task(id: "\(playlistID)-\(allSongs.count)-\(suggestionRefreshToken)") {
             await loadSuggestions()
         }

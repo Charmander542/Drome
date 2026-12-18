@@ -48,9 +48,13 @@ final class KaraokeStageSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
+        // Scene accessories are iOS 27 SDK API (Xcode 27, Swift 6.4); Xcode 26
+        // builds take the iOS 26 path, where the system offers every app the TV.
+        #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             accessory = connectionOptions.sceneAccessoryUserInfo != nil
         }
+        #endif
         MainActor.assumeIsolated {
             let center = KaraokeStageCenter.shared
             if accessory {
@@ -161,6 +165,7 @@ final class KaraokeStageHostController: UIViewController {
 
     private func register() {
         guard registration == nil else { return }
+        #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             let configuration = UISceneConfiguration(name: "Boop-KaraokeStage",
                                                      sessionRole: .windowExternalDisplayNonInteractive)
@@ -169,13 +174,18 @@ final class KaraokeStageHostController: UIViewController {
                                                                     userInfo: "karaoke-stage" as NSString)
             registration = registerSceneAccessory(accessory)
         }
+        #endif
     }
 
     private func unregister() {
         guard let registration else { return }
+        #if compiler(>=6.4)
         if #available(iOS 27.0, *), let registration = registration as? UISceneAccessoryRegistration {
             unregisterSceneAccessory(registration)
         }
+        #else
+        _ = registration
+        #endif
         self.registration = nil
     }
 }

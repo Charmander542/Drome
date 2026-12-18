@@ -3,7 +3,11 @@ import AVFoundation
 import Combine
 import MediaPlayer
 import QuartzCore
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import GroupActivities
 #if os(iOS)
 import CallKit

@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Shared “View Album” / “View Artist” destinations for song context menus.
 enum SongNavigation {
@@ -324,6 +328,16 @@ struct SongNavigationStack<Content: View>: View {
 }
 
 /// Reports how many pages are pushed on the hosting `UINavigationController`.
+#if os(macOS)
+/// The Mac has no UINavigationController to probe: depth comes from the
+/// stack's path, and a re-selected section remounts the stack to pop it.
+private struct NavigationDepthReader: View {
+    @Binding var depth: Int
+    @Binding var popToRoot: (() -> Void)?
+
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+#else
 private struct NavigationDepthReader: UIViewControllerRepresentable {
     @Binding var depth: Int
     @Binding var popToRoot: (() -> Void)?
@@ -396,3 +410,4 @@ private struct NavigationDepthReader: UIViewControllerRepresentable {
         }
     }
 }
+#endif

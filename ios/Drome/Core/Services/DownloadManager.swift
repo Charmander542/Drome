@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Live download fractions — separate from `DownloadManager` so list rows that
 /// only care about "is downloaded?" aren't invalidated on every progress tick.

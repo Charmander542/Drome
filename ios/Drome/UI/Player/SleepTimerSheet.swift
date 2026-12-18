@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Sleep timer sheet — duration chips plus the fade / shake toggles.
 /// Opens tall enough to show every option without scrolling (see

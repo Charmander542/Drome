@@ -1,5 +1,5 @@
 // The tvOS app compiles this folder too and has no Concerts page.
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
 
 /// Settings ▸ Concerts: a Ticketmaster key for Listen ▸ Concerts, so every

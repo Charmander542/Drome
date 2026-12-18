@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import Foundation
 
 /// Opens a podcast show, a book or the radio from outside the Listen tab

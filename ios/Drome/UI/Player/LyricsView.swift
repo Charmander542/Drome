@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Synced lyrics with duet left/right alignment.
 /// Layout stays fixed (same font size for every line) so highlighting and

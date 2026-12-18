@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Find a book (Hardcover / Open Library / Google Books via the companion),
 /// pick Audiobook or EPUB, then a release; qBittorrent downloads it and the
@@ -333,6 +337,10 @@ private struct BookDownloadRow: View {
 enum EbookOpener {
     static func open(_ book: ShelfBook, client: DromeWishlistClient) async throws {
         let file = try await client.downloadShelfFile(book)
+        #if os(macOS)
+        // Books opens EPUBs straight from the downloaded file.
+        NSWorkspace.shared.open(file)
+        #else
         guard let presenter = SongShare.topViewController() else { return }
         let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         if let popover = activity.popoverPresentationController {
@@ -341,6 +349,7 @@ enum EbookOpener {
             popover.permittedArrowDirections = []
         }
         presenter.present(activity, animated: true)
+        #endif
     }
 }
 

@@ -1,6 +1,10 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// What the setup sheet hands the game.
 struct KaraokeLaunch {

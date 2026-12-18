@@ -738,9 +738,12 @@ struct LibraryView: View {
                 }
             }
         }
+        #if os(iOS)
+        // The Mac reorders by dragging rows; there is no edit mode.
         .environment(
             \.editMode,
             Binding<EditMode>.constant(isReorderingPlaylists ? .active : .inactive))
+        #endif
         .listStyle(.plain)
         .scrollIndicators(.hidden)
         .scrollContentBackground(.hidden)

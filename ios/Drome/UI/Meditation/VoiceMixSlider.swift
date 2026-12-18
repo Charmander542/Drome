@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Continuous Ambiance ↔ Voice control for layered sessions: leaf on the
 /// left, mic on the right, a thin track and a pill thumb.

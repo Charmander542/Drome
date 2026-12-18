@@ -2,7 +2,11 @@ import Foundation
 import AVFoundation
 import Combine
 import MediaPlayer
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Dedicated podcast playback engine.
 ///

@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import Combine
 
 /// Owns presence, session publish, command poll, and transfer for this device.

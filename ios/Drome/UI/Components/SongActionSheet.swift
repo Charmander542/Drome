@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Spotify-style bottom sheet for a song row (long-press or "…"), shown by
 /// `SongActionsPresenter`. Anything that presents or navigates runs after the
@@ -199,6 +203,104 @@ struct SongActionSheet: View {
 /// refreshes too); a sheet owned by a row closes as soon as that row is
 /// rebuilt, which looked like the sheet opening and then going away. This
 /// presentation stays up until the listener closes it.
+#if os(macOS)
+@MainActor
+enum SongActionsPresenter {
+    struct Context {
+        var canRemoveFromPlaylist: Bool
+        var removeFromPlaylistTitle: String
+        var omitRotationToggle: Bool
+        var accent: Color
+        /// Accessibility text sizes get a full-height sheet that scrolls.
+        var usesLargeDetent: Bool
+        var navigator: SongNavigator?
+        var onRemoveFromPlaylist: (() -> Void)?
+        var onAddToPlaylist: () -> Void
+    }
+
+    private static weak var current: NSWindow?
+
+    /// A window sheet on the Mac, owned by the window rather than the row
+    /// (rows rebuild when their list reloads), like the iPhone's page sheet.
+    static func present(song: Song, session: AppSession, context: Context) {
+        if current != nil { return }
+        guard let parent = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+
+        let coordinator = Coordinator(song: song, context: context)
+        let height = SongActionSheet.idealHeight(
+            for: song, session: session,
+            canRemove: context.canRemoveFromPlaylist,
+            omitRotationToggle: context.omitRotationToggle)
+        let root = SongActionSheet(
+            song: song,
+            canRemoveFromPlaylist: context.canRemoveFromPlaylist,
+            removeFromPlaylistTitle: context.removeFromPlaylistTitle,
+            omitRotationToggle: context.omitRotationToggle
+        ) { then in
+            coordinator.close(then: then)
+        }
+        .dromeSession(session)
+        .environment(\.dromeAccent, context.accent)
+        .tint(context.accent)
+        .preferredColorScheme(.dark)
+        .frame(width: 420, height: min(max(height, 320), 720))
+        .background {
+            // Esc closes it, as it would any Mac sheet.
+            Button("Close") { coordinator.close(then: nil) }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: root))
+        sheet.isReleasedWhenClosed = false
+        sheet.appearance = NSAppearance(named: .darkAqua)
+        sheet.backgroundColor = NSColor(DromeTheme.background)
+        coordinator.sheet = sheet
+        current = sheet
+        parent.beginSheet(sheet)
+    }
+
+    /// Owned by the sheet's close callback, so it lives exactly as long as
+    /// the sheet does.
+    @MainActor
+    private final class Coordinator {
+        let song: Song
+        let context: Context
+        weak var sheet: NSWindow?
+        private var closing = false
+
+        init(song: Song, context: Context) {
+            self.song = song
+            self.context = context
+        }
+
+        func close(then action: SongActionSheet.Deferred?) {
+            guard !closing, let sheet else { return }
+            closing = true
+            sheet.sheetParent?.endSheet(sheet)
+            sheet.close()
+            SongActionsPresenter.current = nil
+            if let action { run(action) }
+        }
+
+        private func run(_ action: SongActionSheet.Deferred) {
+            switch action {
+            case .addToPlaylist:
+                context.onAddToPlaylist()
+            case .share:
+                SongShare.present(song: song)
+            case .album:
+                context.navigator?.viewAlbum(for: song)
+            case .artist(let route):
+                context.navigator?.viewArtist(id: route.artistId, name: route.name)
+            case .removeFromPlaylist:
+                context.onRemoveFromPlaylist?()
+            }
+        }
+    }
+}
+#else
 @MainActor
 enum SongActionsPresenter {
     struct Context {
@@ -307,3 +409,4 @@ enum SongActionsPresenter {
         }
     }
 }
+#endif

@@ -893,6 +893,12 @@ extension View {
 
 /// Opaque nav bar matching `DromeTheme.background` with no bottom hairline.
 /// Scoped to the pushed screen's `navigationItem` so Search / artist heroes stay intact.
+#if os(macOS)
+/// The Mac window toolbar is already opaque.
+struct OpaqueDetailNavChrome: View {
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+#else
 struct OpaqueDetailNavChrome: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
@@ -932,3 +938,4 @@ struct OpaqueDetailNavChrome: UIViewRepresentable {
         return true
     }
 }
+#endif

@@ -860,6 +860,12 @@ private struct ArtistSongsListView: View {
 }
 
 /// Clears opaque Search nav chrome so the artist hero can draw under the status bar.
+#if os(macOS)
+/// The Mac toolbar needs no clearing for the hero.
+private struct ArtistHeroNavChrome: View {
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+#else
 private struct ArtistHeroNavChrome: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
@@ -917,3 +923,4 @@ private struct ArtistHeroNavChrome: UIViewRepresentable {
         return true
     }
 }
+#endif

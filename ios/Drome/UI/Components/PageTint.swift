@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Spotify / Aura-style page tint: the top of an album, playlist, or mix page
 /// takes the artwork’s colour and fades into the canvas.

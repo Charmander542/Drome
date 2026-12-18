@@ -1,6 +1,10 @@
 import Foundation
 import MediaPlayer
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Bridges the player engine to the system: lock screen / Control Center
 /// metadata (MPNowPlayingInfoCenter) and remote commands. CarPlay's

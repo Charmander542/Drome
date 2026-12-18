@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import Foundation
 
 /// The Radio page's directory shelves (Easy add, Near you, News & talk) and

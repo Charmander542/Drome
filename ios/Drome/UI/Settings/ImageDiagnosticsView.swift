@@ -1,6 +1,10 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Settings → Diagnostics → Image loading: live artwork stats, a server
 /// speed test, and a few knobs, so slow covers can be pinned on the server,

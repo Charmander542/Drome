@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Compact right-edge A–Z scrubber. Live drags only report the letter —
 /// the list should `scrollTo` without extra `@State` work so it stays in

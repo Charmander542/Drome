@@ -3,6 +3,8 @@ import Combine
 #if os(iOS)
 import CoreMotion
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// Sleep timer options, shared by the sheet and the controller.

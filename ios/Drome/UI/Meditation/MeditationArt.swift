@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Soft, warm colors for a pack, picked from its title so it always gets
 /// the same ones. Sleep packs get night colors.

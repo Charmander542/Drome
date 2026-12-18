@@ -1,6 +1,6 @@
 import SwiftUI
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 
 /// FaceTime jam chrome: who's listening, who added a song, and whether the
 /// group is connecting, synced, reconnecting, or done.

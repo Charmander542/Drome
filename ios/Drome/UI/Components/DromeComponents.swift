@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Full-bleed atmospheric wash from a dominant artwork color.
 struct ArtworkWash: View {

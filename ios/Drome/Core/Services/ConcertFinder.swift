@@ -6,7 +6,7 @@
 // ios/scripts/run-concerts-tests.sh checks.
 //
 // The tvOS app compiles this folder too and has no Concerts page.
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import Combine
 import CryptoKit
 import Foundation

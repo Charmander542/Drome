@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>drome.app.mac</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>drome</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Self-hosted Navidrome / companion servers are often plain HTTP on the
+	     LAN or a tailnet; matches the iPhone app. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_drome-pair._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Boop connects to your Navidrome server and companion wishlist server on your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Boop listens for a few seconds to identify the song playing around you, and hears your singing in Karaoke to score it on this Mac.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Boop uses your approximate location for weather mixes, local radio stations and concerts near you.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Boop uses your approximate location for weather mixes, local radio stations and concerts near you.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Boop listens to an audiobook's narration, never to you, to follow along in the book's text.</string>
+</dict>
+</plist>

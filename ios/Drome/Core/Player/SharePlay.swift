@@ -2,6 +2,8 @@ import Foundation
 import GroupActivities
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// FaceTime SharePlay, done the way Aura does it (GPL-3.0 — see NOTICE):

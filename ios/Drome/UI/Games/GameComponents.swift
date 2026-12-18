@@ -1,6 +1,10 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 /// Shared pieces for Boop Arcade. The look borrows from the rest of Boop on
 /// purpose: the logo's bars are the audio visualiser, Archivo (the
@@ -414,6 +418,9 @@ enum GameShare {
     static func present(text: String, url: URL?) {
         var items: [Any] = [text]
         if let url { items.append(url) }
+        #if os(macOS)
+        MacSharePicker.show(items: items)
+        #else
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
         guard let presenter = SongShare.topViewController() else { return }
         if let popover = sheet.popoverPresentationController {
@@ -422,6 +429,7 @@ enum GameShare {
             popover.permittedArrowDirections = []
         }
         presenter.present(sheet, animated: true)
+        #endif
     }
 }
 #endif

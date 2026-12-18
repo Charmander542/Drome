@@ -6,35 +6,28 @@ import UIKit
 struct RootView: View {
     @EnvironmentObject private var env: AppEnvironment
     @ObservedObject private var accentStore = AccentStore.shared
+    #if os(iOS)
     @State private var showOnboarding = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    /// The sidebar layout on a Mac, and on an iPad with room for it (full
-    /// screen or a wide split). Narrow iPad splits and iPhones keep the tabs.
+    /// The sidebar layout on an iPad with room for it (full screen or a wide
+    /// split). Narrow iPad splits and iPhones keep the tabs.
     private var usesWideLayout: Bool {
-        #if os(macOS)
-        return true
-        #else
-        return UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
-        #endif
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
     }
+    #endif
 
     var body: some View {
         Group {
             if let session = env.session {
-                Group {
-                    if usesWideLayout {
-                        WideRootView()
-                    } else {
-                        MainTabView()
-                    }
-                }
+                signedIn
                     .dromeSession(session)
                     .environmentObject(env.podcastManager)
                     .environmentObject(env.podcastPlayer)
                     .environmentObject(env.podcastDownloads)
                     .environmentObject(env.sleepTimer)
                     .id(session.id)
+                    #if os(iOS)
                     .fullScreenCover(isPresented: $showOnboarding) {
                         OnboardingView(userKey: session.account.userKey) {
                             showOnboarding = false
@@ -44,6 +37,7 @@ struct RootView: View {
                     .onChange(of: session.id) { _, _ in
                         evaluateOnboarding(for: session)
                     }
+                    #endif
             } else {
                 LoginView()
             }
@@ -56,13 +50,30 @@ struct RootView: View {
         .environment(\.dromeAccent, accentStore.color)
         .dromeScreen()
         .task { SharePlayRuntime.shared.startListening() }
+        #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: .dromeReplayOnboarding)) { _ in
             guard let session = env.session else { return }
             OnboardingPreference.reset(userKey: session.account.userKey)
             showOnboarding = true
         }
+        #endif
     }
 
+    /// The Mac always has the sidebar layout; the phone tour is iPhone / iPad only.
+    @ViewBuilder
+    private var signedIn: some View {
+        #if os(macOS)
+        WideRootView()
+        #else
+        if usesWideLayout {
+            WideRootView()
+        } else {
+            MainTabView()
+        }
+        #endif
+    }
+
+    #if os(iOS)
     private func evaluateOnboarding(for session: AppSession) {
         // Force the tour for UI tests regardless of build config, saved
         // account, or per-account completion flag.
@@ -73,5 +84,5 @@ struct RootView: View {
         }
         showOnboarding = !OnboardingPreference.hasCompleted(userKey: session.account.userKey)
     }
+    #endif
 }
-

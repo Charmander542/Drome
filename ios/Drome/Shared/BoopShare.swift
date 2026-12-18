@@ -1,6 +1,10 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 import LinkPresentation
 import UniformTypeIdentifiers
 
@@ -66,9 +70,14 @@ enum BoopShare {
         }
         let link = webURL ?? target.deepLink
         let headline = target.subtitle.isEmpty ? target.title : "\(target.title) — \(target.subtitle)"
+        #if os(macOS)
+        // The share card is drawn by the iMessage code, which the Mac doesn't have.
+        let card = cover
+        #else
         let card = target.coverIsCard
             ? cover
             : MessageCardImage.render(cover: cover, title: target.title, artist: target.subtitle)
+        #endif
 
         let metadata = LPLinkMetadata()
         metadata.title = headline
@@ -84,8 +93,13 @@ enum BoopShare {
             metadata.iconProvider = provider
         }
 
-        var items: [Any] = []
         let message = target.message.flatMap { $0.isEmpty ? nil : $0 }
+        #if os(macOS)
+        _ = metadata
+        SharePrepHUD.hide()
+        MacSharePicker.show(items: [(message ?? headline) as NSString, link as NSURL])
+        #else
+        var items: [Any] = []
         if let message {
             items.append(MessageItem(message: message))
         }
@@ -101,6 +115,7 @@ enum BoopShare {
         }
         SharePrepHUD.hide()
         presenter.present(activity, animated: true)
+        #endif
     }
 
     private static func coverImage(for target: BoopShareTarget) async -> UIImage? {
@@ -126,6 +141,7 @@ enum BoopShare {
         return nil
     }
 
+    #if os(iOS)
     /// Mail, Copy, Discord, Slack: one block of text works better there than
     /// separate items (a single text field may keep only the first).
     nonisolated private static func wantsText(_ activityType: UIActivity.ActivityType?) -> Bool {
@@ -195,6 +211,7 @@ enum BoopShare {
             metadata
         }
     }
+    #endif
 }
 
 // MARK: - Library shortcuts
