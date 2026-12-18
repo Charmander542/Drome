@@ -262,9 +262,19 @@ struct PlaylistDetailView: View {
         .animation(.easeInOut(duration: 0.2), value: statusMessage)
     }
 
+    private static var isMac: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if !prefersInlineTitle {
+        // Not on the Mac: its toolbar draws a glass pill round the item even
+        // while the title is hidden, an empty capsule over the header.
+        if !prefersInlineTitle, !Self.isMac {
             ToolbarItem(placement: .principal) {
                 Text(playlist?.name ?? placeholder?.name ?? "Playlist")
                     .font(.headline)
