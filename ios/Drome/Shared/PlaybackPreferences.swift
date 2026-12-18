@@ -121,11 +121,9 @@ enum PlaybackPreferences {
     /// `nonisolated`: pure constant; called from nonisolated `SubsonicClient`.
     nonisolated static var remoteCoverMaxSize: Int { 800 }
 
-    /// Never ask the server for a cover smaller than this. Song rows and
-    /// search hits are about 96 pt, which is ~288 px on a 3× phone, so 160
-    /// looked soft and made Navidrome resize a size nothing else uses.
-    /// 300 is the size grids and Home rails already request.
-    nonisolated static var minimumCoverSize: Int { 300 }
+    /// Never ask the server for a cover smaller than this — tiny thumbs look muddy
+    /// once UIKit upscales them into list cells and rails.
+    nonisolated static var minimumCoverSize: Int { 160 }
 
     /// Offline download quality. Defaults to High — Spotify-sized storage instead
     /// of shipping full FLAC onto the phone.
@@ -176,9 +174,7 @@ enum PlaybackPreferences {
     /// caches each (cover, size) pair separately, so a cover seen at 200, 300
     /// and 500 cost three cold resizes; rounding up to a few shared sizes
     /// turns most of those into server cache hits, and lets ImageLoader scale
-    /// a small thumb from a bigger copy it already has. 160 stays in the list
-    /// so a leftover request still rounds cleanly; `minimumCoverSize` keeps
-    /// new requests at 300 or above.
+    /// a small thumb from a bigger copy it already has.
     nonisolated static let coverSizeBuckets = [160, 300, 400, 600, 800, 1200]
 
     /// Round a requested cover size up to a shared bucket, enforce a floor so
