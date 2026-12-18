@@ -15,9 +15,6 @@
 	<!-- Weather mixes, local radio and concerts. -->
 	<key>com.apple.security.personal-information.location</key>
 	<true/>
-	<!-- Read-along: the EPUB you pick. -->
-	<key>com.apple.security.files.user-selected.read-only</key>
-	<true/>
 	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
 	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
 </dict>
