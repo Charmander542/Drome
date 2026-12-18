@@ -15,7 +15,7 @@ struct BookFinderView: View {
     @Environment(\.dromeAccent) private var accent
     @AppStorage("books.finder.kind") private var kindRaw = BookKind.audiobook.rawValue
 
-    @State private var query: String
+    @State private var query = ""
     @State private var results: [BookMeta] = []
     @State private var issues: [BookSearchIssue] = []
     @State private var searching = false
@@ -23,21 +23,6 @@ struct BookFinderView: View {
     @State private var lastQuery = ""
     @State private var status: BooksStatus?
     @State private var downloads: [BookDownload] = []
-
-    /// Set when opened for one book (read along's "Find the EPUB"): the
-    /// search runs straight away in that format.
-    private let initialQuery: String
-    private let initialKind: BookKind?
-    /// After a download is queued (read along closes Find Books and follows
-    /// the download itself).
-    private let onQueued: (() -> Void)?
-
-    init(initialQuery: String = "", initialKind: BookKind? = nil, onQueued: (() -> Void)? = nil) {
-        self.initialQuery = initialQuery
-        self.initialKind = initialKind
-        self.onQueued = onQueued
-        _query = State(initialValue: initialQuery)
-    }
 
     private var kind: BookKind { BookKind(rawValue: kindRaw) ?? .audiobook }
 
@@ -97,7 +82,6 @@ struct BookFinderView: View {
                         NavigationLink {
                             BookReleasesView(book: book, kind: kind) {
                                 Task { await refreshDownloads() }
-                                onQueued?()
                             }
                         } label: {
                             BookMetaRow(book: book, kind: kind)
@@ -140,10 +124,6 @@ struct BookFinderView: View {
         }
         .task { await loadStatus() }
         .task { await pollDownloads() }
-        .task {
-            if let initialKind, kindRaw != initialKind.rawValue { kindRaw = initialKind.rawValue }
-            if !initialQuery.isEmpty, lastQuery.isEmpty { await search() }
-        }
         .refreshable {
             await loadStatus()
             await refreshDownloads()

@@ -24,7 +24,7 @@ enum CloudSettingsPolicy {
         "drome.sleep.fadeOut", "drome.sleep.shakeToExtend",
         "audiobook.skipBack", "audiobook.skipForward", "audiobook.wholeBookScrubber",
         "audiobooks.sort", "audiobooks.hideFinished", "podcast.playbackSpeed",
-        "readAlong.textSize", "karaoke.guide", "karaoke.difficulty",
+        "karaoke.guide", "karaoke.difficulty",
         "arcade.useChoices", "arcade.partyNames",
         "concerts.ticketmaster.apiKey", "concerts.setupCardHidden",
     ]

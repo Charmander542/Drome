@@ -71,19 +71,6 @@ final class AudiobookPlayer: ObservableObject {
         return loaded.chapters[chapterIndex]
     }
 
-    /// The playhead straight from AVFoundation, for read-along: `position`
-    /// only moves on the half-second tick, and the clock's interpolation
-    /// ignores playback speed. Falls back to `position` mid-seek.
-    var livePosition: TimeInterval {
-        guard let loaded, let item = player.currentItem,
-              let part = itemParts[ObjectIdentifier(item)],
-              loaded.parts.indices.contains(part),
-              pendingSeek?.item !== item else { return position }
-        let local = CMTimeGetSeconds(item.currentTime())
-        guard local.isFinite else { return position }
-        return min(loaded.duration, loaded.parts[part].start + max(0, local))
-    }
-
     // MARK: Hooks
 
     /// Called before audio starts so other engines yield the session.
@@ -140,10 +127,6 @@ final class AudiobookPlayer: ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .advance
         player.defaultRate = Float(playbackSpeed)
-        #if DEBUG && os(iOS)
-        // Simulator screenshots stay silent on the Mac.
-        if ReadAlongUITestFixture.isActive { player.isMuted = true }
-        #endif
         setupObservers()
     }
 
@@ -571,9 +554,6 @@ final class AudiobookPlayer: ObservableObject {
                               updatedAt: now, finished: finished),
             for: loaded.book.id)
         library.noteProgressChanged()
-        #if DEBUG && os(iOS)
-        if ReadAlongUITestFixture.isActive { return }
-        #endif
         guard forceServer, position > 5, !finished else { return }
         lastServerSync = now
         let (part, offset) = loaded.locate(position)
