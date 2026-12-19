@@ -1033,6 +1033,17 @@ AUDIO_VETO_TARGETS = {
     "Stage & Screen": ("Soundtrack", 0.6),
 }
 AUDIO_VETO_RATIO = 0.25
+
+# Curated genres the audio model can't tell apart from a target: modern pop,
+# rap, R&B and dance are produced with synths and drum machines, so the model
+# hears "Electronic" in Taylor Swift and Drake, and "Hip Hop" in Khalid. For
+# these the tag from the artist's catalogue stands.
+AUDIO_VETO_EXEMPT = {
+    "Electronic": {"Pop", "Hip-Hop", "R&B", "Reggae", "Dance", "Latin",
+                   "Indie", "Alternative", "Soul", "Funk"},
+    "Hip-Hop": {"Pop", "R&B", "Soul", "Funk", "Reggae", "Latin", "Indie",
+                "Alternative", "Electronic"},
+}
 # Curated genre -> the Discogs family its sound should show up in.
 CURATED_TO_DISCOGS = {
     "Soul": "Funk / Soul", "Funk": "Funk / Soul", "R&B": "Funk / Soul",
@@ -1057,6 +1068,8 @@ def audio_veto(genre: str, families: dict[str, float]) -> str:
     if tagged_family is None or tagged_family == top:
         return ""
     if families.get(tagged_family, 0.0) > AUDIO_VETO_RATIO * score:
+        return ""
+    if genre in AUDIO_VETO_EXEMPT.get(target[0], ()):
         return ""
     return target[0]
 

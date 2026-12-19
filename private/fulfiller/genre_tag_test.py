@@ -185,6 +185,13 @@ class CountryAndAudio(unittest.TestCase):
         self.assertEqual(g.audio_veto("Funk", {"Electronic": 1.2, "Funk / Soul": 0.6}), "")
         # Already the same family.
         self.assertEqual(g.audio_veto("Jazz", {"Jazz": 1.8}), "")
+        # synth-produced pop and rap keep their catalogue genre
+        self.assertEqual(g.audio_veto("Pop", {"Electronic": 1.6, "Pop": 0.2}), "")
+        self.assertEqual(g.audio_veto("Hip-Hop", {"Electronic": 1.4, "Hip Hop": 0.3}), "")
+        self.assertEqual(g.audio_veto("R&B", {"Hip Hop": 1.3, "Funk / Soul": 0.2}), "")
+        # ...but a rock band's lo-fi beat tape still moves
+        self.assertEqual(g.audio_veto("Rock", {"Electronic": 1.5, "Rock": 0.1}), "Electronic")
+        self.assertEqual(g.audio_veto("Rock", {"Hip Hop": 1.2, "Rock": 0.1}), "Hip-Hop")
 
 
 if __name__ == "__main__":
