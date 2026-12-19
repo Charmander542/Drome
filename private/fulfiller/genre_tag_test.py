@@ -153,5 +153,39 @@ class WriteKeepsMtime(unittest.TestCase):
         shutil.rmtree(d)
 
 
+class CountryAndAudio(unittest.TestCase):
+    def test_country_beats_the_folk_umbrella(self):  # Johnny Cash's stored counts
+        genres = {"Rock": 4, "Folk, World, & Country": 14, "Blues": 1, "Pop": 2}
+        styles = {"Country": 12, "Folk": 3, "Country Rock": 1, "Holiday": 1, "Ballad": 1}
+        self.assertEqual(g.pick_discogs(genres, styles), "Country")
+        self.assertEqual(g.pick_discogs({"Folk, World, & Country": 15, "Pop": 11}, {"Country": 15}), "Country")
+
+    def test_folk_stays_folk(self):  # Burl Ives: mostly Folk styles
+        genres = {"Children's": 4, "Folk, World, & Country": 11, "Pop": 5}
+        styles = {"Folk": 6, "Country": 2, "Ballad": 1}
+        self.assertEqual(g.pick_discogs(genres, styles), "Folk")
+        # Bluegrass and a couple of stray Country styles aren't country (Mumford & Sons, Stella Lefty).
+        self.assertEqual(g.pick_discogs({"Rock": 8, "Folk, World, & Country": 10}, {"Folk": 8, "Bluegrass": 7, "Folk Rock": 3}), "Folk")
+        self.assertEqual(g.pick_discogs({"Pop": 4, "Folk, World, & Country": 14}, {"Country": 3}), "Folk")
+        # Close calls stay Folk (Faye Webster).
+        self.assertEqual(g.pick_discogs({"Folk, World, & Country": 15, "Rock": 9}, {"Country": 5, "Folk": 4}), "Folk")
+
+    def test_audio_overrules_clearly_wrong_genre(self):
+        jazz_trio = {"Jazz": 1.42, "Electronic": 0.37, "Funk / Soul": 0.2, "Rock": 0.3}
+        self.assertEqual(g.audio_veto("Soul", jazz_trio), "Jazz")
+        poppins = {"Stage & Screen": 0.81, "Pop": 0.43, "Funk / Soul": 0.05}
+        self.assertEqual(g.audio_veto("Soul", poppins), "Soundtrack")
+
+    def test_audio_never_overrules_with_rock_or_weak_evidence(self):
+        # The model hears country as rock: Lady A must stay Country.
+        self.assertEqual(g.audio_veto("Country", {"Rock": 1.3, "Pop": 0.3}), "")
+        # Electronic but not strong enough (Ella Langley).
+        self.assertEqual(g.audio_veto("Country", {"Electronic": 0.74, "Pop": 0.56}), "")
+        # The tagged family is clearly present too.
+        self.assertEqual(g.audio_veto("Funk", {"Electronic": 1.2, "Funk / Soul": 0.6}), "")
+        # Already the same family.
+        self.assertEqual(g.audio_veto("Jazz", {"Jazz": 1.8}), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

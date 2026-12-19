@@ -54,7 +54,7 @@ RUN if [ "$(uname -m)" = "x86_64" ]; then \
       && base=https://essentia.upf.edu/models \
       && curl -fsSLO "$base/feature-extractors/discogs-effnet/discogs-effnet-bs64-1.pb" \
       && curl -fsSLO "$base/feature-extractors/discogs-effnet/discogs-effnet-bs64-1.json" \
-      && for head in mood_happy mood_sad mood_relaxed mood_aggressive mood_party danceability voice_instrumental mood_acoustic mood_electronic; do \
+      && for head in mood_happy mood_sad mood_relaxed mood_aggressive mood_party danceability voice_instrumental mood_acoustic mood_electronic genre_discogs400; do \
            curl -fsSLO "$base/classification-heads/$head/$head-discogs-effnet-1.pb" \
            && curl -fsSLO "$base/classification-heads/$head/$head-discogs-effnet-1.json" || exit 1; \
          done \
