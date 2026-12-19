@@ -15,6 +15,9 @@ struct AudiobookDetailView: View {
     @State private var ebook: ShelfBook?
     @State private var openingEbook = false
     @State private var ebookError: String?
+    /// The EPUB wish for this book, when the listener has asked for one.
+    @State private var ebookWish: BookWish?
+    @State private var wishingEbook = false
     @State private var fetchedBlurb: BookBlurb?
     @State private var showFullBlurb = false
 
@@ -209,6 +212,8 @@ struct AudiobookDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
+            } else if session.wishlist != nil {
+                wantEbookButton
             }
 
             if let progress, started {
@@ -236,6 +241,77 @@ struct AudiobookDetailView: View {
     private func loadEbook() async {
         guard let client = session.wishlist else { return }
         ebook = try? await client.shelfMatch(title: book.title, author: book.author ?? "")
+        if ebook == nil, let wishes = try? await client.bookWishes() {
+            let meta = ebookMeta
+            ebookWish = wishes.first { $0.kind == .ebook && Self.sameBook($0.book, meta) }
+        }
+    }
+
+    /// "Want the EPUB": asks the companion for this book's EPUB. Once it turns
+    /// up next to the audio, the button becomes "Read EPUB".
+    private var wantEbookButton: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Task { await wantEbook() }
+            } label: {
+                HStack(spacing: 10) {
+                    if wishingEbook {
+                        ProgressView()
+                    } else {
+                        Image(systemName: ebookWish == nil ? "plus" : "checkmark")
+                    }
+                    Text(ebookWish == nil ? "Want the EPUB" : "EPUB on Your Wishlist")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .disabled(wishingEbook || ebookWish != nil)
+            .accessibilityIdentifier("drome.audiobook.wantEbook")
+            if let ebookError {
+                Text(ebookError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private var ebookMeta: BookMeta {
+        let authors = (book.author ?? "")
+            .components(separatedBy: " & ")
+            .flatMap { $0.components(separatedBy: ", ") }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return BookMeta(
+            id: "library:\(book.id)", provider: "library", providerId: book.id,
+            title: book.title, authors: authors, year: book.year)
+    }
+
+    private static func sameBook(_ a: BookMeta, _ b: BookMeta) -> Bool {
+        if a.id == b.id { return true }
+        guard a.title.lowercased() == b.title.lowercased() else { return false }
+        let left = Set(a.authors.map { $0.lowercased() })
+        let right = Set(b.authors.map { $0.lowercased() })
+        return left.isEmpty || right.isEmpty || !left.isDisjoint(with: right)
+    }
+
+    private func wantEbook() async {
+        guard let client = session.wishlist, !wishingEbook, ebookWish == nil else { return }
+        wishingEbook = true
+        ebookError = nil
+        defer { wishingEbook = false }
+        do {
+            let wish = try await client.wantBook(ebookMeta, kind: .ebook)
+            ebookWish = wish
+            // The EPUB was already there (the shelf just hadn't been asked).
+            if wish.inLibrary {
+                ebook = try? await client.shelfMatch(title: book.title, author: book.author ?? "")
+            }
+        } catch {
+            ebookError = CompanionNetworkError.shortReason(for: error)
+        }
     }
 
     private func openEbook(_ item: ShelfBook) {
