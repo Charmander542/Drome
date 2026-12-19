@@ -87,7 +87,7 @@ struct SettingsConnectionsView: View {
             } header: {
                 Text("Wishlist companion")
             } footer: {
-                Text("Powers Spotify wishlist downloads, Connect, and New Picks. Made for you daypart + Daily Mixes run on-device without this.")
+                Text("Keeps your wishlist and powers karaoke, lyrics extras, handoff and recommendations. Made for you daypart + Daily Mixes run on-device without this.")
             }
             .listRowBackground(DromeTheme.elevated)
         }

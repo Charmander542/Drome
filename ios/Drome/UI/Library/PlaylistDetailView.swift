@@ -984,9 +984,6 @@ struct PlaylistDetailView: View {
             PlaylistOrderStore.clearBulkOOR(playlistID, userKey: userKey)
             try? AppEnvironment.shared.database.deletePlaylistHistory(
                 userKey: userKey, playlistID: playlistID)
-            if let wishlist = session.wishlist, !name.isEmpty {
-                try? await wishlist.purgeLibraryPlaylistFile(name: name)
-            }
             onRemoved?(.deleted)
             dismiss()
         } catch {

@@ -48,9 +48,9 @@ type downloadConfig struct {
 	AudioTagBin     string
 	AudioTagTimeout time.Duration
 	Services        []string
-	Timeout        time.Duration
-	MaxAttempts    int
-	RetryBase      time.Duration
+	Timeout         time.Duration
+	MaxAttempts     int
+	RetryBase       time.Duration
 	// MaxTransientRetries caps verification/timeout/network auto-retries,
 	// which do not burn MaxAttempts. Escalation fires well before this.
 	MaxTransientRetries int
@@ -70,14 +70,14 @@ func downloadConfigFromEnv() downloadConfig {
 	enabled := strings.ToLower(envOr("DROME_AUTO_DOWNLOAD", "true"))
 	alts := strings.ToLower(envOr("DROME_SPOTIFY_SINGLE_ALTERNATES", "true"))
 	cfg := downloadConfig{
-		Enabled:          enabled == "1" || enabled == "true" || enabled == "yes",
-		MusicDir:         envOr("DROME_MUSIC_DIR", "/music"),
-		RemoteMusicDir:   envOr("DROME_REMOTE_MUSIC_DIR", ""),
-		SpotiflacBin:     envOr("DROME_SPOTIFLAC_BIN", "mornye"),
-		RetagBin:         envOr("DROME_RETAG_BIN", "drome-retag"),
-		GenreBin:         envOr("DROME_GENRE_BIN", "drome-genre-tag"),
-		AudioTagBin:      envOr("DROME_AUDIO_TAG_BIN", "drome-audio-tag"),
-		AudioTagTimeout:  envDuration("DROME_AUDIO_TAG_TIMEOUT", 20*time.Minute),
+		Enabled:             enabled == "1" || enabled == "true" || enabled == "yes",
+		MusicDir:            envOr("DROME_MUSIC_DIR", "/music"),
+		RemoteMusicDir:      envOr("DROME_REMOTE_MUSIC_DIR", ""),
+		SpotiflacBin:        envOr("DROME_SPOTIFLAC_BIN", "mornye"),
+		RetagBin:            envOr("DROME_RETAG_BIN", "drome-retag"),
+		GenreBin:            envOr("DROME_GENRE_BIN", "drome-genre-tag"),
+		AudioTagBin:         envOr("DROME_AUDIO_TAG_BIN", "drome-audio-tag"),
+		AudioTagTimeout:     envDuration("DROME_AUDIO_TAG_TIMEOUT", 20*time.Minute),
 		Timeout:             envDuration("DROME_DOWNLOAD_TIMEOUT", 45*time.Minute),
 		MaxAttempts:         envInt("DROME_DOWNLOAD_MAX_ATTEMPTS", 5),
 		RetryBase:           envDuration("DROME_DOWNLOAD_RETRY_BASE", 2*time.Minute),
@@ -139,7 +139,8 @@ type downloadWorker struct {
 	navidrome *navidromeVerifier
 	spotify   *spotifyClient
 	baseURL   string
-	lyrics    *lyricsSyncer
+	// remote is the Boop server whose wishlist this worker fulfils.
+	remote *wishlistSource
 
 	mu     sync.Mutex
 	wake   chan struct{}
@@ -169,13 +170,6 @@ func newDownloadWorker(cfg downloadConfig, store *wishlistStore, navidrome *navi
 		wake:      make(chan struct{}, 1),
 		jobGap:    envDuration("DROME_DOWNLOAD_JOB_GAP", 8*time.Second),
 	}
-}
-
-func (w *downloadWorker) setLyricsSyncer(syncer *lyricsSyncer) {
-	if w == nil {
-		return
-	}
-	w.lyrics = syncer
 }
 
 func (w *downloadWorker) kick() {
@@ -275,9 +269,7 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 			return
 		}
 		logf("expanded %s id=%d into %d track download(s); removing parent", e.Kind, e.ID, n)
-		if err := w.store.delete(e.ID); err != nil {
-			_ = w.store.setStatus(e.ID, statusDone, fmt.Sprintf("expanded to %d tracks", n))
-		}
+		w.finished(parent, e)
 		w.kick()
 		return
 	}
@@ -334,13 +326,10 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 					return
 				}
 				w.setPhase("skipped", "already in library")
-				w.syncSourcePlaylist(ctx, e, e, false)
 				if err := w.triggerScan(parent); err != nil {
 					logf("navidrome scan trigger: %v", err)
 				}
-				if err := w.store.delete(e.ID); err != nil {
-					_ = w.store.setStatus(e.ID, statusSkipped, "already in library")
-				}
+				w.finished(parent, e)
 				return
 			}
 		}
@@ -363,16 +352,8 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 			if err := w.triggerScan(parent); err != nil {
 				logf("navidrome scan trigger: %v (library will pick up on next scheduled scan)", err)
 			}
-			w.setPhase("finishing", "syncing playlists")
-			w.syncSourcePlaylist(parent, e, e, true)
-			if err := w.store.recordArrival(e, time.Now()); err != nil {
-				logf("record arrival id=%d: %v", e.ID, err)
-			}
-			if err := w.store.delete(e.ID); err != nil {
-				logf("delete completed wishlist entry id=%d: %v", e.ID, err)
-				_ = w.store.setAcquired(e.ID, true)
-				_ = w.store.setStatus(e.ID, statusDone, "placed album copy")
-			}
+			w.setPhase("finishing", "telling Boop")
+			w.finished(parent, e)
 			return
 		}
 	}
@@ -438,12 +419,6 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 		return
 	}
 
-	// Best-effort LRCLIB sidecar (prefer word-synced) before Navidrome scans.
-	w.setPhase("lyrics", "fetching synced lyrics")
-	if w.lyrics != nil {
-		w.lyrics.syncRecentAfterDownload(ctx, retagEntry.Title, retagEntry.Artist, retagEntry.Album, started)
-	}
-
 	// Tempo / loudness / mood tags for the Vibe Tuner, before Navidrome scans.
 	w.setPhase("analyze", "measuring tempo, loudness and mood")
 	if err := w.tagAudioRecent(parent, started); err != nil {
@@ -455,20 +430,23 @@ func (w *downloadWorker) process(parent context.Context, e *entry) {
 	if err := w.triggerScan(parent); err != nil {
 		logf("navidrome scan trigger: %v (library will pick up on next scheduled scan)", err)
 	}
-	w.setPhase("finishing", "syncing playlists")
+	w.setPhase("finishing", "telling Boop")
 	if e.Kind == "playlist" {
 		w.syncWholePlaylist(parent, e)
-	} else {
-		// Use retagEntry (may be a Spotify Singles alternate) so findSongID
-		// matches the file we actually wrote; still refresh the source playlist.
-		w.syncSourcePlaylist(parent, e, &retagEntry, true)
 	}
-	// Tags as written (retagEntry may be a Spotify Singles alternate).
-	if err := w.store.recordArrival(&retagEntry, time.Now()); err != nil {
-		logf("record arrival id=%d: %v", e.ID, err)
+	w.finished(parent, e)
+}
+
+// finished drops a completed job and tells the Boop server, which checks its
+// library and takes the song off the listener's wishlist.
+func (w *downloadWorker) finished(ctx context.Context, e *entry) {
+	if remoteID, _ := w.store.remoteID(e.ID); w.remote != nil && remoteID != 0 {
+		if err := w.remote.reportDone(ctx, remoteID, e.Kind); err != nil {
+			logf("tell boop about id=%d (remote %d): %v", e.ID, remoteID, err)
+		}
 	}
 	if err := w.store.delete(e.ID); err != nil {
-		logf("delete completed wishlist entry id=%d: %v", e.ID, err)
+		logf("delete finished job id=%d: %v", e.ID, err)
 		_ = w.store.setAcquired(e.ID, true)
 		_ = w.store.setStatus(e.ID, statusDone, "")
 	}

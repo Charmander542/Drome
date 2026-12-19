@@ -7,8 +7,8 @@ import (
 )
 
 // Tiny YouTube/WebM leftovers often land as *.opus with an EBML header and
-// absurdly low bitrate (~10–20 kb/s). Treat those as non-library so wishlist
-// downloads keep going and retag can replace them with real audio.
+// absurdly low bitrate (~10–20 kb/s). Treat those as non-library so a
+// wished song isn't marked as in the library because of a broken file.
 var (
 	ebmlMagic = []byte{0x1A, 0x45, 0xDF, 0xA3}
 	oggMagic  = []byte("OggS")

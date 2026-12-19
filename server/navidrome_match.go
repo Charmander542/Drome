@@ -233,7 +233,7 @@ func matchIndexedTrack(index []diskTrackHit, title, artist string) *diskTrackHit
 		}
 		switch {
 		case isCompilationArtist(hit.DirArtist):
-			// Playlist downloads are retagged under Various Artists — prefer that copy.
+			// Playlist copies often sit under Various Artists — prefer that copy.
 			// Still require a real title match (exact / long-phrase), never a
 			// bare short substring like "one" or "home".
 			compilationHit = hit
@@ -303,4 +303,13 @@ func diskFindTrack(musicDir, title, artist string) (string, string) {
 		return nil
 	})
 	return abs, rel
+}
+
+func isCompilationArtist(name string) bool {
+	switch normalizeMatchKey(filepath.Base(name)) {
+	case "various artists", "various", "va", "soundtrack", "soundtracks", "compilation", "compilations":
+		return true
+	default:
+		return false
+	}
 }

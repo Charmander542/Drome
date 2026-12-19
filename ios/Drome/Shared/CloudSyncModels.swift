@@ -32,6 +32,7 @@ enum CloudSettingsPolicy {
     static let prefixes: [String] = [
         "drome.playlistOrder.", "drome.playlistHidden.", "drome.playlistHiddenNames.",
         "drome.playlistBulkOOR.", "drome.playlistBulkOORSongs.", "drome.playlistCustomCover.",
+        "drome.albumOORSongs.",
         "drome.taste.tunePromptDismissed.", "drome.vibeFeedback.", "drome.lyricsSyncOffset.",
     ]
 

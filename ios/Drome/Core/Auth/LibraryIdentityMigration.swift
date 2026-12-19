@@ -9,6 +9,7 @@ enum LibraryIdentityMigration {
         "drome.playlistHidden.",
         "drome.playlistBulkOOR.",
         "drome.playlistCustomCover.",
+        "drome.albumOORSongs.",
     ]
 
     @MainActor

@@ -183,7 +183,7 @@ struct DailyMixDetailView: View {
                         .frame(width: 32, height: 32)
                         .background(DromeTheme.accent, in: Circle())
                 } else if added {
-                    // Queued on the wishlist companion — not in the library yet.
+                    // On the wishlist — not in the library yet.
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
@@ -214,7 +214,7 @@ struct DailyMixDetailView: View {
         .accessibilityLabel(
             playable != nil ? "Play"
                 : (added ? "Added to Wishlist"
-                    : (wishlistFailed.contains(song.id) ? "Retry add" : "Add to Wishlist")))
+                    : (wishlistFailed.contains(song.id) ? "Try Again" : "Add to Wishlist")))
     }
 
     private func playLibraryMatch(_ song: Song) {

@@ -116,8 +116,8 @@ func (s *server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		// Cache verified Subsonic creds so background downloads can update
 		// Navidrome playlists even when DROME_NAVIDROME_SCAN_* is unset.
-		if s.downloads != nil && user != "" && token != "" && salt != "" {
-			s.downloads.rememberOperatorCreds(subsonicCreds{user: user, token: token, salt: salt})
+		if s.library != nil && user != "" && token != "" && salt != "" {
+			s.library.rememberOperatorCreds(subsonicCreds{user: user, token: token, salt: salt})
 		}
 
 		s.noteProfile(user)

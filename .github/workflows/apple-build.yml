@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'Charmander542/Boop'
     name: ${{ matrix.name }}
     # The Intel macOS 26 image (Xcode 26.6): Apple-silicon runners (macos-26,
     # and the xcode-27 image) keep failing to start for lack of capacity.
@@ -76,7 +77,7 @@ jobs:
 
   logic-tests:
     name: Logic tests (swiftc)
-    if: ${{ !endsWith(github.ref, '-macos') }}
+    if: ${{ github.repository == 'Charmander542/Boop' && !endsWith(github.ref, '-macos') }}
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:

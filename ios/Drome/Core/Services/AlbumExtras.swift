@@ -84,8 +84,9 @@ enum PopularTracks {
     }
 }
 
-/// Wishlist songs on their way into an album: "Get Rest of Album" adds, or
-/// tracks wished some other way. Shown as loading rows on the album page.
+/// Wishlist songs that belong to an album: "Get Rest of Album" adds, or
+/// tracks wished some other way. Shown as "On your wishlist" rows on the
+/// album page.
 enum WishlistPending {
     struct Wish: Sendable, Equatable {
         var id: Int64
@@ -93,20 +94,14 @@ enum WishlistPending {
         var title: String
         var artist: String
         var album: String
-        var status: String?
-        var acquired: Bool
     }
 
-    /// Still coming: not arrived, and not failed or skipped.
+    /// Everything on the wishlist is still wanted; only song wishes become rows.
     static func isPending(_ wish: Wish) -> Bool {
-        guard !wish.acquired, wish.kind.isEmpty || wish.kind == "track" else { return false }
-        switch wish.status ?? "" {
-        case "", "queued", "downloading": return true
-        default: return false
-        }
+        wish.kind.isEmpty || wish.kind == "track"
     }
 
-    /// Pending wishes for one album, minus songs the album already has
+    /// Wished songs for one album, minus songs the album already has
     /// (the wishlist can lag a scan by a minute).
     static func forAlbum(
         _ wishes: [Wish],

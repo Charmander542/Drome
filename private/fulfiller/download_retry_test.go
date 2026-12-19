@@ -68,7 +68,7 @@ func TestFailDoesNotBurnAttemptOnVerification(t *testing.T) {
 	e := &entry{
 		Owner: "t", Kind: "track", SpotifyID: "0b6xZk9f96N77BfmYWnQNC",
 		SpotifyURL: "https://open.spotify.com/track/0b6xZk9f96N77BfmYWnQNC",
-		Title: "Mama's Boy", Artist: "Dominic Fike", Status: statusQueued,
+		Title:      "Mama's Boy", Artist: "Dominic Fike", Status: statusQueued,
 	}
 	if err := store.insert(e); err != nil {
 		t.Fatal(err)

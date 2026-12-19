@@ -4,7 +4,7 @@
 #   docker compose -f compose.yaml -f /path/to/Drome/deploy/navidrome-remote.compose.yaml up -d
 #
 # Prerequisites:
-#   ./scripts/pretranscode-remote-library.py   # builds /srv/storage/Media/Music-Remote
+#   ./scripts/pretranscode-remote-library.py   # builds /srv/media/Music-Remote
 # Funnel (guest music URL stays the same hostname):
 #   tailscale funnel --bg --https=443 http://localhost:4536
 
@@ -24,4 +24,4 @@ services:
       ND_SCANNER_PURGEMISSING: always
     volumes:
       - ./data-remote:/data
-      - /srv/storage/Media/Music-Remote:/music:ro
+      - /srv/media/Music-Remote:/music:ro

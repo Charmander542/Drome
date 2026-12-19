@@ -5,148 +5,174 @@ import UIKit
 import AppKit
 #endif
 
-/// Find a book (Hardcover / Open Library / Google Books via the companion),
-/// pick Audiobook or EPUB, then a release; qBittorrent downloads it and the
-/// companion files it into the Audiobooks library. Active downloads show at
-/// the top.
+/// Want a book: search the companion's book catalogues, pick Audiobook or
+/// EPUB, and add it to your book wishlist. A wish shows "In your library" once
+/// a matching book is in the audiobook folder.
 struct BookFinderView: View {
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var library: AudiobookLibrary
     @Environment(\.dromeAccent) private var accent
     @AppStorage("books.finder.kind") private var kindRaw = BookKind.audiobook.rawValue
 
-    @State private var query = ""
+    @State private var query: String
     @State private var results: [BookMeta] = []
-    @State private var issues: [BookSearchIssue] = []
     @State private var searching = false
     @State private var searchError: String?
     @State private var lastQuery = ""
-    @State private var status: BooksStatus?
-    @State private var downloads: [BookDownload] = []
+    @State private var wishes: [BookWish] = []
+    @State private var adding: Set<String> = []
+    @State private var actionError: String?
+
+    /// `initialQuery` runs a search as soon as the page opens.
+    init(initialQuery: String = "") {
+        _query = State(initialValue: initialQuery)
+    }
 
     private var kind: BookKind { BookKind(rawValue: kindRaw) ?? .audiobook }
 
     var body: some View {
         List {
-            Section {
-                Picker("Format", selection: $kindRaw) {
-                    ForEach(BookKind.allCases) { k in
-                        Label(k.label, systemImage: k.symbol).tag(k.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            }
-
-            if let banner = setupBanner {
+            formatSection
+            if let actionError {
                 Section {
-                    Label(banner, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                    Text(actionError).font(.footnote).foregroundStyle(.red)
                 }
             }
-
-            if !downloads.isEmpty {
-                Section("Downloads") {
-                    ForEach(downloads) { item in
-                        BookDownloadRow(item: item, onRetry: { retry(item) })
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    cancel(item)
-                                } label: {
-                                    Label(item.isActive ? "Cancel" : "Remove", systemImage: "xmark")
-                                }
-                                .tint(.red)
-                            }
-                    }
-                }
-            }
-
-            if searching {
-                Section {
-                    HStack {
-                        Spacer()
-                        ProgressView("Searching…")
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
-                }
-            } else if let searchError {
-                Section {
-                    Text(searchError).font(.footnote).foregroundStyle(.red)
-                }
-            } else if !results.isEmpty {
-                Section {
-                    ForEach(results) { book in
-                        NavigationLink {
-                            BookReleasesView(book: book, kind: kind) {
-                                Task { await refreshDownloads() }
-                            }
-                        } label: {
-                            BookMetaRow(book: book, kind: kind)
-                        }
-                    }
-                } header: {
-                    Text("Results")
-                } footer: {
-                    if !issues.isEmpty {
-                        Text(issues.map { "\($0.source): \($0.error)" }.joined(separator: "\n"))
-                            .font(.caption2)
-                    }
-                }
-            } else if !lastQuery.isEmpty {
-                Section {
-                    Text("No books found for “\(lastQuery)”.")
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Search by title, author or ISBN.")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Pick a book, then a release. qBittorrent downloads it and Boop files it into your Audiobooks library — EPUBs sit next to the audiobook, like lyrics next to a song.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
+            searchSection
+            wishlistSection
         }
         .scrollContentBackground(.hidden)
         .background(DromeTheme.background)
-        .navigationTitle("Find Books")
+        .navigationTitle("Want a Book")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Title, author or ISBN")
         .onSubmit(of: .search) { Task { await search() } }
         .onChange(of: kindRaw) { _, _ in
             if !lastQuery.isEmpty { Task { await search() } }
         }
-        .task { await loadStatus() }
-        .task { await pollDownloads() }
-        .refreshable {
-            await loadStatus()
-            await refreshDownloads()
+        .task { await start() }
+        .refreshable { await loadWishes() }
+    }
+
+    private var formatSection: some View {
+        Section {
+            Picker("Format", selection: $kindRaw) {
+                ForEach(BookKind.allCases) { k in
+                    Label(k.label, systemImage: k.symbol).tag(k.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
         }
     }
 
-    private var setupBanner: String? {
-        guard let status else { return nil }
-        if !status.enabled {
-            return "Book downloads aren't set up on the companion server yet (DROME_BOOKS_DIR)."
+    @ViewBuilder
+    private var searchSection: some View {
+        if searching {
+            Section {
+                HStack {
+                    Spacer()
+                    ProgressView("Searching…")
+                    Spacer()
+                }
+                .listRowBackground(Color.clear)
+            }
+        } else if let searchError {
+            Section {
+                Text(searchError).font(.footnote).foregroundStyle(.secondary)
+            }
+        } else if !results.isEmpty {
+            Section("Results") {
+                ForEach(results) { book in
+                    HStack(alignment: .center, spacing: 8) {
+                        BookMetaRow(book: book, kind: kind)
+                        Spacer(minLength: 4)
+                        wantControl(book)
+                    }
+                }
+            }
+        } else if !lastQuery.isEmpty {
+            Section {
+                Text("No books found for “\(lastQuery)”.")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Search by title, author or ISBN.")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Pick Audiobook or EPUB and tap Want to add a book to your wishlist. Once it's in your library it shows up in Audiobooks.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
         }
-        if status.qbittorrent?.ok == false {
-            return "qBittorrent: " + (status.qbittorrent?.error ?? "unreachable")
+    }
+
+    @ViewBuilder
+    private var wishlistSection: some View {
+        if !wishes.isEmpty {
+            Section {
+                ForEach(wishes) { wish in
+                    BookWishRow(wish: wish)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                remove(wish)
+                            } label: {
+                                Label("Remove", systemImage: "trash")
+                            }
+                            .tint(.red)
+                        }
+                }
+            } header: {
+                Text("Your book wishlist")
+            } footer: {
+                Text("Books you want but don't have yet. A book shows In your library once it's in your audiobook folder.")
+            }
         }
-        if !status.hasUsableSource {
-            let details = (status.sources ?? []).compactMap(\.detail).joined(separator: "; ")
-            return "No release sources ready. Enable search plugins in qBittorrent or add Prowlarr/Jackett/Torznab."
-                + (details.isEmpty ? "" : " (\(details))")
+    }
+
+    @ViewBuilder
+    private func wantControl(_ book: BookMeta) -> some View {
+        if book.owns(kind) {
+            Text("In your library")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(accent)
+        } else if isWanted(book) {
+            Label("Wanted", systemImage: "checkmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        } else if adding.contains(book.id) {
+            ProgressView()
+        } else {
+            Button("Want") { want(book) }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .controlSize(.small)
+                .accessibilityLabel("Want \(book.title)")
         }
-        return nil
+    }
+
+    /// Already on the book wishlist in the chosen format.
+    private func isWanted(_ book: BookMeta) -> Bool {
+        let title = book.title.lowercased()
+        return wishes.contains { wish in
+            wish.kind == kind
+                && (wish.book.id == book.id
+                    || (wish.book.title.lowercased() == title && wish.book.displayAuthor == book.displayAuthor))
+        }
     }
 
     // MARK: Actions
+
+    private func start() async {
+        await loadWishes()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty, lastQuery.isEmpty { await search() }
+    }
 
     private func search() async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,53 +181,46 @@ struct BookFinderView: View {
         searchError = nil
         defer { searching = false }
         do {
-            let response = try await client.searchBooks(query: q, kind: kind)
-            results = response.results
-            issues = response.issues
+            results = try await client.searchBooks(query: q, kind: kind).results
             lastQuery = q
+        } catch DromeWishlistClient.WishlistError.server(_) {
+            results = []
+            searchError = "Book search isn't available on this companion server."
         } catch {
             results = []
-            searchError = error.localizedDescription
+            searchError = CompanionNetworkError.shortReason(for: error)
         }
     }
 
-    private func loadStatus() async {
-        guard let client = session.wishlist else { return }
-        status = try? await client.booksStatus()
+    private func loadWishes() async {
+        guard let client = session.wishlist, let list = try? await client.bookWishes() else { return }
+        let newlyInLibrary = list.contains { wish in
+            wish.inLibrary && wishes.first(where: { $0.id == wish.id })?.inLibrary == false
+        }
+        wishes = list
+        if newlyInLibrary { await library.refresh() }
     }
 
-    private func refreshDownloads() async {
-        guard let client = session.wishlist else { return }
-        if let list = try? await client.bookDownloads() {
-            let finishedNow = list.contains { item in
-                item.status == "done" && downloads.first(where: { $0.id == item.id })?.status != "done"
+    private func want(_ book: BookMeta) {
+        guard let client = session.wishlist, !adding.contains(book.id) else { return }
+        let format = kind
+        adding.insert(book.id)
+        actionError = nil
+        Task {
+            defer { adding.remove(book.id) }
+            do {
+                let wish = try await client.wantBook(book, kind: format)
+                wishes.removeAll { $0.id == wish.id }
+                wishes.insert(wish, at: 0)
+            } catch {
+                actionError = CompanionNetworkError.shortReason(for: error)
             }
-            downloads = list
-            if finishedNow { await library.refresh() }
         }
     }
 
-    /// Poll every 3 s while something is in flight, every 20 s otherwise.
-    private func pollDownloads() async {
-        while !Task.isCancelled {
-            await refreshDownloads()
-            let busy = downloads.contains { $0.isActive }
-            try? await Task.sleep(nanoseconds: (busy ? 3 : 20) * 1_000_000_000)
-        }
-    }
-
-    private func cancel(_ item: BookDownload) {
-        Task {
-            try? await session.wishlist?.cancelBookDownload(id: item.id)
-            await refreshDownloads()
-        }
-    }
-
-    private func retry(_ item: BookDownload) {
-        Task {
-            _ = try? await session.wishlist?.retryBookDownload(id: item.id)
-            await refreshDownloads()
-        }
+    private func remove(_ wish: BookWish) {
+        wishes.removeAll { $0.id == wish.id }
+        Task { try? await session.wishlist?.deleteBookWish(id: wish.id) }
     }
 }
 
@@ -273,36 +292,29 @@ struct BookCover: View {
     }
 }
 
-private struct BookDownloadRow: View {
-    let item: BookDownload
-    let onRetry: () -> Void
+private struct BookWishRow: View {
+    let wish: BookWish
     @Environment(\.dromeAccent) private var accent
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            BookCover(url: item.book.coverURL)
+            BookCover(url: wish.book.coverURL)
                 .frame(width: 40, height: 60)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: item.kind.symbol)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(item.book.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                }
-                if item.status == "downloading" || item.status == "importing" {
-                    ProgressView(value: min(1, max(0, item.progress)))
-                        .tint(accent)
-                }
-                Text(item.statusText)
+                Text(wish.book.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                Text(wish.book.displayAuthor)
                     .font(.caption)
-                    .foregroundStyle(item.status == "failed" ? Color.red : (item.status == "done" ? accent : .secondary))
-                    .lineLimit(3)
-                if item.status == "failed" {
-                    Button("Try Again", action: onRetry)
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Label(wish.kind.label, systemImage: wish.kind.symbol)
+                        .font(.caption2)
+                        .foregroundStyle(DromeTheme.muted)
+                    if wish.inLibrary {
+                        OwnedBadge(text: "In your library", tint: accent)
+                    }
                 }
             }
         }

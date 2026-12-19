@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Turn Drome download incidents into a Cursor agent run.
 
-The drome-server writes JSON incidents to data/drome-server/download-incidents/
+The drome-fulfiller writes JSON incidents to data/drome-fulfiller/download-incidents/
 when a wishlist download fails terminally or repeatedly (see
-server/download_escalation.go). This watcher polls that directory and launches
+private/fulfiller/download_escalation.go). This watcher polls that directory and launches
 a *local* Cursor SDK agent (it needs this host's docker + /music access) to
 investigate and fix the root cause.
 
@@ -142,13 +142,13 @@ def handle_incident(incident_path: Path, repo: Path, model: str, dry_run: bool) 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    repo_default = Path(__file__).resolve().parents[1]
+    repo_default = Path(__file__).resolve().parents[2]
     ap.add_argument("--repo", type=Path, default=repo_default, help="Drome checkout (agent cwd)")
     ap.add_argument(
         "--incident-dir",
         type=Path,
         default=None,
-        help="Incident directory (default: <repo>/data/drome-server/download-incidents)",
+        help="Incident directory (default: <repo>/data/drome-fulfiller/download-incidents)",
     )
     ap.add_argument("--model", default=os.environ.get("CURSOR_AGENT_MODEL", "composer-2.5"))
     ap.add_argument("--once", action="store_true", help="Handle current incidents and exit")
@@ -156,7 +156,7 @@ def main() -> int:
     ap.add_argument("--interval", type=float, default=30.0, help="Poll seconds when not --once")
     args = ap.parse_args()
 
-    incident_dir = args.incident_dir or (args.repo / "data" / "drome-server" / "download-incidents")
+    incident_dir = args.incident_dir or (args.repo / "data" / "drome-fulfiller" / "download-incidents")
 
     while True:
         worst = 0

@@ -132,10 +132,11 @@ func lyricsQuality(lrc string) int {
 	}
 }
 
-// syncRecentAfterDownload writes LRCLIB synced .lrc next to files touched by this job.
-// Retag/unify often bumps mtimes on sibling album tracks — never stamp this
-// job's lyrics onto those unrelated files.
-func (s *lyricsSyncer) syncRecentAfterDownload(ctx context.Context, title, artist, album string, since time.Time) {
+// syncNewArrival writes LRCLIB synced .lrc next to audio files added since a
+// wished song turned up in the library.
+// Sibling album tracks can share recent mtimes — never stamp this song's
+// lyrics onto those unrelated files.
+func (s *lyricsSyncer) syncNewArrival(ctx context.Context, title, artist, album string, since time.Time) {
 	if s == nil || !s.cfg.Enabled {
 		return
 	}
@@ -146,7 +147,7 @@ func (s *lyricsSyncer) syncRecentAfterDownload(ctx context.Context, title, artis
 	wrote := 0
 	for _, audio := range paths {
 		ia, ial, it := inferMetaFromPath(s.musicDir, audio)
-		if !lyricsPathMatchesDownload(title, it) {
+		if !lyricsPathMatchesSong(title, it) {
 			continue
 		}
 		t, a, al := title, artist, album
@@ -745,10 +746,10 @@ func absFloat(v float64) float64 {
 	return v
 }
 
-// lyricsPathMatchesDownload reports whether a recently-touched audio file
+// lyricsPathMatchesSong reports whether a recently-touched audio file
 // belongs to this wishlist download. Empty jobTitle means playlist/album jobs
 // that sync each file under its own inferred title.
-func lyricsPathMatchesDownload(jobTitle, fileTitle string) bool {
+func lyricsPathMatchesSong(jobTitle, fileTitle string) bool {
 	if strings.TrimSpace(jobTitle) == "" {
 		return true
 	}

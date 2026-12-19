@@ -214,6 +214,10 @@ GENRE_FAMILY = {
     "Dance": "Electronic",
     "R&B": "Soul",
     "Funk": "Soul",
+    # Discogs files country under "Folk, World, & Country"; without this every
+    # country artist came out Folk because the Country style votes never
+    # counted inside the Folk family.
+    "Country": "Folk",
     "Musical": "Soundtrack",
     "Classical": "Classical",
 }
@@ -310,6 +314,34 @@ class GenreCache:
             )
             """
         )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audio_genre (
+              path TEXT PRIMARY KEY,
+              mtime_ns INTEGER NOT NULL,
+              size INTEGER NOT NULL,
+              families_json TEXT NOT NULL
+            )
+            """
+        )
+        self.conn.commit()
+
+    def audio_get(self, path: str, mtime_ns: int, size: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT mtime_ns, size, families_json FROM audio_genre WHERE path = ?", (path,)
+        ).fetchone()
+        if not row or row[0] != mtime_ns or row[1] != size:
+            return None
+        try:
+            return json.loads(row[2])
+        except ValueError:
+            return None
+
+    def audio_set(self, path: str, mtime_ns: int, size: int, families: dict) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO audio_genre (path, mtime_ns, size, families_json) VALUES (?, ?, ?, ?)",
+            (path, mtime_ns, size, json.dumps(families)),
+        )
         self.conn.commit()
 
     def get(self, artist_key: str) -> tuple[str, str] | None:
@@ -333,6 +365,21 @@ class GenreCache:
             (artist_key, genre, source, json.dumps(raw, ensure_ascii=False), time.time()),
         )
         self.conn.commit()
+
+    def audio_under(self, folder: str) -> list[dict]:
+        """Cached audio scores for every analysed file under `folder`."""
+        prefix = folder.rstrip("/") + "/"
+        rows = self.conn.execute(
+            "SELECT families_json FROM audio_genre WHERE substr(path, 1, ?) = ?",
+            (len(prefix), prefix),
+        ).fetchall()
+        out = []
+        for (raw,) in rows:
+            try:
+                out.append(json.loads(raw))
+            except ValueError:
+                pass
+        return out
 
     def subgenre(self, artist_key: str, main: str) -> str:
         row = self.conn.execute(
@@ -452,6 +499,8 @@ def pick_discogs(genre_counts: dict, style_counts: dict) -> str:
     if not family_votes:
         return ""
     family = best(family_votes)
+    if family == "Folk":
+        return folk_or_country(genre_counts, style_counts)
     in_family = Counter({g: w for g, w in specific.items() if GENRE_FAMILY.get(g, g) == family})
     subs = Counter({g: w for g, w in in_family.items() if g != family})
     if subs:
@@ -460,6 +509,28 @@ def pick_discogs(genre_counts: dict, style_counts: dict) -> str:
         if subs[sub] >= need * sum(in_family.values()):
             return sub
     return family
+
+
+COUNTRY_MIN_VOTES = 3
+COUNTRY_MIN_SHARE = 0.4   # of the artist's "Folk, World, & Country" releases
+COUNTRY_OVER_FOLK = 1.5   # Country style votes needed per Folk style vote
+FOLK_STYLE_KEYS = {"folk", "folk rock", "acoustic", "americana", "singer songwriter"}
+
+
+def folk_or_country(genre_counts: dict, style_counts: dict) -> str:
+    """Discogs lumps country, folk and world music into one genre. Call it
+    Country only when styles named Country clearly lead: a stray Country
+    style on an indie-folk artist, or bluegrass, stays Folk."""
+    umbrella = sum(int(w or 0) for n, w in genre_counts.items() if genre_key(n) == "folk world and country")
+    country = sum(int(w or 0) for n, w in style_counts.items() if "country" in genre_key(n).split())
+    folk = sum(int(w or 0) for n, w in style_counts.items() if genre_key(n) in FOLK_STYLE_KEYS)
+    if (
+        country >= COUNTRY_MIN_VOTES
+        and country >= COUNTRY_MIN_SHARE * max(umbrella, 1)
+        and country >= COUNTRY_OVER_FOLK * folk
+    ):
+        return "Country"
+    return "Folk"
 
 
 # Sub-genres, written as a second GENRE value after the main one (the app's
@@ -625,7 +696,12 @@ def pick_subgenre(main: str, weighted) -> str:
     table = SUBGENRES.get(main)
     if not table:
         return ""
-    family = GENRE_FAMILY.get(main, main)
+    def fam(g: str) -> str:
+        # Folk and Country share a Discogs family for picking the main genre,
+        # but each counts only its own votes for sub-genres.
+        return g if g in ("Folk", "Country") else GENRE_FAMILY.get(g, g)
+
+    family = fam(main)
     by_key: dict[str, str] = {k: sub for sub, keys in table.items() for k in keys}
     votes: Counter[str] = Counter()
     family_total = 0
@@ -638,12 +714,12 @@ def pick_subgenre(main: str, weighted) -> str:
             continue
         key = genre_key(name)
         g = normalize_genre(name)
-        if g and GENRE_FAMILY.get(g, g) == family:
+        if g and fam(g) == family:
             family_total += weight
         sub = by_key.get(key)
         if sub:
             votes[sub] += weight
-            if not (g and GENRE_FAMILY.get(g, g) == family):
+            if not (g and fam(g) == family):
                 family_total += weight
     if not votes:
         return ""
@@ -954,6 +1030,148 @@ def resolve_artist(path: Path, music_dir: Path) -> str:
     return resolve_artist_from_tags(path, music_dir, aa, ar)
 
 
+# --- Audio veto ------------------------------------------------------------
+# Artist lookups go wrong for small artists (Discogs' fuzzy search finds
+# strangers with the same name) and for odd catalogues (Mary Poppins filed
+# under Funk / Soul). Essentia's Discogs-400 genre head listens to the song
+# itself. It is poor at telling country from rock, so it only overrules the
+# artist genre when the sound clearly belongs to a family it hears reliably
+# and has almost nothing of the tagged genre's family.
+AUDIO_GENRE_HEAD = "genre_discogs400-discogs-effnet-1"
+AUDIO_EMBEDDING = "discogs-effnet-bs64-1"
+# Discogs family -> (curated genre, minimum summed probability)
+AUDIO_VETO_TARGETS = {
+    "Jazz": ("Jazz", 1.0),
+    "Electronic": ("Electronic", 1.0),
+    "Hip Hop": ("Hip-Hop", 1.0),
+    "Classical": ("Classical", 1.0),
+    "Stage & Screen": ("Soundtrack", 0.6),
+}
+AUDIO_VETO_RATIO = 0.25
+
+# Curated genres the audio model can't tell apart from a target: modern pop,
+# rap, R&B and dance are produced with synths and drum machines, so the model
+# hears "Electronic" in Taylor Swift and Drake, and "Hip Hop" in Khalid. For
+# these the tag from the artist's catalogue stands.
+AUDIO_VETO_EXEMPT = {
+    "Electronic": {"Pop", "Hip-Hop", "R&B", "Reggae", "Dance", "Latin",
+                   "Indie", "Alternative", "Soul", "Funk"},
+    "Hip-Hop": {"Pop", "R&B", "Soul", "Funk", "Reggae", "Latin", "Indie",
+                "Alternative", "Electronic"},
+}
+# Curated genre -> the Discogs family its sound should show up in.
+CURATED_TO_DISCOGS = {
+    "Soul": "Funk / Soul", "Funk": "Funk / Soul", "R&B": "Funk / Soul",
+    "Folk": "Folk, World, & Country", "Country": "Folk, World, & Country",
+    "Rock": "Rock", "Indie": "Rock", "Alternative": "Rock", "Punk": "Rock", "Metal": "Rock",
+    "Pop": "Pop", "Electronic": "Electronic", "Dance": "Electronic", "Ambient": "Electronic",
+    "Hip-Hop": "Hip Hop", "Jazz": "Jazz", "Classical": "Classical",
+    "Soundtrack": "Stage & Screen", "Musical": "Stage & Screen",
+    "Reggae": "Reggae", "Latin": "Latin", "Blues": "Blues",
+}
+
+
+# The audio overrules the catalogue only when most of the artist's songs in the
+# library agree. A stock-music jazz trio that Discogs mixed up with a rock band
+# of the same name sounds like jazz on every track, so it moves; one synth-heavy
+# Coldplay or Talking Heads song out of a dozen doesn't move the band.
+AUDIO_ARTIST_AGREEMENT = 0.5
+COMPILATION_FOLDERS = {"various artists", "various", "compilations", "soundtracks"}
+
+
+def artist_agrees(genre: str, heard: str, siblings: list[dict]) -> bool:
+    """True when at least AUDIO_ARTIST_AGREEMENT of the artist's analysed songs
+    get the same veto. With nothing to compare against, the song decides."""
+    if not siblings:
+        return True
+    same = sum(1 for fam in siblings if audio_veto(genre, fam) == heard)
+    return same / len(siblings) >= AUDIO_ARTIST_AGREEMENT
+
+
+def audio_veto(genre: str, families: dict[str, float]) -> str:
+    """The curated genre the audio insists on instead of `genre`, or ""."""
+    if not families or not genre:
+        return ""
+    top, score = max(families.items(), key=lambda kv: kv[1])
+    target = AUDIO_VETO_TARGETS.get(top)
+    if not target or score < target[1]:
+        return ""
+    tagged_family = CURATED_TO_DISCOGS.get(genre)
+    if tagged_family is None or tagged_family == top:
+        return ""
+    if families.get(tagged_family, 0.0) > AUDIO_VETO_RATIO * score:
+        return ""
+    if genre in AUDIO_VETO_EXEMPT.get(target[0], ()):
+        return ""
+    return target[0]
+
+
+class AudioGenre:
+    """Discogs-family scores for a file from Essentia, cached by path + mtime.
+    Silently does nothing when Essentia or the models are missing."""
+
+    def __init__(self, cache: "GenreCache", models_dir: Path):
+        self.cache = cache
+        self.models_dir = models_dir
+        self.ready = None  # None = not loaded yet, False = unavailable
+
+    def _load(self) -> bool:
+        if self.ready is not None:
+            return self.ready
+        self.ready = False
+        head = self.models_dir / f"{AUDIO_GENRE_HEAD}.pb"
+        if not head.exists():
+            return False
+        try:
+            import numpy as np
+            import essentia
+
+            essentia.log.infoActive = False
+            essentia.log.warningActive = False
+            import essentia.standard as es
+
+            emeta = json.loads((self.models_dir / f"{AUDIO_EMBEDDING}.json").read_text())
+            eout = next(o["name"] for o in emeta["schema"]["outputs"] if o.get("output_purpose") == "embeddings")
+            hmeta = json.loads((self.models_dir / f"{AUDIO_GENRE_HEAD}.json").read_text())
+            self.np, self.es = np, es
+            self.embed = es.TensorflowPredictEffnetDiscogs(
+                graphFilename=str(self.models_dir / f"{AUDIO_EMBEDDING}.pb"), output=eout
+            )
+            self.head = es.TensorflowPredict2D(
+                graphFilename=str(head),
+                input=hmeta["schema"]["inputs"][0]["name"],
+                output=hmeta["schema"]["outputs"][0]["name"],
+            )
+            self.families = [c.split("---")[0] for c in hmeta["classes"]]
+            self.ready = True
+        except Exception as e:  # noqa: BLE001
+            print(f"warn: audio genre check unavailable ({e})", file=sys.stderr)
+        return self.ready
+
+    def families_for(self, path: Path) -> dict[str, float]:
+        try:
+            st = path.stat()
+        except OSError:
+            return {}
+        hit = self.cache.audio_get(str(path), st.st_mtime_ns, st.st_size)
+        if hit is not None:
+            return hit
+        if not self._load():
+            return {}
+        try:
+            audio = self.es.MonoLoader(filename=str(path), sampleRate=16000, resampleQuality=4)()
+            probs = self.np.mean(self.head(self.embed(audio)), axis=0)
+        except Exception as e:  # noqa: BLE001
+            print(f"warn: audio genre {path}: {e}", file=sys.stderr)
+            return {}
+        fam: Counter[str] = Counter()
+        for name, p in zip(self.families, probs):
+            fam[name] += float(p)
+        out = {k: round(v, 3) for k, v in fam.items()}
+        self.cache.audio_set(str(path), st.st_mtime_ns, st.st_size, out)
+        return out
+
+
 def process_files(
     paths: list[Path],
     music_dir: Path,
@@ -961,12 +1179,28 @@ def process_files(
     force: bool,
     dry_run: bool,
     refresh: bool = False,
+    audio: "AudioGenre | None" = None,
 ) -> tuple[int, int, int]:
     # Discogs anonymous limit is ~60/min; stay under it to avoid 429 storms.
     discogs = RateLimitedClient(1.2)
     musicbrainz = RateLimitedClient(1.15)
     deezer = RateLimitedClient(0.35)
     mem: dict[str, tuple[str, str]] = {}
+    sibling_memo: dict[str, list[dict]] = {}
+
+    def artist_siblings(path: Path) -> list[dict]:
+        # The artist's folder is the first level under the music dir.
+        try:
+            top = path.relative_to(music_dir).parts[0]
+        except (ValueError, IndexError):
+            return []
+        if top.lower() in COMPILATION_FOLDERS:
+            return []
+        folder = str(music_dir / top)
+        if folder not in sibling_memo:
+            sibling_memo[folder] = cache.audio_under(folder)
+        return sibling_memo[folder]
+
     wrote = skipped = failed = 0
     total = len(paths)
     for i, path in enumerate(paths, 1):
@@ -981,6 +1215,12 @@ def process_files(
                 artist, cache, discogs, musicbrainz, deezer, refresh=refresh, mem=mem
             )
             sub = cache.subgenre(genre_key(normalize_artist(artist)), genre) if genre else ""
+            if genre and audio is not None:
+                heard = audio_veto(genre, audio.families_for(path))
+                if heard and not artist_agrees(genre, heard, artist_siblings(path)):
+                    heard = ""
+                if heard:
+                    genre, sub, source = heard, "", source + "+audio"
             want = [genre] + ([sub] if sub and sub != genre else [])
             if not genre:
                 skipped += 1
@@ -1034,6 +1274,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Re-pick cached artists' genres from stored counts (no API calls), then exit "
         "unless --all/--path/--artist is also given",
+    )
+    ap.add_argument(
+        "--models-dir",
+        default=os.environ.get("DROME_AUDIO_MODELS_DIR", "/usr/local/share/drome/essentia-models"),
+        help="Essentia models (the Discogs-400 genre head enables the audio check)",
+    )
+    ap.add_argument(
+        "--no-audio",
+        action="store_true",
+        default=os.environ.get("DROME_GENRE_AUDIO", "true").lower() in ("0", "false", "no"),
+        help="Skip the audio check that overrules clearly wrong artist genres",
     )
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--lookup-only", action="store_true", help="Print genre for --artist and exit")
@@ -1099,6 +1350,7 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
         dry_run=args.dry_run,
         refresh=args.refresh_cache,
+        audio=None if args.no_audio else AudioGenre(cache, Path(args.models_dir)),
     )
     print(f"done wrote={wrote} skipped={skipped} failed={failed} files={len(paths)}")
     return 0 if failed == 0 else 1

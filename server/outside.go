@@ -373,8 +373,8 @@ func (s *server) planOutsidePicks(
 	}
 
 	musicDir := ""
-	if s.downloads != nil {
-		musicDir = s.downloads.cfg.MusicDir
+	if s.library != nil {
+		musicDir = s.library.cfg.MusicDir
 	}
 	picks = chooseOutsidePicks(candidates, func(title, artist string) bool {
 		return s.libraryHasTrack(ctx, creds, musicDir, title, artist, "", "")
@@ -409,54 +409,10 @@ func (s *server) libraryHasTrack(
 	return findLibraryRecording(musicDir, q) != nil
 }
 
-// enqueueOutsidePick inserts one planned track onto the owner's wishlist as a
-// queued download. Returns false when it was skipped (already owned/wishlisted).
-// Auto picks never queues a song that already exists in the library under any
-// album — cross-album placement is for manual wishlist imports only.
-func (s *server) enqueueOutsidePick(ctx context.Context, owner string, pick outsidePick, creds subsonicCreds) (bool, error) {
-	id := strings.TrimSpace(pick.SpotifyID)
-	if id == "" && pick.SpotifyURL != "" {
-		if kind, sid, err := parseSpotifyLink(pick.SpotifyURL); err == nil && kind == "track" {
-			id = sid
-		}
-	}
-	if id == "" {
-		return false, nil
-	}
-	entry, err := s.spotify.resolve(ctx, "track", id)
-	if err != nil {
-		return false, err
-	}
-	entry.Owner = owner
-	entry.CreatedAt = time.Now()
-	entry.SourcePlaylistID = autoPicksSourceID
-	entry.SourcePlaylistName = autoPicksSourceName
-	if s.downloads != nil && s.downloads.cfg.Enabled {
-		entry.Status = statusQueued
-	} else {
-		entry.Status = statusSkipped
-	}
-
-	if existing, err := s.store.findActiveByTitleArtist(owner, entry.Kind, entry.Title, entry.Artist); err == nil && existing != nil {
-		return false, nil
-	}
-	musicDir := ""
-	if s.downloads != nil {
-		musicDir = s.downloads.cfg.MusicDir
-	}
-	if s.libraryHasTrack(ctx, creds, musicDir, entry.Title, entry.Artist, entry.Album, entry.ISRC) {
-		return false, nil
-	}
-	if err := s.store.insert(entry); err != nil {
-		return false, err
-	}
-	return entry.Status == statusQueued, nil
-}
-
 // GET /recommendations/discover
 //
 // Companion Discover inbox — review picks (new + listening-based) without
-// auto-downloading. Client plays Deezer previews; Add posts to /wishlist.
+// adding anything on its own. Client plays Deezer previews; Add posts to /wishlist.
 func (s *server) handleDiscoverInbox(w http.ResponseWriter, r *http.Request) {
 	owner := requestUser(r)
 	picks, err := s.store.listDiscoverPicks(owner, 40)
@@ -510,8 +466,7 @@ func (s *server) handleDiscoverInbox(w http.ResponseWriter, r *http.Request) {
 // GET /recommendations/outside
 //
 // Songs Spotify knows for this listener's favorite artists that Navidrome does
-// not already have. Adding one is POST /wishlist with spotifyUrl — the
-// download worker already turns that into a library file.
+// not already have. Adding one is POST /wishlist with spotifyUrl.
 func (s *server) handleOutsidePicks(w http.ResponseWriter, r *http.Request) {
 	if s.spotify == nil || !s.spotify.hasAPICreds() {
 		writeJSON(w, http.StatusOK, outsideResponse{

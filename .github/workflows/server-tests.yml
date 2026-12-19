@@ -1,0 +1,27 @@
+name: Server tests
+
+on:
+  push:
+    branches: [main, "claude/**", "cursor/**"]
+    paths: ["server/**", "private/**", ".github/workflows/server-tests.yml"]
+  pull_request:
+    paths: ["server/**", "private/**"]
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Companion server
+        working-directory: server
+        run: go vet ./... && go test ./...
+      - name: Smoke test
+        run: bash scripts/smoke-server.sh
+      - name: Fulfiller
+        if: hashFiles('private/fulfiller/go.mod') != ''
+        working-directory: private/fulfiller
+        run: go test ./...

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	progressLogCap     = 40
+	progressLogCap      = 40
 	progressStatusEvery = 2 * time.Second
 )
 
@@ -48,34 +48,34 @@ type downloadQueueStats struct {
 
 // playlistDownloadProgress aggregates per-track wishlist rows from one Spotify playlist import.
 type playlistDownloadProgress struct {
-	PlaylistID   string `json:"playlistId"`
-	PlaylistName string `json:"playlistName"`
-	Queued       int    `json:"queued"`
-	Downloading  int    `json:"downloading"`
-	Failed       int    `json:"failed"`
-	Total        int    `json:"total"`
-	CurrentTitle string `json:"currentTitle,omitempty"`
+	PlaylistID    string `json:"playlistId"`
+	PlaylistName  string `json:"playlistName"`
+	Queued        int    `json:"queued"`
+	Downloading   int    `json:"downloading"`
+	Failed        int    `json:"failed"`
+	Total         int    `json:"total"`
+	CurrentTitle  string `json:"currentTitle,omitempty"`
 	CurrentArtist string `json:"currentArtist,omitempty"`
-	Percent      int    `json:"percent"` // of remaining queue only (done rows are removed)
+	Percent       int    `json:"percent"` // of remaining queue only (done rows are removed)
 }
 
 // downloadStatusReport is what GET /wishlist/downloads returns.
 type downloadStatusReport struct {
-	Enabled            bool                       `json:"enabled"`
-	UpdatedAt          time.Time                  `json:"updatedAt"`
-	CooldownRemaining  string                     `json:"cooldownRemaining,omitempty"`
-	CooldownSeconds    int                        `json:"cooldownSeconds,omitempty"`
-	Active             *activeDownload            `json:"active,omitempty"`
-	Queue              downloadQueueStats         `json:"queue"`
-	Playlists          []playlistDownloadProgress `json:"playlists"`
-	Items              []entry                    `json:"items"`
-	RecentLog          []string                   `json:"recentLog"`
+	Enabled           bool                       `json:"enabled"`
+	UpdatedAt         time.Time                  `json:"updatedAt"`
+	CooldownRemaining string                     `json:"cooldownRemaining,omitempty"`
+	CooldownSeconds   int                        `json:"cooldownSeconds,omitempty"`
+	Active            *activeDownload            `json:"active,omitempty"`
+	Queue             downloadQueueStats         `json:"queue"`
+	Playlists         []playlistDownloadProgress `json:"playlists"`
+	Items             []entry                    `json:"items"`
+	RecentLog         []string                   `json:"recentLog"`
 }
 
 type progressState struct {
-	mu             sync.Mutex
-	active         *activeDownload
-	recentLog      []string
+	mu              sync.Mutex
+	active          *activeDownload
+	recentLog       []string
 	lastStatusWrite time.Time
 }
 
@@ -292,11 +292,11 @@ func maxInt(a, b int) int {
 }
 
 var (
-	totalTracksRe  = regexp.MustCompile(`(?i)Total\s+Tracks\s*:?\s*(\d+)`)
-	successfulRe   = regexp.MustCompile(`(?i)Successful\s*:?\s*(\d+)`)
-	trackOfRe      = regexp.MustCompile(`(?i)(?:track|song)\s*(\d+)\s*(?:/|of)\s*(\d+)`)
-	percentRe      = regexp.MustCompile(`(\d{1,3})\s*%`)
-	downloadingRe  = regexp.MustCompile(`(?i)\b(download(?:ing)?|fetching|searching|matching|retag(?:ging)?|writing|saving|provider|tidal|qobuz|amazon|deezer|turnstile|verif)\b`)
+	totalTracksRe = regexp.MustCompile(`(?i)Total\s+Tracks\s*:?\s*(\d+)`)
+	successfulRe  = regexp.MustCompile(`(?i)Successful\s*:?\s*(\d+)`)
+	trackOfRe     = regexp.MustCompile(`(?i)(?:track|song)\s*(\d+)\s*(?:/|of)\s*(\d+)`)
+	percentRe     = regexp.MustCompile(`(\d{1,3})\s*%`)
+	downloadingRe = regexp.MustCompile(`(?i)\b(download(?:ing)?|fetching|searching|matching|retag(?:ging)?|writing|saving|provider|tidal|qobuz|amazon|deezer|turnstile|verif)\b`)
 )
 
 func applyProgressHints(a *activeDownload, line string) {

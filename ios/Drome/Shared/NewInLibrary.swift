@@ -1,7 +1,7 @@
 import Foundation
 
 /// "New in your library" = Navidrome's newest albums plus the albums that
-/// wishlist downloads just landed in. Navidrome dates an album by when it
+/// wished songs just turned up in. Navidrome dates an album by when it
 /// first appeared, so a song that joins an album you already had never moves
 /// it up; the companion's arrivals log fills that gap.
 /// Pure helpers (tested by `scripts/test-new-in-library.swift`).

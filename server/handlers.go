@@ -14,16 +14,18 @@ import (
 )
 
 type server struct {
-	store      *wishlistStore
-	navidrome  *navidromeVerifier
-	spotify    *spotifyClient
-	downloads  *downloadWorker
-	connect    *connectHub
-	lyrics     *lyricsIndex
-	lyricsSync *lyricsSyncer
-	singalong  *singalongQueue // nil when DROME_SINGALONG=false
-	books      *booksService   // book search + downloads (nil-safe)
-	related    *deezerRelated  // related artists for New Picks (nil = off)
+	store     *wishlistStore
+	navidrome *navidromeVerifier
+	spotify   *spotifyClient
+	library   *libraryWorker
+	// integrationToken guards /integrations/*; empty turns them off.
+	integrationToken string
+	connect          *connectHub
+	lyrics           *lyricsIndex
+	lyricsSync       *lyricsSyncer
+	singalong        *singalongQueue // nil when DROME_SINGALONG=false
+	books            *booksService   // book search + book wishlist (nil-safe)
+	related          *deezerRelated  // related artists for New Picks (nil = off)
 
 	// Last profiles write per lowercased username (see noteProfile).
 	profileTouched sync.Map
@@ -40,12 +42,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /spotify/album/{id}/tracks", s.requireAuth(s.handleAlbumTracks))
 	mux.HandleFunc("POST /wishlist", s.requireAuth(s.handleCreate))
 	mux.HandleFunc("GET /wishlist", s.requireAuth(s.handleList))
-	mux.HandleFunc("GET /wishlist/downloads", s.requireAuth(s.handleDownloadProgress))
 	mux.HandleFunc("DELETE /wishlist/source/{playlistId}", s.requireAuth(s.handleDeleteSourcePlaylist))
-	mux.HandleFunc("DELETE /playlists/library-file", s.requireAuth(s.handlePurgeLibraryPlaylistFile))
 	mux.HandleFunc("DELETE /wishlist/{id}", s.requireAuth(s.handleDelete))
 	mux.HandleFunc("PATCH /wishlist/{id}", s.requireAuth(s.handleUpdate))
-	mux.HandleFunc("POST /wishlist/{id}/retry", s.requireAuth(s.handleRetry))
 	mux.HandleFunc("POST /wishlist/{id}/share", s.requireAuth(s.handleShareEntry))
 	mux.HandleFunc("POST /wishlist/share", s.requireAuth(s.handleShareList))
 	mux.HandleFunc("POST /share/track", s.requireAuth(s.handleCreateTrackShare))
@@ -61,7 +60,7 @@ func (s *server) routes() http.Handler {
 	s.registerSingalongRoutes(mux)
 	s.registerBookRoutes(mux)
 	s.registerArrivalRoutes(mux)
-	s.registerConcertRoutes(mux)
+	s.registerIntegrationRoutes(mux)
 	return logRequests(mux)
 }
 
@@ -158,7 +157,7 @@ func albumTracksJSON(albumID, name, albumArtist, cover string, tracks []playlist
 
 // POST /wishlist  body: {"url": "..."} or {"urls": ["...", "..."]}
 // Accepts track/album/playlist links (including multi-link clipboard pastes).
-// Playlists expand into per-track wishlist downloads.
+// Albums and playlists expand into one wish per missing track.
 func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		URL  string   `json:"url"`
@@ -306,29 +305,20 @@ func (s *server) addResolvedEntry(r *http.Request, kind, id string) (*entry, boo
 	}
 	entry.Owner = requestUser(r)
 	entry.CreatedAt = time.Now()
-	if s.downloads != nil && s.downloads.cfg.Enabled {
-		entry.Status = statusQueued
-	} else {
-		entry.Status = statusSkipped
-	}
+	entry.Status = statusWanted
 
 	if existing, err := s.store.findActiveByTitleArtistAlbum(entry.Owner, entry.Kind, entry.Title, entry.Artist, entry.Album); err == nil && existing != nil {
 		return existing, true, nil
 	}
 
-	// Only skip when the recording is already under this album. If it exists
-	// elsewhere, still queue so the worker can place a tagged second copy.
+	// Already in the library under this album: nothing to wish for.
 	if entry.Kind == "track" && s.alreadyHaveOnAlbum(r, entryRecordingQuery(entry)) {
-		entry.Status = statusSkipped
-		entry.StatusMsg = "already in library"
+		entry.Status = statusInLibrary
 		return entry, true, nil
 	}
 
 	if err := s.store.insert(entry); err != nil {
 		return nil, false, fmt.Errorf("could not save entry: %w", err)
-	}
-	if entry.Status == statusQueued && s.downloads != nil {
-		s.downloads.kick()
 	}
 	return entry, false, nil
 }
@@ -342,8 +332,8 @@ func (s *server) alreadyHaveOnAlbum(r *http.Request, q recordingQuery) bool {
 		return false
 	}
 	musicDir := ""
-	if s.downloads != nil {
-		musicDir = s.downloads.cfg.MusicDir
+	if s.library != nil {
+		musicDir = s.library.cfg.MusicDir
 	}
 	if musicDir != "" && recordingOwnedOnAlbum(musicDir, q) {
 		return true
@@ -396,9 +386,8 @@ func albumImportJSON(albumID string, res playlistImportResult) map[string]any {
 	}
 }
 
-// importAlbumTracks expands a Spotify album into per-track wishlist downloads.
-// Whole-album SpotiFLAC jobs are brittle (one Turnstile failure aborts all tracks);
-// per-track jobs retry independently and retag merges them under the album.
+// importAlbumTracks wishes for each track of a Spotify album the library
+// doesn't have yet.
 func (s *server) importAlbumTracks(r *http.Request, albumID string) (playlistImportResult, error) {
 	name, albumArtist, cover, tracks, err := s.spotify.albumTracks(r.Context(), albumID)
 	if err != nil {
@@ -408,10 +397,6 @@ func (s *server) importAlbumTracks(r *http.Request, albumID string) (playlistImp
 		name = "Spotify album"
 	}
 	owner := requestUser(r)
-	status := statusSkipped
-	if s.downloads != nil && s.downloads.cfg.Enabled {
-		status = statusQueued
-	}
 	now := time.Now()
 	var added []entry
 	skippedOwned := 0
@@ -438,7 +423,7 @@ func (s *server) importAlbumTracks(r *http.Request, albumID string) (playlistImp
 			ISRC:               t.ISRC,
 			SpotifyAlbumID:     t.SpotifyAlbumID,
 			CoverURL:           t.CoverURL,
-			Status:             status,
+			Status:             statusWanted,
 			SourcePlaylistID:   albumID,
 			SourcePlaylistName: name,
 			CreatedAt:          now,
@@ -459,9 +444,6 @@ func (s *server) importAlbumTracks(r *http.Request, albumID string) (playlistImp
 	res := playlistImportResult{Name: name, Added: added, SkippedOwned: skippedOwned}
 	if added == nil {
 		res.Added = []entry{}
-	}
-	if status == statusQueued && s.downloads != nil && len(added) > 0 {
-		s.downloads.kick()
 	}
 	return res, nil
 }
@@ -499,8 +481,8 @@ func playlistImportJSON(spotifyID string, res playlistImportResult, failed []str
 
 func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playlistImportResult, error) {
 	name, tracks, err := s.spotify.playlistTracks(r.Context(), playlistID)
-	if errors.Is(err, errPlaylistDirectDownload) {
-		e, qerr := s.enqueueWholePlaylist(r, playlistID, name)
+	if errors.Is(err, errPlaylistNotListed) {
+		e, qerr := s.wishWholePlaylist(r, playlistID, name)
 		if qerr != nil {
 			return playlistImportResult{}, qerr
 		}
@@ -510,15 +492,11 @@ func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playl
 		return playlistImportResult{}, err
 	}
 	owner := requestUser(r)
-	status := statusSkipped
-	if s.downloads != nil && s.downloads.cfg.Enabled {
-		status = statusQueued
-	}
 
 	user, token, salt := requestCreds(r)
 	musicDir := ""
-	if s.downloads != nil {
-		musicDir = s.downloads.cfg.MusicDir
+	if s.library != nil {
+		musicDir = s.library.cfg.MusicDir
 	}
 
 	now := time.Now()
@@ -577,7 +555,7 @@ func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playl
 			ISRC:               t.ISRC,
 			SpotifyAlbumID:     t.SpotifyAlbumID,
 			CoverURL:           t.CoverURL,
-			Status:             status,
+			Status:             statusWanted,
 			SourcePlaylistID:   playlistID,
 			SourcePlaylistName: name,
 			CreatedAt:          now,
@@ -598,8 +576,8 @@ func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playl
 		if !ok {
 			logf("navidrome playlist %q: no credentials", name)
 		} else if err := s.syncImportedPlaylist(r.Context(), plCreds, owner, playlistID, name, ownedSongIDs, &res); err != nil {
-			if s.downloads != nil {
-				if scan, scanOK := s.downloads.scanCreds(); scanOK && (scan.user != plCreds.user || scan.token != plCreds.token) {
+			if s.library != nil {
+				if scan, scanOK := s.library.scanCreds(); scanOK && (scan.user != plCreds.user || scan.token != plCreds.token) {
 					if err2 := s.syncImportedPlaylist(r.Context(), scan, owner, playlistID, name, ownedSongIDs, &res); err2 != nil {
 						logf("navidrome playlist %q: %v; scan user: %v", name, err, err2)
 					}
@@ -612,29 +590,6 @@ func (s *server) importPlaylistTracks(r *http.Request, playlistID string) (playl
 		}
 	}
 
-	// Only write a library .m3u8 when the Subsonic API playlist is missing —
-	// otherwise Navidrome shows two playlists with the same name (API shared
-	// + file private) and slightly different song counts.
-	if musicDir != "" && len(tracks) > 0 {
-		if res.NavidromeID != "" {
-			removeManagedLibraryPlaylist(musicDir, name)
-		} else {
-			fileTracks := buildPlaylistFileTracks(musicDir, tracks)
-			if len(fileTracks) == 0 {
-				fileTracks = playlistFileTracksNamedAlbum(musicDir, name)
-			}
-			if path, err := writeLibraryPlaylist(musicDir, name, fileTracks); err != nil {
-				logf("write playlist file %q: %v", name, err)
-			} else if path != "" {
-				res.PlaylistFile = path
-				logf("playlist file ready %q → %s (%d tracks)", name, path, len(fileTracks))
-			}
-		}
-	}
-
-	if status == statusQueued && s.downloads != nil && len(added) > 0 {
-		s.downloads.kick()
-	}
 	return res, nil
 }
 
@@ -643,8 +598,8 @@ func (s *server) playlistCreds(r *http.Request) (subsonicCreds, bool) {
 	if user != "" && token != "" {
 		return subsonicCreds{user: user, token: token, salt: salt}, true
 	}
-	if s.downloads != nil {
-		return s.downloads.scanCreds()
+	if s.library != nil {
+		return s.library.scanCreds()
 	}
 	return subsonicCreds{}, false
 }
@@ -726,7 +681,9 @@ func (s *server) appendSongsToPlaylist(ctx context.Context, creds subsonicCreds,
 	return nil
 }
 
-func (s *server) enqueueWholePlaylist(r *http.Request, playlistID, fallbackName string) (*entry, error) {
+// wishWholePlaylist keeps a playlist whose tracks couldn't be listed as one
+// wish, with a Navidrome playlist ready for its songs.
+func (s *server) wishWholePlaylist(r *http.Request, playlistID, fallbackName string) (*entry, error) {
 	e, err := s.spotify.resolve(r.Context(), "playlist", playlistID)
 	if err != nil {
 		e = &entry{
@@ -746,53 +703,34 @@ func (s *server) enqueueWholePlaylist(r *http.Request, playlistID, fallbackName 
 	e.CreatedAt = time.Now()
 	e.SourcePlaylistID = playlistID
 	e.SourcePlaylistName = e.Title
-	if s.downloads != nil && s.downloads.cfg.Enabled {
-		e.Status = statusQueued
-	} else {
-		e.Status = statusSkipped
-	}
+	e.Status = statusWanted
 	if existing, err := s.store.findActiveByTitleArtist(e.Owner, e.Kind, e.Title, e.Artist); err == nil && existing != nil {
 		return existing, nil
 	}
 	share := shareImportedPlaylist(e.Owner)
 	user, token, salt := requestCreds(r)
-	var apiPlaylistID string
 	if s.navidrome != nil && user != "" && token != "" {
 		id, _, perr := s.navidrome.ensureNamedPlaylist(r.Context(),
 			subsonicCreds{user: user, token: token, salt: salt}, e.Title, e.Owner, share)
 		if perr != nil {
 			logf("navidrome playlist %q: %v", e.Title, perr)
 		} else {
-			apiPlaylistID = id
 			if err := s.store.upsertPlaylistMirror(e.Owner, playlistID, id, e.Title); err != nil {
 				logf("save playlist mirror: %v", err)
 			}
 		}
-	} else if s.downloads != nil {
-		if scan, ok := s.downloads.scanCreds(); ok && s.navidrome != nil {
+	} else if s.library != nil {
+		if scan, ok := s.library.scanCreds(); ok && s.navidrome != nil {
 			id, _, perr := s.navidrome.ensureNamedPlaylist(r.Context(), scan, e.Title, e.Owner, share)
 			if perr != nil {
 				logf("navidrome playlist %q via scan user: %v", e.Title, perr)
 			} else {
-				apiPlaylistID = id
 				_ = s.store.upsertPlaylistMirror(e.Owner, playlistID, id, e.Title)
 			}
 		}
 	}
-	if s.downloads != nil && s.downloads.cfg.MusicDir != "" {
-		if apiPlaylistID != "" {
-			removeManagedLibraryPlaylist(s.downloads.cfg.MusicDir, e.Title)
-		} else if path, err := s.downloads.writePlaylistFileNow(r.Context(), e.Owner, playlistID, e.Title); err != nil {
-			logf("write playlist file %q: %v", e.Title, err)
-		} else if path != "" {
-			logf("playlist file ready %q → %s", e.Title, path)
-		}
-	}
 	if err := s.store.insert(e); err != nil {
 		return nil, fmt.Errorf("could not save playlist: %w", err)
-	}
-	if e.Status == statusQueued && s.downloads != nil {
-		s.downloads.kick()
 	}
 	return e, nil
 }
@@ -825,29 +763,6 @@ func (s *server) handleDeleteSourcePlaylist(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": n})
 }
 
-// DELETE /playlists/library-file?name=Foo&force=1
-// Removes Playlists/<name>.m3u(8) so Navidrome cannot resurrect a playlist
-// after the user deleted it in Drome. force=1 deletes even non-managed files.
-func (s *server) handlePurgeLibraryPlaylistFile(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(r.URL.Query().Get("name"))
-	if name == "" {
-		writeError(w, http.StatusBadRequest, "query parameter \"name\" is required")
-		return
-	}
-	musicDir := ""
-	if s.downloads != nil {
-		musicDir = s.downloads.cfg.MusicDir
-	}
-	if strings.TrimSpace(musicDir) == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"removed": []string{}, "skipped": "no music dir"})
-		return
-	}
-	force := r.URL.Query().Get("force") == "1" ||
-		strings.EqualFold(r.URL.Query().Get("force"), "true")
-	removed := purgeLibraryPlaylistFile(musicDir, name, force)
-	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "name": name, "force": force})
-}
-
 // GET /wishlist
 func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
 	entries, err := s.store.listFor(requestUser(r))
@@ -859,41 +774,6 @@ func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
 		entries = []entry{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-}
-
-// GET /wishlist/downloads — live download queue / SpotiFLAC progress.
-// JSON by default; pass ?format=html (or Accept: text/html) for a browser page.
-func (s *server) handleDownloadProgress(w http.ResponseWriter, r *http.Request) {
-	user := requestUser(r)
-	var (
-		rep downloadStatusReport
-		err error
-	)
-	if s.downloads != nil {
-		rep, err = s.downloads.buildStatusReport(user)
-	} else {
-		rep = downloadStatusReport{
-			UpdatedAt: time.Now().UTC(),
-			Playlists: []playlistDownloadProgress{},
-			Items:     []entry{},
-			RecentLog: []string{},
-		}
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	wantHTML := strings.EqualFold(r.URL.Query().Get("format"), "html") ||
-		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
-	if wantHTML {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(downloadProgressHTML(rep)))
-		return
-	}
-	writeJSON(w, http.StatusOK, rep)
 }
 
 // ownedEntry loads the entry from the path {id} and enforces ownership.
@@ -960,33 +840,6 @@ func (s *server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.Acquired = false
-	writeJSON(w, http.StatusOK, e)
-}
-
-// POST /wishlist/{id}/retry — re-queue a failed (or skipped) download.
-func (s *server) handleRetry(w http.ResponseWriter, r *http.Request) {
-	e := s.ownedEntry(w, r)
-	if e == nil {
-		return
-	}
-	if s.downloads == nil || !s.downloads.cfg.Enabled {
-		writeError(w, http.StatusServiceUnavailable, "auto-download is disabled on the server")
-		return
-	}
-	if e.Acquired {
-		writeError(w, http.StatusConflict, "entry was already downloaded and removed from the wishlist")
-		return
-	}
-	// Manual retry gets a fresh attempt budget.
-	if err := s.store.resetForRetry(e.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	e.Status = statusQueued
-	e.StatusMsg = ""
-	e.Attempts = 0
-	e.NextRetry = time.Time{}
-	s.downloads.kick()
 	writeJSON(w, http.StatusOK, e)
 }
 

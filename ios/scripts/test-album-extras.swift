@@ -1,7 +1,7 @@
 import Foundation
 
 // Album page extras: popular-song stars (PopularTracks) and wishlist songs
-// still on their way (WishlistPending). Compiled with the real AlbumExtras.swift.
+// on the wishlist (WishlistPending). Compiled with the real AlbumExtras.swift.
 
 @main
 struct AlbumExtrasTests {
@@ -58,37 +58,33 @@ struct AlbumExtrasTests {
 
         print("wishlist pending")
         func wish(_ id: Int64, _ title: String, album: String = "Abbey Road", artist: String = "The Beatles",
-                  status: String? = "queued", acquired: Bool = false, kind: String = "track") -> WishlistPending.Wish {
-            WishlistPending.Wish(id: id, kind: kind, title: title, artist: artist, album: album,
-                                 status: status, acquired: acquired)
+                  kind: String = "track") -> WishlistPending.Wish {
+            WishlistPending.Wish(id: id, kind: kind, title: title, artist: artist, album: album)
         }
         let wishes = [
             wish(1, "Come Together"),
-            wish(2, "Something", status: "downloading"),
-            wish(3, "Oh! Darling", status: "failed"),
-            wish(4, "Octopus's Garden", status: "skipped"),
-            wish(5, "Here Comes the Sun", status: "done", acquired: true),
-            wish(6, "Because", album: "Abbey Road (Super Deluxe Edition)", status: nil),
+            wish(2, "Something"),
+            wish(6, "Because", album: "Abbey Road (Super Deluxe Edition)"),
             wish(7, "Let It Be", album: "Let It Be"),
             wish(8, "Golden Slumbers", artist: "Someone Else"),
             wish(9, "Sun King", kind: "album"),
             wish(10, "I Want You (She's So Heavy)"),
+            wish(11, "Come Together"),
         ]
         let pending = WishlistPending.forAlbum(
             wishes, albumName: "Abbey Road", albumArtist: "The Beatles",
             ownedTitles: ["I Want You (She's So Heavy)"])
         let ids = pending.map(\.id)
-        check(ids == [1, 2, 6], "queued, downloading and waiting tracks for this album only (got \(ids))")
-        check(!ids.contains(3) && !ids.contains(4), "failed and skipped wishes stay off")
-        check(!ids.contains(5), "arrived wishes stay off")
+        check(ids == [1, 2, 6], "wished tracks for this album only (got \(ids))")
         check(!ids.contains(7) && !ids.contains(8), "other albums and other artists stay off")
         check(!ids.contains(9), "whole-album wishes aren't track rows")
         check(!ids.contains(10), "a song the album already has stays off")
+        check(!ids.contains(11), "the same song wished twice shows once")
 
         let compilation = WishlistPending.forAlbum(
-            [wish(11, "Track", album: "Now 99", artist: "Anyone")],
+            [wish(12, "Track", album: "Now 99", artist: "Anyone")],
             albumName: "Now 99", albumArtist: "Various Artists", ownedTitles: [])
-        check(compilation.map(\.id) == [11], "compilations match on the album name alone")
+        check(compilation.map(\.id) == [12], "compilations match on the album name alone")
 
         print(failures == 0 ? "\nAll album extras tests passed." : "\n\(failures) failure(s).")
         exit(failures == 0 ? 0 : 1)
