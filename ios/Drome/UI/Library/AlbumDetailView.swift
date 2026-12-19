@@ -8,6 +8,7 @@ struct AlbumDetailView: View {
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var ratings: RatingsStore
     @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var rotation: RotationManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.isWideLayout) private var isWideLayout
     @Environment(\.miniPlayerClearance) private var miniPlayerClearance
@@ -381,6 +382,23 @@ struct AlbumDetailView: View {
 
                     Divider()
 
+                    if albumIsOutOfRotation(allSongs) {
+                        Button {
+                            Task { await putAlbumBackInRotation(album) }
+                        } label: {
+                            Label("Put Album Back in Rotation", systemImage: "lock.open")
+                        }
+                    } else {
+                        Button {
+                            Task { await markAlbumOutOfRotation(album) }
+                        } label: {
+                            Label("Mark Album Out of Rotation", systemImage: "lock")
+                        }
+                        .disabled(!canPlay)
+                    }
+
+                    Divider()
+
                     Button {
                         BoopShare.present(.album(
                             id: album.id, name: album.name, artist: album.artist, year: album.year,
@@ -695,6 +713,42 @@ struct AlbumDetailView: View {
             return "album:\"\(name)\""
         }
         return "album:\"\(name)\" artist:\"\(artist)\""
+    }
+
+    // MARK: - Out of Rotation
+
+    private func albumIsOutOfRotation(_ songs: [Song]) -> Bool {
+        !songs.isEmpty && songs.allSatisfy { rotation.contains($0.id) }
+    }
+
+    /// Every song on the album leaves shuffle and autoplay. Songs already out
+    /// (a low rating, a playlist mark) aren't recorded, so putting the album
+    /// back leaves them where they were.
+    private func markAlbumOutOfRotation(_ album: AlbumWithSongs) async {
+        let userKey = session.account.userKey
+        let moved = Set(album.songs.map(\.id)).filter { !rotation.contains($0) }
+        PlaylistOrderStore.setAlbumOORSongIDs(
+            PlaylistOrderStore.albumOORSongIDs(album.id, userKey: userKey).union(moved),
+            albumID: album.id, userKey: userKey)
+        await rotation.addAll(album.songs, manual: true)
+        finishMessage = "Album out of rotation"
+    }
+
+    private func putAlbumBackInRotation(_ album: AlbumWithSongs) async {
+        let userKey = session.account.userKey
+        let albumIDs = Set(album.songs.map(\.id))
+        var putBack = PlaylistOrderStore.albumOORSongIDs(album.id, userKey: userKey)
+            .intersection(albumIDs)
+        if putBack.isEmpty {
+            // Marked out some other way (song by song): bring back what's out by
+            // hand, but songs out for a low rating stay out.
+            putBack = albumIDs.filter { rotation.contains($0) && !rotation.isAutomatic($0) }
+        }
+        PlaylistOrderStore.setAlbumOORSongIDs([], albumID: album.id, userKey: userKey)
+        await rotation.removeAll(ids: putBack)
+        finishMessage = putBack.count == albumIDs.count
+            ? "Album back in rotation"
+            : "\(putBack.count) of \(albumIDs.count) songs back in rotation"
     }
 
     // MARK: - Add Missing Songs to Wishlist

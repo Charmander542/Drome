@@ -246,6 +246,27 @@ enum PlaylistOrderStore {
         }
     }
 
+    // MARK: - Album Out of Rotation
+
+    private static func albumOORSongsKey(_ albumID: String, userKey: String) -> String {
+        "drome.albumOORSongs.\(userKey).\(albumID)"
+    }
+
+    /// Songs "Mark Album Out of Rotation" moved out (not ones already out),
+    /// so putting the album back returns exactly these.
+    static func albumOORSongIDs(_ albumID: String, userKey: String) -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: albumOORSongsKey(albumID, userKey: userKey)) ?? [])
+    }
+
+    static func setAlbumOORSongIDs(_ songIDs: Set<String>, albumID: String, userKey: String) {
+        let key = albumOORSongsKey(albumID, userKey: userKey)
+        if songIDs.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(Array(songIDs).sorted(), forKey: key)
+        }
+    }
+
     /// Visible playlists in the user's preferred order.
     static func visibleOrdered(
         _ playlists: [Playlist],
