@@ -366,6 +366,21 @@ class GenreCache:
         )
         self.conn.commit()
 
+    def audio_under(self, folder: str) -> list[dict]:
+        """Cached audio scores for every analysed file under `folder`."""
+        prefix = folder.rstrip("/") + "/"
+        rows = self.conn.execute(
+            "SELECT families_json FROM audio_genre WHERE substr(path, 1, ?) = ?",
+            (len(prefix), prefix),
+        ).fetchall()
+        out = []
+        for (raw,) in rows:
+            try:
+                out.append(json.loads(raw))
+            except ValueError:
+                pass
+        return out
+
     def subgenre(self, artist_key: str, main: str) -> str:
         row = self.conn.execute(
             "SELECT source, raw_json FROM artist_genre WHERE artist_key = ?", (artist_key,)
@@ -1056,6 +1071,23 @@ CURATED_TO_DISCOGS = {
 }
 
 
+# The audio overrules the catalogue only when most of the artist's songs in the
+# library agree. A stock-music jazz trio that Discogs mixed up with a rock band
+# of the same name sounds like jazz on every track, so it moves; one synth-heavy
+# Coldplay or Talking Heads song out of a dozen doesn't move the band.
+AUDIO_ARTIST_AGREEMENT = 0.5
+COMPILATION_FOLDERS = {"various artists", "various", "compilations", "soundtracks"}
+
+
+def artist_agrees(genre: str, heard: str, siblings: list[dict]) -> bool:
+    """True when at least AUDIO_ARTIST_AGREEMENT of the artist's analysed songs
+    get the same veto. With nothing to compare against, the song decides."""
+    if not siblings:
+        return True
+    same = sum(1 for fam in siblings if audio_veto(genre, fam) == heard)
+    return same / len(siblings) >= AUDIO_ARTIST_AGREEMENT
+
+
 def audio_veto(genre: str, families: dict[str, float]) -> str:
     """The curated genre the audio insists on instead of `genre`, or ""."""
     if not families or not genre:
@@ -1154,6 +1186,21 @@ def process_files(
     musicbrainz = RateLimitedClient(1.15)
     deezer = RateLimitedClient(0.35)
     mem: dict[str, tuple[str, str]] = {}
+    sibling_memo: dict[str, list[dict]] = {}
+
+    def artist_siblings(path: Path) -> list[dict]:
+        # The artist's folder is the first level under the music dir.
+        try:
+            top = path.relative_to(music_dir).parts[0]
+        except (ValueError, IndexError):
+            return []
+        if top.lower() in COMPILATION_FOLDERS:
+            return []
+        folder = str(music_dir / top)
+        if folder not in sibling_memo:
+            sibling_memo[folder] = cache.audio_under(folder)
+        return sibling_memo[folder]
+
     wrote = skipped = failed = 0
     total = len(paths)
     for i, path in enumerate(paths, 1):
@@ -1170,6 +1217,8 @@ def process_files(
             sub = cache.subgenre(genre_key(normalize_artist(artist)), genre) if genre else ""
             if genre and audio is not None:
                 heard = audio_veto(genre, audio.families_for(path))
+                if heard and not artist_agrees(genre, heard, artist_siblings(path)):
+                    heard = ""
                 if heard:
                     genre, sub, source = heard, "", source + "+audio"
             want = [genre] + ([sub] if sub and sub != genre else [])

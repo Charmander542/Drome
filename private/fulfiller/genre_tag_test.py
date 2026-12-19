@@ -185,6 +185,17 @@ class CountryAndAudio(unittest.TestCase):
         self.assertEqual(g.audio_veto("Funk", {"Electronic": 1.2, "Funk / Soul": 0.6}), "")
         # Already the same family.
         self.assertEqual(g.audio_veto("Jazz", {"Jazz": 1.8}), "")
+
+    def test_artist_must_mostly_agree(self):
+        synthy = {"Electronic": 1.5, "Rock": 0.2}
+        guitars = {"Rock": 1.4, "Electronic": 0.2}
+        # one synth-heavy song out of a rock band's dozen stays Rock
+        self.assertFalse(g.artist_agrees("Rock", "Electronic", [synthy, synthy] + [guitars] * 10))
+        # a mixed-up "rock" artist whose every track sounds like jazz moves
+        trio = {"Jazz": 1.6, "Rock": 0.1}
+        self.assertTrue(g.artist_agrees("Rock", "Jazz", [trio, trio]))
+        # nothing analysed yet: the song decides
+        self.assertTrue(g.artist_agrees("Rock", "Jazz", []))
         # synth-produced pop and rap keep their catalogue genre
         self.assertEqual(g.audio_veto("Pop", {"Electronic": 1.6, "Pop": 0.2}), "")
         self.assertEqual(g.audio_veto("Hip-Hop", {"Electronic": 1.4, "Hip Hop": 0.3}), "")
